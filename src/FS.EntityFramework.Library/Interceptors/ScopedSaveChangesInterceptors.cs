@@ -50,6 +50,15 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
         if (services.Services == null)
             return list;
 
+        var trail = services.Get<AuditTrailInterceptor>();
+        if (trail != null && AuditTrailInterceptor.IsFixing(context))
+        {
+            // The change history key fix-up save writes only trail rows: no stamps, events, versions, ids or
+            // application interceptors run for it
+            list.Add(trail);
+            return list;
+        }
+
         var audit = services.Get<AuditInterceptor>();
         var softDelete = services.Get<SoftDeleteInterceptor>();
         var events = services.Get<DomainEventInterceptor>();
@@ -62,6 +71,7 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
         if (!synchronousSaving && events != null) list.Add(events);
         if (versions != null) list.Add(versions);
         if (ids != null) list.Add(ids);
+        if (trail != null) list.Add(trail);
 
         AddApplicationInterceptors(services.Services, context, list);
         return list;

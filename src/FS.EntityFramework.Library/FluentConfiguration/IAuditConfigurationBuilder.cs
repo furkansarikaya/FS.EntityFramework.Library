@@ -1,4 +1,5 @@
 using FS.EntityFramework.Library.Common;
+using FS.EntityFramework.Library.Audit;
 
 namespace FS.EntityFramework.Library.FluentConfiguration;
 
@@ -54,4 +55,9 @@ public interface IAuditConfigurationBuilder
     /// <param name="userId">The static user ID to use</param>
     /// <returns>The parent builder for method chaining</returns>
     IFSEntityFrameworkBuilder UsingStaticUser(string userId);
+
+    /// <summary>Enables change history entries for saves made by this context.</summary>
+    /// <param name="configure">Optional configuration for included entities and masked properties.</param>
+    /// <returns>The parent builder for method chaining.</returns>
+    IAuditConfigurationBuilder WithChangeHistory(Action<AuditTrailOptions>? configure = null);
 }

@@ -1,3 +1,4 @@
+using FS.EntityFramework.Library.Common;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using FS.EntityFramework.Library.Diagnostics;
 
@@ -7,12 +8,13 @@ namespace FS.EntityFramework.Library.Interceptors;
 /// Soft delete without audit: registered by <c>WithSoftDelete()</c> and run by the library's save interceptor bridge
 /// after <see cref="AuditInterceptor"/>. Before every save it turns deleted <see cref="Common.ISoftDelete"/> entities
 /// into soft delete updates (<c>DeletedAt</c> from the registered <see cref="TimeProvider"/>, UTC; <c>DeletedBy</c>
-/// stays <see langword="null"/> because only audit knows the user), keeps their loaded dependents, honors
+/// from a registered <see cref="IAuditUserAccessor"/>, otherwise <see langword="null"/>), keeps their loaded dependents, honors
 /// <c>HardDeleteAsync</c>, and ends the hard delete request after a successful save. With audit configured the audit
 /// interceptor has already converted the deletes (with the user), so this one finds nothing to do.
 /// </summary>
 /// <param name="timeProvider">The clock for <c>DeletedAt</c>.</param>
-internal sealed class SoftDeleteInterceptor(TimeProvider timeProvider) : SaveChangesInterceptor
+/// <param name="userAccessor">Optional source of <c>DeletedBy</c>.</param>
+internal sealed class SoftDeleteInterceptor(TimeProvider timeProvider, IAuditUserAccessor? userAccessor = null) : SaveChangesInterceptor
 {
     /// <inheritdoc />
     public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
@@ -48,6 +50,6 @@ internal sealed class SoftDeleteInterceptor(TimeProvider timeProvider) : SaveCha
     {
         if (eventData.Context != null)
             FSEntityFrameworkTracing.AddSoftDeleteCount(
-                SoftDeleteConversion.Apply(eventData.Context, timeProvider.GetUtcNow().UtcDateTime, currentUser: null));
+                SoftDeleteConversion.Apply(eventData.Context, timeProvider.GetUtcNow().UtcDateTime, userAccessor?.CurrentUser));
     }
 }

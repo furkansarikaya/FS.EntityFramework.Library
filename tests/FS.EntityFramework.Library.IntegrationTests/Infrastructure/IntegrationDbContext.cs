@@ -96,6 +96,7 @@ public class IntegrationDbContext(DbContextOptions<IntegrationDbContext> options
         // Library model conventions under test
         modelBuilder.ConfigureUlidEntities();
         modelBuilder.ApplySoftDeleteQueryFilters();
+        modelBuilder.ApplyAuditTrail();
     }
 
     /// <summary>

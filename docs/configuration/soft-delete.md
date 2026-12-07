@@ -25,12 +25,13 @@ Two parts work together:
 | Delete conversion | Turns a `Deleted` entity into an update of `IsDeleted`, `DeletedAt`, `DeletedBy` | `WithSoftDelete()`, or `WithAudit().Using…()` |
 
 The three columns belong to `ISoftDelete`. `DeletedAt` comes from the registered `TimeProvider` (UTC). `DeletedBy` is
-the audit user, so it is filled only when audit is configured:
+the user of the registered `IAuditUserAccessor` (every audit `Using…()` registers one), so without audit it is filled
+only when the application registers an `IAuditUserAccessor` itself:
 
 | Configuration | `Remove()` of an `ISoftDelete` entity | `DeletedBy` | Query filter added by the library |
 |---|---|---|---|
 | `WithSoftDelete()` and `WithAudit()` | soft delete | the audit user | yes (`FSDbContext`) |
-| `WithSoftDelete()` only | soft delete | `null` | yes (`FSDbContext`) |
+| `WithSoftDelete()` only | soft delete | `null` (or your `IAuditUserAccessor`'s user) | yes (`FSDbContext`) |
 | `WithAudit()` only | soft delete (as in 10.x) | the audit user | no: call `ApplySoftDeleteQueryFilters()` |
 | neither | physical delete | — | no |
 

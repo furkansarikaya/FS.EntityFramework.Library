@@ -22,6 +22,21 @@ Packages:
 
 ### Added
 
+- **Change history (audit trail).** `WithAudit().WithChangeHistory(options => ...)` records one `AuditTrailEntry` per
+  changed aggregate root (added, modified, deleted, soft-deleted, restored) in the same `SaveChanges` (same
+  transaction): entity type, key (deterministic JSON, composite keys too), action (`AuditTrailActions`), changes as
+  System.Text.Json (modified rows list only changed properties as `{"new","old"}`; owned and complex members as
+  `ShippingAddress.City`, owned collection elements as `Stops[3].Minutes`), user, UTC time from `TimeProvider`, GUID
+  v7 id and the current `Activity` trace id. Map it with `modelBuilder.ApplyAuditTrail(table, schema)`.
+  `AuditTrailOptions` filters root types (`Include`/`Exclude`) and masks values, keys included (`Mask`);
+  `[AuditIgnore]` and `.ExcludeFromAuditTrail()` leave properties out; audit stamps and `Version` are listed only with
+  `IncludeAuditFieldsInChanges`. `IAuditTrailSink` stores entries elsewhere. Store-generated values are filled in by a
+  second save of the trail rows only (see [Audit](docs/configuration/audit.md#change-history)); `SaveChanges` does not
+  count trail rows.
+- **`IAuditUserAccessor`** (scoped): every `Using…()` audit user source registers one (the last call wins); audit
+  stamps, soft delete `DeletedBy` and change history read the user through it. An application registration wins in
+  any order, also without `WithAudit()` (then `WithSoftDelete()` fills `DeletedBy` too; see the
+  [upgrade guide](docs/migration/upgrading.md#audit-user-and-stamps)).
 - Dynamic filtering now supports `FilterableProperties` and `SortableProperties`, request limits for filter items,
   sort items, `in` values and page size, and `ExcludeFromFiltering()` model configuration. Defaults preserve the existing behavior.
 
@@ -254,6 +269,9 @@ Packages:
 
 ### Changed
 
+- Audit stamps are written through `ICreationAuditableEntity`/`IModificationAuditableEntity` instead of reflection on
+  public properties named `CreatedAt`, `UpdatedBy`, …, so entities that implement the interfaces explicitly are stamped
+  too; the per-type reflection cache is gone.
 - **`IUnitOfWork` and `IDomainUnitOfWork` now extend `IAsyncDisposable`.** Custom implementations must add
   `DisposeAsync()` in addition to `Dispose()`; built-in implementations already supported asynchronous disposal.
 - Built on EF Core 11.0.0; the core package references only `Microsoft.EntityFrameworkCore` (version range

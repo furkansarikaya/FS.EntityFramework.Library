@@ -22,7 +22,7 @@ public sealed class CacheTests
     }
 
     [Fact]
-    public async Task Audit_and_id_metadata_are_computed_once_per_entity_type()
+    public async Task Id_metadata_is_computed_once_per_entity_type()
     {
         using var host = TestHost.Build(b => b.WithAudit().UsingStaticUser("c").WithGuidV7());
 
@@ -35,18 +35,14 @@ public sealed class CacheTests
         }
 
         await SaveOne(1);
-        var auditEntry = Cached(typeof(AuditInterceptor), "PropertyCache", typeof(Product));
         var parcelType = host.Db.Model.FindEntityType(typeof(Parcel))!;
         var idEntry = Cached(typeof(IdGenerationInterceptor), "IdMetadataCache", parcelType);
         await SaveOne(2);
         await SaveOne(3);
 
-        Assert.NotNull(auditEntry);
-        Assert.Same(auditEntry, Cached(typeof(AuditInterceptor), "PropertyCache", typeof(Product)));
         Assert.NotNull(idEntry);
         Assert.Same(idEntry, Cached(typeof(IdGenerationInterceptor), "IdMetadataCache", parcelType));
         // The tables are process-wide (other tests add entries concurrently), so only identity is asserted, not content
-        Assert.Contains("CreatedAt", ((IEnumerable<KeyValuePair<string, PropertyInfo?>>)auditEntry).Select(p => p.Key));
         Assert.Equal(3, await host.FreshContext().Parcels.CountAsync(Ct));
     }
 

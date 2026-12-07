@@ -75,7 +75,7 @@ Merge into `main` before tagging: README.md and the package release notes link t
   `Infrastructure/DbContextServiceScopes.cs`). Scoped services (user, generators, handlers) are resolved from that
   scope, also for pooled contexts;
 - pooling: `FSContextStateResetter` (`IResettableService`) clears the library's per-lease state when a context
-  returns to the pool;
+  returns to the pool, including pending hard deletes, audit-trail key fix-up and the recorded DI scope;
 - `EnsureLibraryOptionsApplied` throws when a context was built from options that did not come from the container
   while audit/soft delete/events/ID generation/concurrency are configured (otherwise the library would silently do
   nothing). When every constructor takes `DbContextOptions` and the options were built by EF Core it reads the
@@ -83,18 +83,27 @@ Merge into `main` before tagging: README.md and the package release notes link t
   `RemoveDbContext<T>(removeConfigurationOnly: true)` after `Build()`.
 
 **Interceptors (`Interceptors/`).** One bridge, `ScopedSaveChangesInterceptor`, is added to the options and calls the
-scoped audit, soft delete, domain-event, aggregate-version and ID-generation logic, then the scoped/transient
-`WithInterceptor<T>()` save interceptors. Order: interceptors from the options action → the bridge → singleton
-`WithInterceptor<T>()` interceptors → `ConcurrencyTranslationInterceptor` (`WithOptimisticConcurrency()`) →
+scoped audit, soft delete, domain-event, aggregate-version, ID-generation and audit-trail logic, then the
+scoped/transient `WithInterceptor<T>()` save interceptors. Order: interceptors from the options action → the bridge →
+singleton `WithInterceptor<T>()` interceptors → `ConcurrencyTranslationInterceptor` (`WithOptimisticConcurrency()`) →
 interceptors added in `OnConfiguring`. Inside the bridge, async is audit → soft delete → events → versions → ids →
-app; sync is the events guard first (it throws for pending events with handlers before anything is modified) → audit →
-soft delete → versions → ids → app.
+audit trail → app; sync is the events guard first (it throws for pending events with handlers before anything is
+modified) → audit → soft delete → versions → ids → audit trail → app.
+
+**Change history (`Interceptors/AuditTrailInterceptor.cs`, `Audit/`).** Opt-in (`WithAudit().WithChangeHistory()`).
+Captures in `SavingChanges` after the other bridge steps (it sees stamps, soft delete/restore, versions, generated
+ids); one row per aggregate root, owned entries folded into the root's row (`OwnerIndex`, shared with
+`AggregateVersionInterceptor`). The default sink adds `AuditTrailEntry` rows to the same save; `SavedChanges` subtracts
+them from the result. Temporary values are `"<generated>"` until `SavedChanges` fills them in and writes those rows
+with a second save during which the bridge runs only the trail interceptor (`IsFixing`). Rows it created are marked
+(`ConditionalWeakTable`) and dropped if still Added at the next capture. Values go through the value converter into
+System.Text.Json, never `ToString()`.
 
 **Soft delete.** The query filter is a named filter `"FS.SoftDelete"` (`SoftDeleteQueryFilter.Name`), applied by
 `modelBuilder.ApplySoftDeleteQueryFilters()` or `FSDbContext` + `WithSoftDelete()`. Bypasses (`IncludeDeleted`,
 `OnlyDeleted`, `RestoreAsync`, `ApplyIgnoreSoftDeleteFilter`) ignore only that filter; `ApplyIgnoreQueryFilters`
 ignores all. The Delete → update conversion (`Interceptors/SoftDeleteConversion.cs`) runs from `AuditInterceptor` and
-from `SoftDeleteInterceptor` (`WithSoftDelete()`), so it works with either; `DeletedBy` needs audit. When either is
+from `SoftDeleteInterceptor` (`WithSoftDelete()`), so it works with either; `DeletedBy` comes from `IAuditUserAccessor` (registered by audit's `Using…()`). When either is
 configured, `FSContextOptionsExtension` replaces EF Core's `IChangeTrackerFactory` (EF1001) so every context instance
 starts with `CascadeDeleteTiming`/`DeleteOrphansTiming = OnSaveChanges`. Pooled leases restore EF Core's snapshot
 (`Immediate`), so for pooled registrations (detected at `Build()` by the name of EF Core's pool service) the context

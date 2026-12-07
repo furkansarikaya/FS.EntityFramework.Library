@@ -25,7 +25,7 @@ API; if a sample and the library disagree, that is a documentation bug — pleas
 
 | Page | What it covers |
 |---|---|
-| [Audit](configuration/audit.md) | `CreatedAt`/`CreatedBy`/`UpdatedAt`/`UpdatedBy`, user providers, `TimeProvider` |
+| [Audit](configuration/audit.md) | `CreatedAt`/`CreatedBy`/`UpdatedAt`/`UpdatedBy`, user providers, `TimeProvider`, change history |
 | [Soft delete](configuration/soft-delete.md) | `ISoftDelete`, the named `"FS.SoftDelete"` filter, restore, hard delete, tenant filters |
 | [ID generation](configuration/id-generation.md) | GUID v7, ULID, custom generators, keys assigned on `Add()`, compiled models |
 | [Domain events](configuration/domain-events.md) | Raising, handling and dispatching events, synchronous `SaveChanges()` |

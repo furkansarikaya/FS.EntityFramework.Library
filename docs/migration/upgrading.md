@@ -340,17 +340,28 @@ services.Configure<DbContextLoggerOptions>(o => o.LogToConsole = true);
 In 10.x the delete → soft delete conversion ran only inside the audit interceptor. With `WithSoftDelete()` but without
 `WithAudit()`, `Remove()`/`DeleteAsync()` of an `ISoftDelete` entity deleted the row **physically**, and the query
 filter only hid rows nobody had flagged. In 11.0 `WithSoftDelete()` converts deletes by itself: `IsDeleted = true`,
-`DeletedAt` from the registered `TimeProvider` (UTC), `DeletedBy = null` (the user is known only to audit).
+`DeletedAt` from the registered `TimeProvider` (UTC), `DeletedBy` from the registered `IAuditUserAccessor` (every
+audit `Using…()` registers one; without audit only an application registration does, otherwise `null`).
 
 | Configuration | 10.x | 11.0 |
 |---|---|---|
 | `WithSoftDelete()` + `WithAudit()` | soft delete, `DeletedBy` = user | unchanged |
-| `WithSoftDelete()` only | **physical delete** | soft delete, `DeletedBy` = `null` |
+| `WithSoftDelete()` only | **physical delete** | soft delete, `DeletedBy` = `null` (your `IAuditUserAccessor`'s user if you register one) |
 | `WithAudit()` only | soft delete, no library filter | unchanged |
 | neither | physical delete | unchanged |
 
 What to do: if you relied on `WithSoftDelete()` without audit deleting rows physically, use `HardDeleteAsync(...)`,
 `ExecuteDelete`, or remove `WithSoftDelete()`.
+
+### Audit user and stamps
+
+- The audit user is resolved through the scoped `IAuditUserAccessor` that each `Using…()` method registers. An
+  application registration of `IAuditUserAccessor` wins over it, whatever the order; when `Using…()` is called more
+  than once, the last call wins (as in 10.x).
+- Audit stamps are written through `ICreationAuditableEntity`/`IModificationAuditableEntity`, no longer by reflection
+  on public properties named `CreatedAt`, `UpdatedBy`, …: entities that implement the interfaces explicitly are now
+  stamped. An entity that implemented an interface explicitly *and* had an unrelated public `CreatedAt` property got
+  the stamp on the public property in 10.x and gets it through the interface now.
 
 ### `WithInterceptor<T>()` attaches the interceptor
 

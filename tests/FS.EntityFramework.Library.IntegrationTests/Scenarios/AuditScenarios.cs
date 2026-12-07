@@ -1,5 +1,7 @@
 using FS.EntityFramework.Library.FluentConfiguration;
+using FS.EntityFramework.Library.Audit;
 using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
 
 namespace FS.EntityFramework.Library.IntegrationTests.Scenarios;
 
@@ -44,6 +46,85 @@ public abstract class AuditScenarios(DatabaseServer server) : ProviderTest(serve
         Assert.Equal(Server.ExpectedDateTimeColumnType, (await Column(db, "Items", "CreatedAt")).Type);
         Assert.Equal(Server.ExpectedDateTimeColumnType, (await Column(db, "Items", "UpdatedAt")).Type);
         Assert.Equal(Server.ExpectedDateTimeColumnType, (await Column(db, "Items", "DeletedAt")).Type);
+    }
+
+    [Fact]
+    public async Task Change_history_json_round_trips_and_participates_in_the_explicit_transaction()
+    {
+        var host = Host(b => b.WithAudit().WithChangeHistory().UsingStaticUser("trail-user"));
+        await using (var transaction = await host.Db.Database.BeginTransactionAsync(Ct))
+        {
+            host.Db.Items.Add(new Item { Id = 9901, Name = "before", Price = 12.3456m });
+            await host.Db.SaveChangesAsync(Ct);
+
+            var trail = await host.Db.Set<AuditTrailEntry>().AsNoTracking().SingleAsync(Ct);
+            Assert.Equal(AuditTrailActions.Added, trail.Action);
+            Assert.Equal("trail-user", trail.UserId);
+            Assert.Equal("""{"Id":9901}""", trail.EntityKey);
+            Assert.Equal(Server.RoundTrip(IntegrationHost.Start.UtcDateTime), trail.At);
+            using var changes = JsonDocument.Parse(trail.Changes!);
+            Assert.Equal("before", changes.RootElement.GetProperty("Name").GetString());
+            Assert.Equal(12.3456m, changes.RootElement.GetProperty("Price").GetDecimal());
+
+            await transaction.RollbackAsync(Ct);
+        }
+
+        await using var fresh = NewContext();
+        Assert.False(await fresh.Items.IgnoreQueryFilters().AnyAsync(x => x.Id == 9901, Ct));
+        Assert.Empty(await fresh.Set<AuditTrailEntry>().ToListAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Change_history_of_an_update_stores_old_and_new_values()
+    {
+        await SeedAsync(db => db.Items.Add(new Item { Id = 9902, Name = "before" }));
+        var host = Host(b => b.WithAudit().WithChangeHistory().UsingStaticUser("trail-user"));
+        var item = await host.Db.Items.SingleAsync(x => x.Id == 9902, Ct);
+        item.Name = "after \"quoted\" ü";
+        await host.Db.SaveChangesAsync(Ct);
+
+        await using var fresh = NewContext();
+        var trail = await fresh.Set<AuditTrailEntry>().SingleAsync(Ct);
+        Assert.Equal(AuditTrailActions.Modified, trail.Action);
+        using var changes = JsonDocument.Parse(trail.Changes!);
+        Assert.Equal(["Name"], changes.RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.Equal("before", changes.RootElement.GetProperty("Name").GetProperty("old").GetString());
+        Assert.Equal("after \"quoted\" ü", changes.RootElement.GetProperty("Name").GetProperty("new").GetString());
+    }
+
+    [Fact]
+    public async Task Store_generated_keys_are_fixed_up_inside_the_explicit_transaction()
+    {
+        var host = Host(b => b.WithAudit().WithChangeHistory().UsingStaticUser("trail-user"));
+        var order = new Order { Number = "T-1" };
+        var note = new OrderNote { Text = "identity" };
+        order.Notes.Add(note);
+        await using (var transaction = await host.Db.Database.BeginTransactionAsync(Ct))
+        {
+            host.Db.Orders.Add(order);
+            await host.Db.SaveChangesAsync(Ct);
+            await transaction.CommitAsync(Ct);
+        }
+
+        await using var fresh = NewContext();
+        var noteTrail = await fresh.Set<AuditTrailEntry>().SingleAsync(x => x.EntityType == typeof(OrderNote).FullName, Ct);
+        Assert.Equal($$"""{"Id":{{note.Id}}}""", noteTrail.EntityKey);
+        using var noteChanges = JsonDocument.Parse(noteTrail.Changes!);
+        Assert.Equal(note.Id, noteChanges.RootElement.GetProperty("Id").GetInt32());
+        Assert.Equal(order.Id, noteChanges.RootElement.GetProperty("OrderId").GetGuid());
+        Assert.Equal(2, await fresh.Set<AuditTrailEntry>().CountAsync(Ct));
+    }
+
+    [Fact]
+    public async Task ApplyAuditTrail_maps_the_table_and_column_lengths()
+    {
+        await using var db = NewContext();
+
+        Assert.Equal(2048, (await Column(db, "AuditTrail", "EntityKey")).Length);
+        Assert.Equal(512, (await Column(db, "AuditTrail", "EntityType")).Length);
+        Assert.Equal(32, (await Column(db, "AuditTrail", "Action")).Length);
+        Assert.Equal(256, (await Column(db, "AuditTrail", "UserId")).Length);
+        Assert.Equal(Server.ExpectedDateTimeColumnType, (await Column(db, "AuditTrail", "At")).Type);
     }
 }
 

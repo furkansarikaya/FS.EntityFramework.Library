@@ -62,7 +62,7 @@ public static class AdvancedConfigurationExtensions
         builder.Services.AddScoped<ISoftDeleteSetup, SoftDeleteSetup>();
 
         // Deletes of ISoftDelete entities become soft deletes also without WithAudit() (run by the save bridge)
-        builder.Services.TryAddSingleton<SoftDeleteInterceptor>();
+        builder.Services.TryAddScoped<SoftDeleteInterceptor>();
         
         return builder;
     }

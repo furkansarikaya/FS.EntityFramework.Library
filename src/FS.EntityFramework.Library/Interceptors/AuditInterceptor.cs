@@ -1,6 +1,3 @@
-using System.Collections.Concurrent;
-using System.Reflection;
-using System.Runtime.CompilerServices;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
 using FS.EntityFramework.Library.Extensions;
@@ -19,13 +16,6 @@ public class AuditInterceptor : SaveChangesInterceptor
     private readonly Func<string?> _getCurrentUser;
     private readonly Func<DateTime> _getCurrentTime;
     private readonly FSEntityFrameworkMetrics? _metrics;
-
-    /// <summary>
-    /// Cache for PropertyInfo lookups to avoid repeated reflection calls per save operation.
-    /// Keyed by <see cref="Type"/> through a <see cref="ConditionalWeakTable{TKey,TValue}"/> so that
-    /// collectible (unloadable) assemblies are not kept alive by this cache.
-    /// </summary>
-    private static readonly ConditionalWeakTable<Type, ConcurrentDictionary<string, PropertyInfo?>> PropertyCache = new();
 
     /// <summary>
     /// Creates audit interceptor with user provider function
@@ -141,8 +131,8 @@ public class AuditInterceptor : SaveChangesInterceptor
         var count = 0;
         foreach (var entry in context.ChangeTracker.Entries<ICreationAuditableEntity>().Where(e => e.State == EntityState.Added))
         {
-            SetProperty(entry.Entity, entry.Entity.GetType(), "CreatedAt", now);
-            SetProperty(entry.Entity, entry.Entity.GetType(), "CreatedBy", currentUser);
+            entry.Entity.CreatedAt = now;
+            entry.Entity.CreatedBy = currentUser;
             count++;
         }
         return count;
@@ -159,27 +149,11 @@ public class AuditInterceptor : SaveChangesInterceptor
         var count = 0;
         foreach (var entry in context.ChangeTracker.Entries<IModificationAuditableEntity>().Where(e => e.State == EntityState.Modified))
         {
-            SetProperty(entry.Entity, entry.Entity.GetType(), "UpdatedAt", now);
-            SetProperty(entry.Entity, entry.Entity.GetType(), "UpdatedBy", currentUser);
+            entry.Entity.UpdatedAt = now;
+            entry.Entity.UpdatedBy = currentUser;
             count++;
         }
         return count;
     }
 
-    /// <summary>
-    /// Sets audit properties on entity
-    /// </summary>
-    /// <param name="entity">The entity</param>
-    /// <param name="entityType">The entity type</param>
-    /// <param name="propertyName">The property name</param>
-    /// <param name="value">The value</param>
-    private static void SetProperty(object entity, Type entityType, string propertyName, object? value)
-    {
-        var properties = PropertyCache.GetValue(entityType, static _ => new ConcurrentDictionary<string, PropertyInfo?>());
-        var property = properties.GetOrAdd(propertyName, static (name, type) => type.GetProperty(name), entityType);
-        if (property != null && property.CanWrite)
-        {
-            property.SetValue(entity, value);
-        }
-    }
 }

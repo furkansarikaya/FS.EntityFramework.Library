@@ -275,3 +275,88 @@ public class Vault
     public int Id { get; set; }
     public string Secret { get; set; } = string.Empty;
 }
+
+/// <summary>Opaque value with a value converter and no useful ToString: change history must not expose its type name.</summary>
+public sealed class TrailCode(string value)
+{
+    internal string Value { get; } = value;
+}
+
+/// <summary>Composite key (Region, Number); carries ignored, excluded, masked and converted properties for change history.</summary>
+public class TrailRecord
+{
+    public string Region { get; set; } = string.Empty;
+    public int Number { get; set; }
+    public string Title { get; set; } = string.Empty;
+    [FS.EntityFramework.Library.Attributes.AuditIgnore]
+    public string? Secret { get; set; }
+    public string? Hidden { get; set; }
+    public string? Password { get; set; }
+    public TrailCode Code { get; set; } = new("none");
+}
+
+/// <summary>Implements the audit interfaces explicitly over differently named mapped properties.</summary>
+public class Memo : BaseEntity<int>, ICreationAuditableEntity, IModificationAuditableEntity
+{
+    public string Text { get; set; } = string.Empty;
+    public DateTime Written { get; set; }
+    public string? Author { get; set; }
+    public DateTime? Edited { get; set; }
+    public string? Editor { get; set; }
+
+    DateTime ICreationAuditableEntity.CreatedAt { get => Written; set => Written = value; }
+    string? ICreationAuditableEntity.CreatedBy { get => Author; set => Author = value; }
+    DateTime? IModificationAuditableEntity.UpdatedAt { get => Edited; set => Edited = value; }
+    string? IModificationAuditableEntity.UpdatedBy { get => Editor; set => Editor = value; }
+}
+
+/// <summary>[AuditIgnore] on a virtual base property that the derived type overrides.</summary>
+public abstract class SecretBase
+{
+    public int Id { get; set; }
+    [FS.EntityFramework.Library.Attributes.AuditIgnore]
+    public virtual string? Token { get; set; }
+}
+
+public class SecretDerived : SecretBase
+{
+    public override string? Token { get; set; }
+    public string Name { get; set; } = string.Empty;
+}
+
+/// <summary>Owned collection (OwnsMany) and an ignored owned reference, for change history.</summary>
+public class Route
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public List<RouteStop> Stops { get; set; } = [];
+    [FS.EntityFramework.Library.Attributes.AuditIgnore]
+    public RouteSecret? Secret { get; set; }
+    [FS.EntityFramework.Library.Attributes.AuditIgnore]
+    public Address Hq { get; set; } = new(string.Empty, string.Empty);
+}
+
+public class RouteStop
+{
+    public int No { get; set; }
+    public string City { get; set; } = string.Empty;
+    public int Minutes { get; set; }
+}
+
+public class RouteSecret
+{
+    public string Code { get; set; } = string.Empty;
+}
+
+/// <summary>Owned collection whose key is its own Id; the ownership foreign key (TripId) is a separate shadow property.</summary>
+public class Trip
+{
+    public int Id { get; set; }
+    public List<TripLeg> Legs { get; set; } = [];
+}
+
+public class TripLeg
+{
+    public int Id { get; set; }
+    public string From { get; set; } = string.Empty;
+}

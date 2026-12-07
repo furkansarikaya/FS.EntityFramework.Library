@@ -1,3 +1,4 @@
+using FS.EntityFramework.Library.Audit;
 using FS.EntityFramework.Library.Extensions;
 using FS.EntityFramework.Library.GuidV7.EntityFramework;
 using FS.EntityFramework.Library.UlidGenerator.EntityFramework;
@@ -27,6 +28,7 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
     public DbSet<Animal> Animals => Set<Animal>();
     public DbSet<Warehouse> Warehouses => Set<Warehouse>();
     public DbSet<ProductReview> ProductReviews => Set<ProductReview>();
+    public DbSet<TrailRecord> TrailRecords => Set<TrailRecord>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -62,9 +64,40 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
         modelBuilder.Entity<Parcel>().ConfigureAsGuidV7(p => p.Id);
         modelBuilder.Entity<Widget>().ConfigureAsUlid(w => w.Id);
         modelBuilder.Entity<GadgetPart>();
+        modelBuilder.Entity<Memo>();
+        modelBuilder.Entity<Trip>(b =>
+        {
+            b.Property(t => t.Id).ValueGeneratedNever();
+            b.OwnsMany(t => t.Legs, l =>
+            {
+                l.WithOwner().HasForeignKey("TripId");
+                l.HasKey(x => x.Id);
+                l.Property(x => x.Id).ValueGeneratedNever();
+            });
+        });
+        modelBuilder.Entity<SecretDerived>().Property(e => e.Id).ValueGeneratedNever();
+        modelBuilder.Entity<Route>(b =>
+        {
+            b.Property(r => r.Id).ValueGeneratedNever();
+            b.OwnsMany(r => r.Stops, s =>
+            {
+                s.WithOwner().HasForeignKey("RouteId");
+                s.HasKey("RouteId", nameof(RouteStop.No));
+                s.Property(x => x.No).ValueGeneratedNever();
+            });
+            b.OwnsOne(r => r.Secret);
+            b.ComplexProperty(r => r.Hq);
+        });
+        modelBuilder.Entity<TrailRecord>(b =>
+        {
+            b.HasKey(r => new { r.Region, r.Number });
+            b.Property(nameof(TrailRecord.Hidden)).ExcludeFromAuditTrail(); // non-generic builder
+            b.Property(r => r.Code).HasConversion(c => c.Value, v => new TrailCode(v));
+        });
 
         // Library model conventions under test
         modelBuilder.ConfigureUlidEntities();
         modelBuilder.ApplySoftDeleteQueryFilters();
+        modelBuilder.ApplyAuditTrail();
     }
 }

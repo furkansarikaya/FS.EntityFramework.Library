@@ -35,6 +35,26 @@ public sealed class AuditTests
     }
 
     [Fact]
+    public async Task Explicit_interface_implementations_are_stamped()
+    {
+        // Regression (M1): the stamps were set by reflection on public properties named CreatedAt/UpdatedAt..., so
+        // entities implementing the audit interfaces explicitly were never stamped
+        using var host = TestHost.Build(b => b.WithAudit().UsingStaticUser("explicit"));
+        var memo = new Memo { Id = 1, Text = "a" };
+        host.Db.Add(memo);
+        await host.Db.SaveChangesAsync(Ct);
+        host.Time.Advance(TimeSpan.FromSeconds(1));
+        memo.Text = "b";
+        await host.Db.SaveChangesAsync(Ct);
+
+        var stored = await host.FreshContext().Set<Memo>().SingleAsync(Ct);
+        Assert.Equal(TestHost.Start.UtcDateTime, stored.Written);
+        Assert.Equal("explicit", stored.Author);
+        Assert.Equal(TestHost.Start.UtcDateTime.AddSeconds(1), stored.Edited);
+        Assert.Equal("explicit", stored.Editor);
+    }
+
+    [Fact]
     public async Task UsingStaticUser_stamps_created_and_updated_from_the_TimeProvider()
     {
         using var host = TestHost.Build(b => b.WithAudit().UsingStaticUser("alice"));
