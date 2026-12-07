@@ -22,8 +22,10 @@ once in `Directory.Build.props`.
 only through EF Core abstractions (interceptors, conventions, value generators, named query filters, LINQ). Provider
 behavior is verified by the integration suite instead.
 
-**No shared-framework `Microsoft.Extensions.*` `PackageReference`s** (DependencyInjection, Logging, Options, …): they
-come from the .NET 11 shared framework (NU1510). ASP.NET Core stays out of the core package.
+**No shared-framework `Microsoft.Extensions.*` `PackageReference`s** (NU1510). The .NET 11 base shared framework
+holds only `Caching`, `Configuration`, `DependencyInjection`, `Diagnostics`, `FileProviders`, `Hosting` and `Logging`
+`.Abstractions`, plus `Options` and `Primitives`; implementations (`Microsoft.Extensions.DependencyInjection`,
+`Logging`, `Caching.Memory`) come transitively through EF Core. ASP.NET Core stays out of the core package.
 
 ## Commands
 
@@ -75,8 +77,10 @@ Merge into `main` before tagging: README.md and the package release notes link t
 - pooling: `FSContextStateResetter` (`IResettableService`) clears the library's per-lease state when a context
   returns to the pool;
 - `EnsureLibraryOptionsApplied` throws when a context was built from options that did not come from the container
-  while audit/events/ID generation are configured (otherwise the library would silently do nothing). It is skipped
-  when every constructor takes `DbContextOptions` and the options were built by EF Core.
+  while audit/soft delete/events/ID generation/concurrency are configured (otherwise the library would silently do
+  nothing). When every constructor takes `DbContextOptions` and the options were built by EF Core it reads the
+  container's `DbContextOptions<T>` instead (no context initialization), which catches
+  `RemoveDbContext<T>(removeConfigurationOnly: true)` after `Build()`.
 
 **Interceptors (`Interceptors/`).** One bridge, `ScopedSaveChangesInterceptor`, is added to the options and calls the
 scoped audit, soft delete, domain-event, aggregate-version and ID-generation logic, then the scoped/transient

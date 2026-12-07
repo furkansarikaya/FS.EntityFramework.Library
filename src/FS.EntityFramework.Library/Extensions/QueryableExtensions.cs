@@ -127,7 +127,7 @@ public static class QueryableExtensions
         if (filter == null)
             return query;
 
-        // SearchTerm, Filters veya FilterGroups varsa filtre ifadesi oluştur
+        // Build a filter when search terms, filters, or filter groups are present.
         if (string.IsNullOrEmpty(filter.SearchTerm) && filter.Filters.Count == 0 && filter.FilterGroups.Count == 0)
             return query;
         var model = FilterPathResolver.FindModel(query);

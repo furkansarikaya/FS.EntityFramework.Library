@@ -99,6 +99,25 @@ public sealed class SoftDeleteCascadeTimingTests : IDisposable
     }
 
     [Fact]
+    public async Task Every_central_configuration_pooled_factory_lease_defers_cascades()
+    {
+        using var provider = Provider(s =>
+        {
+            s.ConfigureDbContext<TestDbContext>(o => o.UseSqlite(_connection));
+            s.AddPooledDbContextFactory<TestDbContext>(poolSize: 1);
+        });
+        var factory = provider.GetRequiredService<IDbContextFactory<TestDbContext>>();
+
+        for (var lease = 0; lease < 3; lease++)
+        {
+            await using var db = await factory.CreateDbContextAsync(Ct);
+            Assert.Equal(Deferred, Timing(db));
+            if (lease == 1)
+                SetImmediate(db);
+        }
+    }
+
+    [Fact]
     public async Task A_pooled_lease_keeps_loaded_dependents_of_a_soft_deleted_principal_unchanged()
     {
         using var provider = Provider(s => s.AddDbContextPool<TestDbContext>(o => o.UseSqlite(_connection), poolSize: 1));
@@ -288,6 +307,11 @@ public sealed class SoftDeleteCascadeTimingTests : IDisposable
                  {
                      (s => s.AddDbContextPool<TestDbContext>(o => o.UseSqlite(_connection)), true),
                      (s => s.AddPooledDbContextFactory<TestDbContext>(o => o.UseSqlite(_connection)), true),
+                     (s =>
+                     {
+                         s.ConfigureDbContext<TestDbContext>(o => o.UseSqlite(_connection));
+                         s.AddPooledDbContextFactory<TestDbContext>(poolSize: 1);
+                     }, true),
                      (s => s.AddDbContext<TestDbContext>(o => o.UseSqlite(_connection)), false),
                      (s => s.AddDbContextFactory<TestDbContext>(o => o.UseSqlite(_connection)), false)
                  })

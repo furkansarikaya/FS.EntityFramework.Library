@@ -16,7 +16,7 @@ public interface IRepository<TEntity, in TKey>
     where TEntity : IEntity<TKey>
     where TKey : IEquatable<TKey>
 {
-    // Temel CRUD Operasyonları
+    // Basic CRUD operations
 
     /// <summary>
     /// Gets an entity by its primary key
@@ -140,7 +140,7 @@ public interface IRepository<TEntity, in TKey>
     /// <returns>The number of state entries written to the database</returns>
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 
-    // Gelişmiş Sorgulama
+    // Advanced queries
     
     /// <summary>
     /// Gets entities with string-based include for related data
@@ -185,7 +185,7 @@ public interface IRepository<TEntity, in TKey>
     Task<IReadOnlyList<TEntity>> GetAsync(BaseSpecification<TEntity> spec,
         CancellationToken cancellationToken = default);
     
-    // Sayfalama için
+    // Paging
     
     /// <summary>
     /// Gets a paginated list of entities
@@ -303,7 +303,7 @@ public interface IRepository<TEntity, in TKey>
         Expression<Func<TEntity, bool>>? predicate = null,
         CancellationToken cancellationToken = default);
 
-    // Raw IQueryable (ileri düzey LINQ sorguları için)
+    // Raw IQueryable for advanced LINQ queries
 
     /// <summary>
     /// Gets the raw IQueryable for advanced LINQ operations

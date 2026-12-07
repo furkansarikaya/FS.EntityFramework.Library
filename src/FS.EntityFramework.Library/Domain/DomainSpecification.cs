@@ -6,6 +6,11 @@ namespace FS.EntityFramework.Library.Domain;
 /// Base implementation of the specification pattern for domain logic
 /// Provides composition methods for building complex specifications
 /// </summary>
+/// <remarks>
+/// A specification is not thread-safe while it is being built. Evaluating a finished specification from several threads
+/// is safe (in-memory checks of <c>And</c>/<c>Or</c>/<c>Not</c> compile the operands' <c>AdditionalCriteria</c> once and
+/// reuse them); do not change its criteria while another thread evaluates it.
+/// </remarks>
 /// <typeparam name="T">The type this specification applies to</typeparam>
 public abstract class DomainSpecification<T> : ISpecification<T>
 {
@@ -14,6 +19,8 @@ public abstract class DomainSpecification<T> : ISpecification<T>
     private readonly List<string> _includeStrings = [];
     private readonly List<Expression<Func<T, bool>>> _additionalCriteria = [];
     private readonly List<(Expression<Func<T, object>> KeySelector, bool Ascending)> _orderExpressions = [];
+    // Compiled AdditionalCriteria for in-memory evaluation; reset whenever the criteria change.
+    private Func<T, bool>[]? _compiledAdditionalCriteria;
 
     /// <summary>
     /// Gets the selector expression for projecting entities to a different type.
@@ -139,6 +146,28 @@ public abstract class DomainSpecification<T> : ISpecification<T>
     /// <param name="candidate">The candidate to evaluate</param>
     /// <returns>True if the candidate satisfies the specification; otherwise false</returns>
     public abstract bool IsSatisfiedBy(T candidate);
+
+    internal bool IsSatisfiedByWithAdditionalCriteria(T candidate)
+    {
+        if (!IsSatisfiedBy(candidate))
+            return false;
+
+        // A race compiles twice and keeps one result; both are equivalent.
+        var compiled = Volatile.Read(ref _compiledAdditionalCriteria);
+        if (compiled is null)
+        {
+            compiled = _additionalCriteria.Select(expression => expression.Compile()).ToArray();
+            Volatile.Write(ref _compiledAdditionalCriteria, compiled);
+        }
+
+        foreach (var predicate in compiled)
+        {
+            if (!predicate(candidate))
+                return false;
+        }
+
+        return true;
+    }
 
     /// <summary>
     /// Converts this specification to a predicate function
@@ -714,6 +743,7 @@ public abstract class DomainSpecification<T> : ISpecification<T>
         ArgumentNullException.ThrowIfNull(criteria);
 
         _additionalCriteria.Add(criteria);
+        Volatile.Write(ref _compiledAdditionalCriteria, null);
         return this;
     }
 
@@ -737,6 +767,7 @@ public abstract class DomainSpecification<T> : ISpecification<T>
         {
             ArgumentNullException.ThrowIfNull(criteria);
             _additionalCriteria.Add(criteria);
+            Volatile.Write(ref _compiledAdditionalCriteria, null);
         }
 
         return this;
@@ -750,6 +781,7 @@ public abstract class DomainSpecification<T> : ISpecification<T>
     protected DomainSpecification<T> ClearCriteria()
     {
         _additionalCriteria.Clear();
+        Volatile.Write(ref _compiledAdditionalCriteria, null);
         return this;
     }
 
@@ -997,8 +1029,10 @@ internal static class CompositeSpecification
     /// Evaluates the full predicate of <paramref name="specification"/> in memory.
     /// </summary>
     public static bool IsSatisfied<T>(ISpecification<T> specification, T candidate) =>
-        specification.IsSatisfiedBy(candidate)
-        && specification.AdditionalCriteria.All(c => c.Compile()(candidate));
+        specification is DomainSpecification<T> domainSpecification
+            ? domainSpecification.IsSatisfiedByWithAdditionalCriteria(candidate)
+            : specification.IsSatisfiedBy(candidate)
+                && specification.AdditionalCriteria.All(criteria => criteria.Compile()(candidate));
 
     private sealed class ParameterReplacer(ParameterExpression from, ParameterExpression to) : ExpressionVisitor
     {

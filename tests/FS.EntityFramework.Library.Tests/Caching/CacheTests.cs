@@ -36,14 +36,15 @@ public sealed class CacheTests
 
         await SaveOne(1);
         var auditEntry = Cached(typeof(AuditInterceptor), "PropertyCache", typeof(Product));
-        var idEntry = Cached(typeof(IdGenerationInterceptor), "EntityIdMetadataCache", typeof(Parcel));
+        var parcelType = host.Db.Model.FindEntityType(typeof(Parcel))!;
+        var idEntry = Cached(typeof(IdGenerationInterceptor), "IdMetadataCache", parcelType);
         await SaveOne(2);
         await SaveOne(3);
 
         Assert.NotNull(auditEntry);
-        Assert.NotNull(idEntry);
         Assert.Same(auditEntry, Cached(typeof(AuditInterceptor), "PropertyCache", typeof(Product)));
-        Assert.Same(idEntry, Cached(typeof(IdGenerationInterceptor), "EntityIdMetadataCache", typeof(Parcel)));
+        Assert.NotNull(idEntry);
+        Assert.Same(idEntry, Cached(typeof(IdGenerationInterceptor), "IdMetadataCache", parcelType));
         // The tables are process-wide (other tests add entries concurrently), so only identity is asserted, not content
         Assert.Contains("CreatedAt", ((IEnumerable<KeyValuePair<string, PropertyInfo?>>)auditEntry).Select(p => p.Key));
         Assert.Equal(3, await host.FreshContext().Parcels.CountAsync(Ct));

@@ -116,7 +116,7 @@ public static partial class FilterExpressionBuilder
         if (paths.Options.MaxFilterItems is int maxFilterItems && filterItemCount > maxFilterItems)
             throw new ArgumentException("The filter contains more items than the configured limit.", nameof(filter));
 
-        // Parametre ifadesi oluştur (x => ...)
+        // Create the parameter expression.
         var parameter = Expression.Parameter(typeof(T), "x");
 
         // An unmapped element type with no known projection in a model that excludes properties: the source of its
@@ -126,11 +126,11 @@ public static partial class FilterExpressionBuilder
             (!string.IsNullOrEmpty(filter.SearchTerm) || filter.Filters.Count > 0 || filter.FilterGroups.Count > 0))
             return Expression.Lambda<Func<T, bool>>(Expression.Constant(false), parameter);
 
-        // Başlangıç olarak "true" ifadesini kullan
+        // Start with a true expression.
         Expression body = Expression.Constant(true);
         var hasFilter = false;
 
-        // SearchTerm kontrolü
+        // Apply the search term when present.
         if (!string.IsNullOrEmpty(filter.SearchTerm))
         {
             var searchExpression = BuildSearchTermExpression<T>(parameter, filter.SearchTerm, paths);
@@ -138,7 +138,7 @@ public static partial class FilterExpressionBuilder
             hasFilter = true;
         }
 
-        // Özel filtreler (AND logic)
+        // Filters are combined with AND.
         foreach (var filterExpression in filter.Filters.Select(filterItem => BuildFilterItemExpression(parameter, filterItem, paths)))
         {
             if (hasFilter)
@@ -170,7 +170,7 @@ public static partial class FilterExpressionBuilder
             }
         }
 
-        // Lambda ifadesi oluştur
+        // Create the lambda expression.
         return Expression.Lambda<Func<T, bool>>(body, parameter);
     }
 
@@ -210,7 +210,7 @@ public static partial class FilterExpressionBuilder
 
         foreach (var property in stringProperties)
         {
-            // null kontrolü ekle (prop != null && prop.Contains(searchTerm))
+            // Guard nullable properties before calling Contains.
             var nullCheck = Expression.NotEqual(property!, Expression.Constant(null, typeof(string)));
             var containsExpression = Expression.Call(property!, containsMethod, searchValue);
             var safeContainsExpression = Expression.AndAlso(nullCheck, containsExpression);
@@ -473,8 +473,7 @@ public static partial class FilterExpressionBuilder
     }
 
     /// <summary>
-    /// FIXED: Culture-safe value conversion that handles international formats
-    /// Converts a string value to the target type using invariant culture for consistency
+    /// Converts a string value to the target type using the invariant culture.
     /// </summary>
     /// <param name="value">The string value to convert</param>
     /// <param name="options">The filter options (DateTime kind).</param>
@@ -489,7 +488,7 @@ public static partial class FilterExpressionBuilder
 
         try
         {
-            // CRITICAL FIX: Use InvariantCulture for consistent parsing across different locales
+            // Invariant culture: parsing must not depend on the current locale.
             // This prevents issues where "1,5" is parsed differently in TR vs EN cultures
 
             if (underlyingType == typeof(bool))
@@ -561,7 +560,7 @@ public static partial class FilterExpressionBuilder
                 return Guid.TryParse(value, out var guidResult) ? guidResult : Guid.Empty;
             }
 
-            // String ve diğer tipler için - use InvariantCulture
+            // Use invariant culture for strings and other supported types.
             return Convert.ChangeType(value, underlyingType, CultureInfo.InvariantCulture);
         }
         catch (Exception)

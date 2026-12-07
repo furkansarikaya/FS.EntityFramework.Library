@@ -299,6 +299,27 @@ Packages:
   then the logical timestamp moves one millisecond ahead without waiting; ordering is per generator instance).
   Default generation is `Guid.CreateVersion7(TimeProvider.GetUtcNow())`.
 - GUID v7 and ULID generators are registered as singletons; a scoped `TimeProvider` is unsupported.
+- `BaseEntity<TKey>.GetHashCode()` is `HashCode.Combine(GetType(), Id)` and `ValueObject.GetHashCode()` combines the
+  components in order with `HashCode` (was a string concatenation and an order-insensitive XOR; a value object
+  without components or with a `null` component no longer hashes to 0). Equality is unchanged. Hash values differ
+  from 10.x and between processes: do not persist them.
+- `BaseEntity<TKey>.DomainEvents` returns one cached read-only view of the entity's event list (was a new wrapper per
+  access); the view reflects later `AddDomainEvent`/`RemoveDomainEvent`/`ClearDomainEvents` calls.
+- `IdGenerationInterceptor` reads and writes `Id` through the EF Core model and change tracker instead of reflection.
+  `Id` counts as unassigned when it is `null`, an empty string, its sentinel (the CLR default unless `HasSentinel` is
+  configured; with `HasSentinel` the CLR default is kept as a real value) or a temporary value; an `Id` that is not
+  mapped is no longer filled. The per-entity-type lookup is cached by the model's entity type.
+- In-memory checks of `And`/`Or`/`Not` specifications compile each operand's `AdditionalCriteria` once (before: once
+  per candidate); the compiled delegates are discarded when the criteria change.
+- Resolving a context registered with `AddDbContext`, `AddDbContextPool` or `AddDbContextFactory` throws
+  `InvalidOperationException` when audit, soft delete, domain events, ID generation or optimistic concurrency is
+  configured but the
+  container's `DbContextOptions<TContext>` lacks the library configuration, for example after
+  `RemoveDbContext<TContext>(removeConfigurationOnly: true)` (EF Core 11) following `Build()`. Before, the features
+  silently did not run.
+- The check for contexts built from options outside the container also applies when only `WithSoftDelete()` is
+  configured (before: audit, domain events, ID generation and optimistic concurrency only), so such a context no longer
+  silently deletes physically.
 
 ### Deprecated
 

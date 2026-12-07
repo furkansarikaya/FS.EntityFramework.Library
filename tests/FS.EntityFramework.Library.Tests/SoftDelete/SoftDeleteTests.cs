@@ -63,6 +63,75 @@ public sealed class SoftDeleteTests : IDisposable
     }
 
     [Fact]
+    public async Task Soft_delete_leaves_a_not_auto_loaded_property_untouched()
+    {
+        // EF Core 11: a property with IsAutoLoaded = false is not read by queries (IsLoaded false, CLR default value)
+        // and is excluded from updates. Soft delete must neither write that placeholder nor a pending edit of it.
+        using var connection = new SqliteConnection("DataSource=:memory:");
+        connection.Open();
+        var services = new ServiceCollection();
+        services.AddDbContext<NotLoadedContext>(o => o.UseSqlite(connection));
+        services.AddFSEntityFramework<NotLoadedContext>().WithSoftDelete().Build();
+        await using var provider = services.BuildServiceProvider();
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var seed = scope.ServiceProvider.GetRequiredService<NotLoadedContext>();
+            await seed.Database.EnsureCreatedAsync(Ct);
+            seed.Notes.AddRange(new Note { Id = 1, Title = "a", Body = "body 1" }, new Note { Id = 2, Title = "b", Body = "body 2" });
+            await seed.SaveChangesAsync(Ct);
+        }
+
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<NotLoadedContext>();
+            var notes = await db.Notes.OrderBy(n => n.Id).ToListAsync(Ct);
+            Assert.All(notes, n => Assert.Null(n.Body));
+            Assert.False(db.Entry(notes[0]).Property(n => n.Body).IsLoaded);
+
+            notes[1].Body = "pending edit";
+            db.Notes.RemoveRange(notes);
+            await db.SaveChangesAsync(Ct);
+
+            // The tracked, soft-deleted entities are updated again: the not-loaded property is still excluded
+            notes[0].Title = "a2";
+            await db.SaveChangesAsync(Ct);
+        }
+
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<NotLoadedContext>();
+            var stored = await db.Notes.IgnoreQueryFilters().OrderBy(n => n.Id)
+                .Select(n => new { n.Title, n.Body, n.IsDeleted }).ToListAsync(Ct);
+            Assert.Equal([("a2", "body 1", true), ("b", "body 2", true)], stored.Select(n => (n.Title, n.Body, n.IsDeleted)));
+        }
+    }
+
+    public sealed class Note : BaseEntity<int>, ISoftDelete
+    {
+        public string Title { get; set; } = "";
+        public string? Body { get; set; }
+        public bool IsDeleted { get; set; }
+        public DateTime? DeletedAt { get; set; }
+        public string? DeletedBy { get; set; }
+    }
+
+    private sealed class NotLoadedContext(DbContextOptions<NotLoadedContext> options) : DbContext(options)
+    {
+        public DbSet<Note> Notes => Set<Note>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Note>(b =>
+            {
+                b.Property(n => n.Id).ValueGeneratedNever();
+                b.Property(n => n.Body).Metadata.IsAutoLoaded = false;
+                b.Ignore(n => n.DomainEvents);
+            });
+            modelBuilder.ApplySoftDeleteQueryFilters();
+        }
+    }
+
+    [Fact]
     public async Task DeleteAsync_by_id_and_BulkDeleteAsync_soft_delete()
     {
         await _products.DeleteAsync(1, saveChanges: true, Ct);

@@ -104,7 +104,7 @@ public sealed class DomainPrimitivesTests
         Assert.False(a == none);
         Assert.False(none == a);
         Assert.True(none == null);
-        Assert.Equal(0, new Money(null).GetHashCode());
+        Assert.Equal(new Money(null).GetHashCode(), new Money(null).GetHashCode());
         Assert.True(Money.Same(new Money(1), new Money(1)));
         Assert.False(Money.Same(new Money(1), null!));
         Assert.True(Money.Same(null!, null!));
@@ -114,26 +114,38 @@ public sealed class DomainPrimitivesTests
     [Fact]
     public void Base_entities_compare_by_type_and_key_and_manage_events()
     {
-        Assert.Equal(new Category { Id = 1 }, new Category { Id = 1 });
+        var sameKey1 = new Category { Id = 1 };
+        var sameKey2 = new Category { Id = 1 };
+        Assert.Equal(sameKey1, sameKey2);
+        Assert.Equal(sameKey1.GetHashCode(), sameKey2.GetHashCode());
         Assert.NotEqual(new Category { Id = 1 }, new Category { Id = 2 });
         Assert.False(new Category { Id = 1 }.Equals(new OrderLine { Id = 1 }));
         Assert.False(new Category { Id = 1 }.Equals(null));
 
+        // DomainEvents is one cached read-only view of the live list: taken before the changes, it still sees them
         var shipment = new Shipment();
+        var events = shipment.DomainEvents;
+        Assert.Same(events, shipment.DomainEvents);
+        Assert.False(events is ICollection<IDomainEvent> { IsReadOnly: false });
         var pinged = new ShipmentPinged();
         shipment.Ping();
-        Assert.Single(shipment.DomainEvents);
+        Assert.Single(events);
+        shipment.AddDomainEvent(pinged);
+        Assert.Equal(2, events.Count);
+        shipment.RemoveDomainEvent(pinged);
+        Assert.Single(events);
         shipment.ClearDomainEvents();
-        Assert.Empty(shipment.DomainEvents);
+        Assert.Empty(events);
         Assert.NotEqual(Guid.Empty, pinged.EventId);
     }
 
     [Fact]
     public void Value_objects_without_components_hash_to_a_stable_value()
     {
-        // Regression: GetHashCode aggregated the component hashes without a seed and threw InvalidOperationException
-        Assert.Equal(0, new NoComponents().GetHashCode());
-        Assert.Equal(new NoComponents(), new NoComponents());
+        var first = new NoComponents();
+        var second = new NoComponents();
+        Assert.Equal(first, second);
+        Assert.Equal(first.GetHashCode(), second.GetHashCode());
     }
 
     [Fact]

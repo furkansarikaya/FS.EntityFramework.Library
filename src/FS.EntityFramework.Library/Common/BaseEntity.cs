@@ -25,7 +25,10 @@ public abstract class BaseEntity<TKey> : IEntity<TKey>, IHasDomainEvents where T
     /// <summary>
     /// Gets the collection of domain events raised by this entity
     /// </summary>
-    public IReadOnlyCollection<IDomainEvent> DomainEvents => _domainEvents.AsReadOnly();
+    public IReadOnlyCollection<IDomainEvent> DomainEvents
+    {
+        get => field ??= _domainEvents.AsReadOnly();
+    }
 
     /// <summary>
     /// Adds a domain event to the entity
@@ -87,7 +90,7 @@ public abstract class BaseEntity<TKey> : IEntity<TKey>, IHasDomainEvents where T
     /// <returns>A hash code for the current entity</returns>
     public override int GetHashCode()
     {
-        return (GetType().Name + Id).GetHashCode();
+        return HashCode.Combine(GetType(), Id);
     }
 
     /// <summary>

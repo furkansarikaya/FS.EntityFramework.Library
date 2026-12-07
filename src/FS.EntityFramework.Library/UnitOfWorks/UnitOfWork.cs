@@ -80,7 +80,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// <exception cref="ObjectDisposedException">Thrown when UnitOfWork has been disposed</exception>
     public TRepository GetRepository<TRepository>() where TRepository : class
     {
-        // Defensive programming: ensure UnitOfWork is not disposed
+        // Ensure the unit of work is not disposed.
         ThrowIfDisposed();
 
         var repositoryType = typeof(TRepository);
@@ -118,7 +118,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
         where TEntity : BaseEntity<TKey>
         where TKey : IEquatable<TKey>
     {
-        // Defensive programming: check if object is disposed
+        // Check whether the unit of work is disposed.
         ThrowIfDisposed();
 
         // Create a robust cache key that prevents collisions

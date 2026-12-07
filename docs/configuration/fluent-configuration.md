@@ -158,7 +158,7 @@ In 10.x `WithInterceptor<T>()` only registered the service and the interceptor n
 
 ### Contexts must use the container's options
 
-When audit, domain events or ID generation is configured, resolving a context whose options do not contain the bridge
+When audit, soft delete, domain events or ID generation is configured, resolving a context whose options do not contain the bridge
 throws `InvalidOperationException`, because the features would silently not run. That happens for contexts built from
 options the container did not build:
 

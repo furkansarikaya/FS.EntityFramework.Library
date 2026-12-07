@@ -255,6 +255,15 @@ Consequences:
 
 What to do: nothing for most applications; review the regenerated model snapshot.
 
+Keys filled at save (`ValueGeneratedNever()`, `UseInternalServiceProvider`) are now read through the EF Core model
+instead of reflection on the CLR `Id` property:
+
+- `Id` counts as unassigned when it is `null`, an empty string, a temporary value or the property's sentinel. The
+  sentinel is the CLR default unless you configure `HasSentinel(...)`: with a sentinel, an `Id` equal to the sentinel
+  is generated and the CLR default (for example `Guid.Empty`) is kept as a real value (10.x replaced the default).
+- An `Id` that is not mapped (`Ignore(e => e.Id)`) is no longer filled (10.x set the CLR property anyway).
+- `Id` is still filled when it is not the whole primary key (part of a composite key, a non-key column, an owned type).
+
 ### Ulid keys: call `ConfigureUlidEntities()` (it works now)
 
 EF Core cannot map `Ulid`. In 10.x `ConfigureUlidEntities()` was broken (the key was never found, and model validation
@@ -274,7 +283,7 @@ The stored format is the same as `ConfigureAsUlid` (`Ulid.ToString()`), so exist
 
 ### Contexts must come from the container's options
 
-When audit, domain events or ID generation is configured, the library checks each resolved context for its interceptor.
+When audit, soft delete, domain events or ID generation is configured, the library checks each resolved context for its interceptor.
 A context built from options the container did not build now throws `InvalidOperationException` on resolve (10.x
 silently skipped audit, events and key generation):
 
@@ -290,6 +299,12 @@ services.AddScoped(sp => new AppDbContext(sp.GetRequiredService<DbContextOptions
 
 A context configured only in `OnConfiguring` and activated by the container fails the same way: configure it in
 `AddDbContext` instead. Contexts you create directly with `new` or from `IDbContextFactory<T>` are not checked.
+
+The check also covers soft delete conversion (`WithSoftDelete()` alone; without it deletes would silently be physical)
+and contexts registered with `AddDbContext`, `AddDbContextPool` or `AddDbContextFactory` whose options lost the
+library configuration after `Build()`, for example through EF Core 11's
+`RemoveDbContext<TContext>(removeConfigurationOnly: true)` in a test host. Call `AddFSEntityFramework<TContext>()…Build()`
+again after re-registering the options.
 
 What to do: make sure every context goes through `AddDbContext`, `AddDbContextPool` or `AddDbContextFactory`.
 In return, `AddDbContextPool` now really pools (10.x's `Build()` silently made it unpooled), and contexts from
@@ -437,9 +452,12 @@ already support both.
 
 `BaseEntity<TKey>.Equals` and `==` return `false` when either entity's `Id` is `null` or the default value, unless
 both are the same instance. In 10.x two new entities were equal, so a `HashSet` or `Distinct()` kept only one of them,
-and `null` string keys threw `NullReferenceException`. `GetHashCode` is unchanged.
+and `null` string keys threw `NullReferenceException`.
 
-`ValueObject.GetHashCode()` for a value object without components returns 0 (10.x threw).
+`BaseEntity<TKey>.GetHashCode()` is now `HashCode.Combine(GetType(), Id)` and `ValueObject.GetHashCode()` combines
+the components in order with `HashCode` (10.x: string concatenation and an order-insensitive XOR; a value object
+without components threw). Equal objects still have equal hash codes, but the values differ from 10.x and from one
+process to the next. What to do: do not persist hash codes or compare them across processes.
 
 ### Specifications
 

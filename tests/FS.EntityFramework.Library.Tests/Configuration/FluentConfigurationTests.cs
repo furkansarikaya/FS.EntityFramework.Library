@@ -202,10 +202,18 @@ public sealed class FluentConfigurationTests
         Assert.StartsWith("The TestDbContext instance was created with options that did not come from the service container", ex.Message);
         Assert.Contains("sp.GetRequiredService<DbContextOptions<TestDbContext>>()", ex.Message);
 
-        // Without audit, domain events or ID generation there is nothing to miss, so the context resolves
+        // Soft delete conversion alone would be missed too: deletes would silently be physical
+        var softDelete = new ServiceCollection();
+        softDelete.AddScoped(_ => new TestDbContext(options));
+        softDelete.AddFSEntityFramework<TestDbContext>().WithSoftDelete().Build();
+        using var softDeleteProvider = softDelete.BuildServiceProvider();
+        using var softDeleteScope = softDeleteProvider.CreateScope();
+        Assert.Throws<InvalidOperationException>(() => softDeleteScope.ServiceProvider.GetRequiredService<TestDbContext>());
+
+        // Without save-time features there is nothing to miss, so the context resolves
         var plain = new ServiceCollection();
         plain.AddScoped(_ => new TestDbContext(options));
-        plain.AddFSEntityFramework<TestDbContext>().WithSoftDelete().Build();
+        plain.AddFSEntityFramework<TestDbContext>().Build();
         using var plainProvider = plain.BuildServiceProvider();
         using var plainScope = plainProvider.CreateScope();
         Assert.NotNull(plainScope.ServiceProvider.GetRequiredService<TestDbContext>());

@@ -173,3 +173,23 @@ Whether an `ISoftDelete` entity's principal is really deleted is decided by comp
 property's EF Core key comparer (full `DateTime` precision, value converters and composite keys included).
 
 Hard delete cascades as configured.
+
+## Required relationships to soft-deleted principals
+
+A query that navigates a required relationship (`Include(line => line.Order)`, `line.Order.Number`) is translated with
+an `INNER JOIN`. The soft delete filter applies to the joined principal, so dependents of a soft-deleted principal
+disappear from the results. EF Core 11's `IsConstrained(false)` makes queries treat the relationship as optional
+(`LEFT JOIN`, the principal is `null`) while the foreign key stays non-nullable:
+
+```csharp
+modelBuilder.Entity<OrderLine>()
+    .HasOne(line => line.Order)
+    .WithMany(order => order.Lines)
+    .HasForeignKey(line => line.OrderId)
+    .IsRequired()
+    .IsConstrained(false);
+```
+
+`IsConstrained(false)` also means no database foreign key constraint is created, so referential integrity (and
+`ON DELETE CASCADE` for hard deletes) is up to your code. Change tracking, and with it the soft delete cascade handling
+above, is not affected.

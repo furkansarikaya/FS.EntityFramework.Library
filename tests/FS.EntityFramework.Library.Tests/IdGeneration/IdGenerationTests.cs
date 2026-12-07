@@ -1,3 +1,4 @@
+using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Abstractions;
 using FS.EntityFramework.Library.Factories;
 using FS.EntityFramework.Library.FluentConfiguration;
@@ -368,6 +369,123 @@ public sealed class IdGenerationTests
 
         Assert.Equal(StartMillis, V7Millis(parcel.Id));
         Assert.Equal(42, category.Id); // an int generator is used when the application registers one
+    }
+
+    [Fact]
+    public async Task Interceptor_fills_Id_when_it_is_not_the_whole_primary_key_and_keeps_assigned_values()
+    {
+        await using var provider = new ServiceCollection()
+            .AddScoped<IIdGenerator<Guid>>(_ => new SequenceGuidGenerator())
+            .BuildServiceProvider();
+        using var connection = new SqliteConnection("DataSource=:memory:");
+        connection.Open();
+        var interceptor = new IdGenerationInterceptor(new IdGeneratorFactory(provider));
+        var options = new DbContextOptionsBuilder<KeyShapesContext>().UseSqlite(connection).AddInterceptors(interceptor).Options;
+        await using var db = new KeyShapesContext(options);
+        db.Database.EnsureCreated();
+        var preset = Guid.Parse("99999999-9999-9999-9999-999999999999");
+        var byCode = new KeyedByCode { Code = "a" };
+        var composite = new CompositeKeyed { Line = 1 };
+        var compositePreset = new CompositeKeyed { Line = 2, Id = preset };
+        var holder = new TagHolder { Id = preset, Tag = new OwnedTag() };
+
+        db.AddRange(byCode, composite, compositePreset, holder);
+        await db.SaveChangesAsync(Ct);
+
+        // Non-key Id, Id inside a composite key and the Id of an owned type are filled; assigned ids are kept
+        Guid[] generated = [byCode.Id, composite.Id, holder.Tag.Id];
+        Assert.All(generated, id => Assert.NotEqual(Guid.Empty, id));
+        Assert.Equal(3, generated.Distinct().Count());
+        Assert.Equal(preset, compositePreset.Id);
+        Assert.Equal(preset, holder.Id);
+        var fresh = new KeyShapesContext(options);
+        Assert.Equal(composite.Id, (await fresh.Set<CompositeKeyed>().SingleAsync(c => c.Line == 1, Ct)).Id);
+        Assert.Equal(holder.Tag.Id, (await fresh.Set<TagHolder>().SingleAsync(Ct)).Tag!.Id);
+    }
+
+    [Fact]
+    public async Task Interceptor_treats_a_configured_sentinel_as_unassigned_and_keeps_the_default_value()
+    {
+        await using var provider = new ServiceCollection()
+            .AddScoped<IIdGenerator<Guid>>(_ => new SequenceGuidGenerator())
+            .BuildServiceProvider();
+        using var connection = new SqliteConnection("DataSource=:memory:");
+        connection.Open();
+        var interceptor = new IdGenerationInterceptor(new IdGeneratorFactory(provider));
+        var options = new DbContextOptionsBuilder<KeyShapesContext>().UseSqlite(connection).AddInterceptors(interceptor).Options;
+        await using var db = new KeyShapesContext(options);
+        db.Database.EnsureCreated();
+        var atSentinel = new SentinelKeyed { Id = KeyShapesContext.Sentinel, Label = "s" };
+        var atDefault = new SentinelKeyed { Id = Guid.Empty, Label = "d" };
+
+        db.AddRange(atSentinel, atDefault);
+        await db.SaveChangesAsync(Ct);
+
+        Assert.Equal(Guid.Parse("00000000-0000-0000-0000-000000000001"), atSentinel.Id);
+        Assert.Equal(Guid.Empty, atDefault.Id); // a real value once a sentinel is configured
+    }
+
+    public sealed class SentinelKeyed : BaseEntity<Guid>
+    {
+        public string Label { get; set; } = "";
+    }
+
+    public sealed class KeyedByCode : BaseEntity<Guid>
+    {
+        public string Code { get; set; } = "";
+    }
+
+    public sealed class CompositeKeyed : BaseEntity<Guid>
+    {
+        public int Line { get; set; }
+    }
+
+    public sealed class TagHolder : BaseEntity<Guid>
+    {
+        public OwnedTag? Tag { get; set; }
+    }
+
+    public sealed class OwnedTag : BaseEntity<Guid>
+    {
+        public string Text { get; set; } = "t";
+    }
+
+    private sealed class KeyShapesContext(DbContextOptions<KeyShapesContext> options) : DbContext(options)
+    {
+        public static readonly Guid Sentinel = Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff");
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<KeyedByCode>(b =>
+            {
+                b.HasKey(e => e.Code);
+                b.Ignore(e => e.DomainEvents);
+            });
+            modelBuilder.Entity<CompositeKeyed>(b =>
+            {
+                b.HasKey(e => new { e.Line, e.Id });
+                b.Ignore(e => e.DomainEvents);
+            });
+            modelBuilder.Entity<SentinelKeyed>(b =>
+            {
+                b.Property(e => e.Id).ValueGeneratedNever().HasSentinel(Sentinel);
+                b.Ignore(e => e.DomainEvents);
+            });
+            modelBuilder.Entity<TagHolder>(b =>
+            {
+                b.Property(e => e.Id).ValueGeneratedNever();
+                b.Ignore(e => e.DomainEvents);
+                b.OwnsOne(e => e.Tag, t => t.Ignore(x => x.DomainEvents));
+            });
+        }
+    }
+
+    private sealed class SequenceGuidGenerator : IIdGenerator<Guid>
+    {
+        private int _next;
+        public Type KeyType => typeof(Guid);
+        public Guid Generate() => new($"00000000-0000-0000-0000-{++_next:D12}");
+        object IIdGenerator.Generate() => Generate();
     }
 
     private sealed class DocumentIdGenerator : IIdGenerator<string>

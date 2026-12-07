@@ -60,9 +60,11 @@ public abstract class ValueObject
     /// <returns>A hash code for the current value object</returns>
     public override int GetHashCode()
     {
-        return GetEqualityComponents()
-            .Select(x => x != null ? x.GetHashCode() : 0)
-            .Aggregate(0, (x, y) => x ^ y); // seeded: a value object without components hashes to 0 instead of throwing
+        var hash = new HashCode();
+        foreach (var component in GetEqualityComponents())
+            hash.Add(component);
+
+        return hash.ToHashCode();
     }
     
     /// <summary>

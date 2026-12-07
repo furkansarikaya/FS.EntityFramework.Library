@@ -506,6 +506,7 @@ public sealed class DomainRepositoryTests : IDisposable
     {
         var priority3 = new TestSpec<Order>(o => o.Priority == 3);
         var numberA1 = new TestSpec<Order>(o => o.Number == "A-1");
+        var startsWithA = new TestSpec<Order>().Where(o => o.Number.StartsWith("A"));
 
         var or = priority3.Or(numberA1);
         var and = priority3.And(numberA1);
@@ -522,9 +523,35 @@ public sealed class DomainRepositoryTests : IDisposable
         Assert.False(not.IsSatisfiedBy(sample));
         Assert.False(and.IsSatisfiedBy(new Order { Number = "A-1", Priority = 1 }));
         Assert.False(or.IsSatisfiedBy(new Order { Number = "X", Priority = 1 }));
+        Assert.True(startsWithA.And(priority3).IsSatisfiedBy(sample));
+        Assert.False(startsWithA.And(priority3).IsSatisfiedBy(new Order { Number = "B-1", Priority = 3 }));
 
         Func<Order, bool> asDelegate = priority3;
         Assert.True(asDelegate(sample));
+    }
+
+    [Fact]
+    public void In_memory_checks_compile_additional_criteria_once_and_follow_later_criteria_changes()
+    {
+        var operand = new TestSpec<Order>(o => o.Priority == 3).Where(o => o.Number.StartsWith("A"));
+        var combined = operand.And(new TestSpec<Order>());
+        var sample = new Order { Number = "A-1", Priority = 3 };
+        var cache = typeof(DomainSpecification<Order>).GetField("_compiledAdditionalCriteria",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+
+        Assert.True(combined.IsSatisfiedBy(sample));
+        var compiled = cache.GetValue(operand);
+        Assert.True(combined.IsSatisfiedBy(sample));
+        Assert.NotNull(compiled);
+        Assert.Same(compiled, cache.GetValue(operand));
+
+        // Criteria added or cleared after an evaluation are not hidden by the cache
+        operand.Where(o => o.Number == "Z");
+        Assert.False(combined.IsSatisfiedBy(sample));
+        operand.ClearWhere();
+        Assert.True(combined.IsSatisfiedBy(new Order { Number = "B-1", Priority = 3 }));
+        operand.WhereIf(true, o => o.Number == "Z");
+        Assert.False(combined.IsSatisfiedBy(sample));
     }
 
     [Fact]

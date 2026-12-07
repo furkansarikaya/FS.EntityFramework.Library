@@ -476,6 +476,63 @@ public sealed class ContextRegistrationTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<TestDbContext>());
     }
 
+    [Fact]
+    public void RemoveDbContext_configuration_only_removes_library_options_and_resolution_detects_it()
+    {
+        var services = Services();
+        services.AddDbContext<TestDbContext>(o => o.UseSqlite(_connection));
+        services.AddFSEntityFramework<TestDbContext>()
+            .WithAudit().UsingStaticUser("u").Build();
+
+        services.RemoveDbContext<TestDbContext>(removeConfigurationOnly: true);
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        // Without the check the context would resolve and audit would silently not run
+        var error = Assert.Throws<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<TestDbContext>());
+        Assert.Contains("RemoveDbContext", error.Message);
+    }
+
+    [Fact]
+    public void RemoveDbContext_configuration_only_is_detected_when_only_soft_delete_is_configured()
+    {
+        var services = Services();
+        services.AddDbContext<TestDbContext>(o => o.UseSqlite(_connection));
+        services.AddFSEntityFramework<TestDbContext>().WithSoftDelete().Build();
+
+        services.RemoveDbContext<TestDbContext>(removeConfigurationOnly: true);
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        var error = Assert.Throws<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<TestDbContext>());
+        Assert.Contains("RemoveDbContext", error.Message);
+    }
+
+    [Fact]
+    public void Options_reconfigured_after_RemoveDbContext_do_not_turn_soft_deletes_into_physical_deletes()
+    {
+        // The usual test-host pattern: remove the configuration, configure another connection, keep using the context
+        var services = Services();
+        services.AddDbContext<TestDbContext>(o => o.UseSqlite("DataSource=:memory:"));
+        services.AddFSEntityFramework<TestDbContext>().WithSoftDelete().Build();
+        services.RemoveDbContext<TestDbContext>(removeConfigurationOnly: true);
+        services.ConfigureDbContext<TestDbContext>(o => o.UseSqlite(_connection));
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        // Without the check this flow ends with the row physically deleted
+        Assert.Throws<InvalidOperationException>(() =>
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            db.Database.EnsureCreated();
+            var product = new Product { Id = 1, Name = "p" };
+            db.Products.Add(product);
+            db.SaveChanges();
+            db.Products.Remove(product);
+            db.SaveChanges();
+        });
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

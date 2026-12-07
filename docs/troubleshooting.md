@@ -20,6 +20,13 @@
 
 ## Common surprises
 
+**`InvalidOperationException` after `RemoveDbContext<TContext>(removeConfigurationOnly: true)`.** That EF Core 11
+method removes every `IDbContextOptionsConfiguration<TContext>` registration, including the one `Build()` added, so
+audit, soft delete conversion, domain events and generated IDs would silently stop. When one of them is configured,
+resolving the context from the container throws instead. Call `AddFSEntityFramework<TContext>()…Build()` again after
+re-registering the context's options (or remove the whole registration with the default `removeConfigurationOnly:
+false` and register and build it again). Contexts created by `IDbContextFactory<TContext>` are not checked.
+
 **Soft-deleted rows are physically deleted.** Neither `WithSoftDelete()` nor `WithAudit()` is configured, so nothing
 converts the delete into an update. `ApplySoftDeleteQueryFilters()` alone only hides rows. Configure
 `WithSoftDelete()` (and `WithAudit()` if you need `DeletedBy`). See [Soft delete](configuration/soft-delete.md).

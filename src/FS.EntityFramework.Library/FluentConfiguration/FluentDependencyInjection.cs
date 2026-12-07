@@ -199,12 +199,13 @@ public static class FluentDependencyInjection
         }
 
         var index = services.IndexOf(existingRegistration);
+        var optionsType = typeof(DbContextOptions<>).MakeGenericType(optionsContextType);
         ContextRegistrationWrapper wrapper;
         if (existingRegistration.ImplementationType != null)
         {
             // Keep the container's own activation (and ValidateOnBuild) through a keyed inner registration
             services.Add(new ServiceDescriptor(contextType, InnerRegistrationKey, existingRegistration.ImplementationType, existingRegistration.Lifetime));
-            wrapper = new ContextRegistrationWrapper(sp => sp.GetRequiredKeyedService(contextType, InnerRegistrationKey), existingRegistration.Lifetime,
+            wrapper = new ContextRegistrationWrapper(sp => sp.GetRequiredKeyedService(contextType, InnerRegistrationKey), existingRegistration.Lifetime, optionsType,
                 verifyOptions: !AlwaysReceivesContainerOptions(existingRegistration.ImplementationType) ||
                                !ContainerOptionsAreBuiltByEfCore(services, optionsContextType));
         }
@@ -213,13 +214,13 @@ public static class FluentDependencyInjection
             // EF Core's own factories (pool lease, IDbContextFactory, the implementation type's alias) use the
             // container's options
             var factory = existingRegistration.ImplementationFactory;
-            wrapper = new ContextRegistrationWrapper(factory, existingRegistration.Lifetime,
+            wrapper = new ContextRegistrationWrapper(factory, existingRegistration.Lifetime, optionsType,
                 verifyOptions: factory.Method.DeclaringType?.Assembly != typeof(DbContext).Assembly);
         }
         else
         {
             var instance = existingRegistration.ImplementationInstance!;
-            wrapper = new ContextRegistrationWrapper(_ => instance, existingRegistration.Lifetime, verifyOptions: true);
+            wrapper = new ContextRegistrationWrapper(_ => instance, existingRegistration.Lifetime, optionsType, verifyOptions: true);
         }
 
         wrapper.DeferCascades = deferPerLease;
@@ -277,9 +278,11 @@ public static class FluentDependencyInjection
     /// uses it. That check (<paramref name="verifyOptions"/>) therefore only runs for registrations that may build
     /// options outside the container: application factories, instances, and types without a
     /// <c>DbContextOptions</c> constructor parameter. Contexts from <c>AddDbContext</c>, <c>AddDbContextPool</c> and
-    /// <c>AddDbContextFactory</c> are not initialized by the wrapper.
+    /// <c>AddDbContextFactory</c> are not initialized by the wrapper; for them the container's
+    /// <c>DbContextOptions&lt;TContext&gt;</c> (<paramref name="optionsType"/>) is checked instead, which catches a
+    /// library configuration removed after <c>Build()</c> (<c>RemoveDbContext&lt;TContext&gt;(removeConfigurationOnly: true)</c>).
     /// </remarks>
-    private sealed class ContextRegistrationWrapper(Func<IServiceProvider, object> create, ServiceLifetime lifetime, bool verifyOptions)
+    private sealed class ContextRegistrationWrapper(Func<IServiceProvider, object> create, ServiceLifetime lifetime, Type optionsType, bool verifyOptions)
     {
         /// <summary>Whether every lease gets the deferred cascade timing (pooled registrations that convert deletes).</summary>
         public bool DeferCascades { get; set; }
@@ -291,6 +294,8 @@ public static class FluentDependencyInjection
             {
                 if (verifyOptions)
                     EnsureLibraryOptionsApplied(dbContext, serviceProvider);
+                else if (serviceProvider.GetService(optionsType) is IDbContextOptions containerOptions)
+                    EnsureContainerOptionsConfigured(dbContext, containerOptions, serviceProvider);
 
                 // EF Core restored the pool's snapshot (Immediate) for this lease
                 if (DeferCascades)
@@ -341,33 +346,58 @@ public static class FluentDependencyInjection
 
     /// <summary>
     /// A registration factory that creates the context from options it built itself (not from the container's
-    /// <c>DbContextOptions&lt;TContext&gt;</c>) bypasses the options configuration, so audit, domain events, ID
+    /// <c>DbContextOptions&lt;TContext&gt;</c>) bypasses the options configuration, so audit, soft delete conversion, domain events, ID
     /// generation and optimistic concurrency would silently not run. That fails here, at resolution, when any of them
     /// is configured.
     /// </summary>
     private static void EnsureLibraryOptionsApplied(DbContext context, IServiceProvider serviceProvider)
     {
-        var interceptors = context.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.Interceptors;
-        if (interceptors != null && interceptors.Any(i => i is ScopedSaveChangesInterceptor))
-            return;
-
-        var isServiceProviderIsService = serviceProvider.GetService<IServiceProviderIsService>();
-        var libraryFeatureConfigured = isServiceProviderIsService != null &&
-            (isServiceProviderIsService.IsService(typeof(AuditInterceptor)) ||
-             isServiceProviderIsService.IsService(typeof(DomainEventInterceptor)) ||
-             isServiceProviderIsService.IsService(typeof(IdGenerationInterceptor)) ||
-             isServiceProviderIsService.IsService(typeof(ConcurrencyOptions)));
-        if (!libraryFeatureConfigured)
+        if (HasLibraryInterceptor(context.GetService<IDbContextOptions>()) || !LibraryFeatureConfigured(serviceProvider))
             return;
 
         var contextType = context.GetType().Name;
         throw new InvalidOperationException(
             $"The {contextType} instance was created with options that did not come from the service container, so " +
-            "FS.EntityFramework.Library cannot apply audit, domain events, ID generation or optimistic concurrency " +
+            "FS.EntityFramework.Library cannot apply audit, soft delete, domain events, ID generation or optimistic concurrency " +
             "to it (they would silently not run). In the registration factory, use the container's options, " +
             "for example " +
             $"sp => new {contextType}(sp.GetRequiredService<DbContextOptions<{contextType}>>()), or register the " +
             "context with AddDbContext, AddDbContextPool or AddDbContextFactory.");
+    }
+
+    /// <summary>
+    /// The container's options of a context registered with <c>AddDbContext</c>, <c>AddDbContextPool</c> or
+    /// <c>AddDbContextFactory</c> lack the library's configuration although a feature is configured: it was removed
+    /// after <c>Build()</c>, for example by <c>RemoveDbContext&lt;TContext&gt;(removeConfigurationOnly: true)</c>.
+    /// Reads only the options, so the context is not initialized.
+    /// </summary>
+    private static void EnsureContainerOptionsConfigured(DbContext context, IDbContextOptions options, IServiceProvider serviceProvider)
+    {
+        if (HasLibraryInterceptor(options) || !LibraryFeatureConfigured(serviceProvider))
+            return;
+
+        var contextType = context.GetType().Name;
+        throw new InvalidOperationException(
+            $"The options of {contextType} in the service container do not contain the FS.EntityFramework.Library " +
+            "configuration, so audit, soft delete (deletes would be physical), domain events, ID generation or optimistic " +
+            "concurrency would silently not run. " +
+            "It was probably removed after Build(), for example by RemoveDbContext<" + contextType +
+            ">(removeConfigurationOnly: true). Register the context again and call AddFSEntityFramework<" + contextType +
+            ">()...Build() afterwards.");
+    }
+
+    private static bool HasLibraryInterceptor(IDbContextOptions options) =>
+        options.FindExtension<CoreOptionsExtension>()?.Interceptors?.Any(i => i is ScopedSaveChangesInterceptor) == true;
+
+    private static bool LibraryFeatureConfigured(IServiceProvider serviceProvider)
+    {
+        var isService = serviceProvider.GetService<IServiceProviderIsService>();
+        return isService != null &&
+               (isService.IsService(typeof(AuditInterceptor)) ||
+                isService.IsService(typeof(SoftDeleteInterceptor)) ||
+                isService.IsService(typeof(DomainEventInterceptor)) ||
+                isService.IsService(typeof(IdGenerationInterceptor)) ||
+                isService.IsService(typeof(ConcurrencyOptions)));
     }
 
     /// <summary>
