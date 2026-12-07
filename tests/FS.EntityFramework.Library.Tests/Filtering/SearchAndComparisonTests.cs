@@ -55,8 +55,42 @@ public sealed class SearchAndComparisonTests : IDisposable
 
         // A dotted entry follows the nested path rules
         var toys = new FilterModel { SearchTerm = "Toy" };
-        Assert.Equal([1, 2, 3], await ProductIds(toys, new FilterOptions { SearchableProperties = ["Category.Name"] })); // ignored: searches nothing
+        Assert.Empty(await ProductIds(toys, new FilterOptions { SearchableProperties = ["Category.Name"] })); // rejected: nothing searchable, fails closed
         Assert.Equal([2], await ProductIds(toys, new FilterOptions { SearchableProperties = ["Category.Name"], AllowNestedPaths = true }));
+    }
+
+    [Fact]
+    public async Task An_allow_list_that_names_none_of_the_properties_matches_nothing()
+    {
+        // Fail closed: a container-wide list for other entities must not turn a search into "every row"
+        Assert.Empty(await ProductIds(new FilterModel { SearchTerm = "Alpha" }, new FilterOptions { SearchableProperties = ["Email"] }));
+        Assert.Equal([1, 2, 3], await ProductIds(new FilterModel(), new FilterOptions { SearchableProperties = ["Email"] })); // no term: no filter
+    }
+
+    public sealed class CustomerRow
+    {
+        public string Name { get; set; } = string.Empty;
+        public string? Email { get; set; }
+        public string Display => $"{Name} <{Email}>"; // computed: not assignable in a projection
+
+        [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+        public string? Note { get; set; }
+    }
+
+    [Fact]
+    public async Task Projections_search_and_filter_only_members_the_projection_assigns()
+    {
+        // Regression (minor 5): a computed member of a DTO projection was searched, and every search threw a
+        // translation exception with type names
+        var rows = _host.FreshContext().Customers.Select(c => new CustomerRow { Name = c.Name, Email = c.Email });
+        var anonymous = _host.FreshContext().Customers.Select(c => new { c.Name, c.Email });
+
+        Assert.Equal(["Ann"], await rows.ApplyFilter(new FilterModel { SearchTerm = "Ann" }).Select(r => r.Name).ToListAsync(Ct));
+        Assert.Empty(await rows.ApplyFilter(Where("Display", "contains", "Ann")).ToListAsync(Ct));
+        Assert.Empty(await rows.ApplyFilter(Where("Note", "isnull", null)).ToListAsync(Ct));
+        Assert.Equal(["Bob"], await rows.ApplyFilter(Where("Name", "eq", "Bob")).Select(r => r.Name).ToListAsync(Ct));
+        Assert.Equal(["Ann"], await anonymous.ApplyFilter(new FilterModel { SearchTerm = "example" }).Select(r => r.Name).ToListAsync(Ct));
+        Assert.Equal(["Bob"], await anonymous.ApplyFilter(Where("Name", "eq", "Bob")).Select(r => r.Name).ToListAsync(Ct));
     }
 
     [Fact]

@@ -257,9 +257,55 @@ internal sealed class FSContextOptionsExtension(bool deferCascades) : IDbContext
 /// creates (registered by <see cref="FSContextOptionsExtension"/> when the library converts deletes into soft
 /// deletes). <c>Remove()</c> then changes only the removed entity, and the save interceptor turns a removed
 /// <c>ISoftDelete</c> entity into an update before EF Core cascades at save time: nothing below a soft-deleted entity
-/// is cascaded, while explicit deletes and foreign key changes of other entities are saved as made. A pooled context
-/// keeps these values (EF Core restores the configuration of the first lease when the context returns to the pool).
+/// is cascaded, while explicit deletes and foreign key changes of other entities are saved as made.
 /// </summary>
+/// <remarks>
+/// It runs once per context instance, when its change tracker is first created; an assignment in the context's
+/// constructor runs after it and wins. It does not cover pooled leases: EF Core snapshots the timing when the pool
+/// creates the instance (before the tracker exists, so <c>Immediate</c>) and restores that snapshot on every later
+/// lease. Pooled contexts therefore get the timing again on every lease from <see cref="CascadeDeferral"/>.
+/// </remarks>
+/// <summary>
+/// Sets the deferred cascade timing on a pooled context at every lease (see <see cref="FSChangeTrackerFactory"/>):
+/// applied by the library's context registration and by the decorated <c>IDbContextFactory&lt;TContext&gt;</c> of
+/// pooled registrations. A leased context is already initialized, so this initializes nothing.
+/// </summary>
+internal static class CascadeDeferral
+{
+    internal static void Apply(DbContext context)
+    {
+        var tracker = context.ChangeTracker;
+        tracker.CascadeDeleteTiming = CascadeTiming.OnSaveChanges;
+        tracker.DeleteOrphansTiming = CascadeTiming.OnSaveChanges;
+    }
+}
+
+/// <summary>
+/// Decorates the pooled <see cref="IDbContextFactory{TContext}"/> (<c>AddPooledDbContextFactory</c>): every context it
+/// hands out gets the deferred cascade timing (<see cref="CascadeDeferral"/>).
+/// </summary>
+/// <typeparam name="TContext">The context type.</typeparam>
+/// <param name="inner">The factory registered by EF Core.</param>
+internal sealed class CascadeDeferringDbContextFactory<TContext>(IDbContextFactory<TContext> inner) : IDbContextFactory<TContext>
+    where TContext : DbContext
+{
+    /// <inheritdoc />
+    public TContext CreateDbContext()
+    {
+        var context = inner.CreateDbContext();
+        CascadeDeferral.Apply(context);
+        return context;
+    }
+
+    /// <inheritdoc />
+    public async Task<TContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
+    {
+        var context = await inner.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        CascadeDeferral.Apply(context);
+        return context;
+    }
+}
+
 internal sealed class FSChangeTrackerFactory(
     ICurrentDbContext currentContext,
     IStateManager stateManager,

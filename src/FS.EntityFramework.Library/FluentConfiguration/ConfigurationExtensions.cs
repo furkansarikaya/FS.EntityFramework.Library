@@ -29,8 +29,9 @@ public static class ConfigurationExtensions
     /// </para>
     /// <para>
     /// An interceptor whose type is already among the context's interceptors (added in <c>AddDbContext</c>) is not
-    /// added again. An existing service registration of <typeparamref name="TInterceptor"/> is kept (a new one is
-    /// added after it, so it wins when the type is resolved). Before 11.0 this method only registered the service and
+    /// added again. If <typeparamref name="TInterceptor"/> is already registered (by the application, for example with
+    /// a factory, or by an earlier call), that registration is kept and only attached, with its own lifetime
+    /// (<paramref name="serviceLifetime"/> is then ignored). Before 11.0 this method only registered the service and
     /// the interceptor never ran.
     /// </para>
     /// <para>
@@ -77,6 +78,13 @@ public static class ConfigurationExtensions
                 nameof(TInterceptor));
         }
 
+        // A registration of the type that already exists (the application's own, for example a factory that passes
+        // constructor arguments, or an earlier WithInterceptor<T>() call) is kept as it is and only attached: the
+        // container resolves it, so its lifetime is the one that counts
+        var registered = builder.Services.LastOrDefault(d => d.ServiceType == type && !d.IsKeyedService);
+        if (registered != null)
+            serviceLifetime = registered.Lifetime;
+
         if (serviceLifetime != ServiceLifetime.Singleton)
         {
             var kinds = type.GetInterfaces()
@@ -90,11 +98,10 @@ public static class ConfigurationExtensions
                     nameof(serviceLifetime));
         }
 
-        // Existing registrations of the type are kept; an identical one is not added twice
-        if (!builder.Services.Any(d => d.ServiceType == type && d.ImplementationType == type && d.Lifetime == serviceLifetime))
+        if (registered == null)
             builder.Services.Add(new ServiceDescriptor(type, type, serviceLifetime));
 
-        // One attachment per context type and interceptor type: a repeated call changes its lifetime
+        // One attachment per context type and interceptor type
         var existing = builder.Services.Where(d => d.ServiceType == typeof(FSInterceptorRegistration) &&
                                                    d.ImplementationInstance is FSInterceptorRegistration r &&
                                                    r.ContextType == builder.DbContextType && r.InterceptorType == type)

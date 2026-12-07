@@ -48,6 +48,12 @@ internal static partial class FilterPathResolver
             if (property == null)
                 return null;
 
+            // An EF Core query over a type that is not mapped (a DTO projection): only members a projection assigns
+            // (a public setter in an object initializer, or an anonymous type's members) translate; a computed getter or
+            // a [NotMapped] member would make EF Core throw with type names
+            if (model != null && mapped == null && !IsProjectionMember(property))
+                return null;
+
             if (mapped != null)
             {
                 if (i < segments.Count - 1)
@@ -90,6 +96,14 @@ internal static partial class FilterPathResolver
 
         return property is { CanRead: true } && property.GetIndexParameters().Length == 0 ? property : null;
     }
+
+    private static bool IsProjectionMember(PropertyInfo property) =>
+        property.GetCustomAttribute<System.ComponentModel.DataAnnotations.Schema.NotMappedAttribute>() == null &&
+        (property.SetMethod is { IsPublic: true } || IsAnonymousType(property.DeclaringType!));
+
+    private static bool IsAnonymousType(Type type) =>
+        type.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), inherit: false) &&
+        type.Name.Contains("AnonymousType", StringComparison.Ordinal);
 
     private static ITypeBase? FindReferenceTarget(ITypeBase type, PropertyInfo property)
     {

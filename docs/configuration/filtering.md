@@ -32,8 +32,13 @@ SearchTerm  AND  Filters[0] AND Filters[1] ...  AND  (Group 1)  AND  (Group 2) .
 - `SearchTerm`: `Contains` on the entity's searchable string properties, combined with OR (null-safe), with one
   parameter for the term. In an EF Core query these are the string properties **mapped** in the model (never
   `[NotMapped]`/computed, shadow or navigation members); without a model, every public `string` property. Restrict
-  them with `FilterOptions.SearchableProperties` (see [Searchable properties](#searchable-properties)). If no
-  property is searchable, the search term does not filter.
+  them with `FilterOptions.SearchableProperties` (see [Searchable properties](#searchable-properties)). If the
+  allow-list names none of the entity's string properties, the search matches no rows (fails closed); without an
+  allow-list, an entity with no string property is not filtered by the term.
+- Projections (`query.Select(x => new Dto { ... })`, anonymous types) in an EF Core query: only members the
+  projection assigns are used for search, filters and sorts (public setters, anonymous type members); computed
+  getters and `[NotMapped]` members match nothing. EF Core cannot translate members of a positional record built
+  with its constructor (`new Dto(x.A, x.B)`); project into an object initializer instead.
 - `Filters`: combined with AND.
 - `FilterGroups`: each group combines its filters with its `Logic` (`FilterLogic.And` / `FilterLogic.Or`); groups are
   ANDed with the rest.
@@ -230,5 +235,6 @@ var rows = await db.Products.ApplyFilter(filter, options).ToListAsync();
 ```
 
 Each entry is resolved like a filter field (so a dotted entry needs `AllowNestedPaths`); entries that are rejected,
-unknown or not strings are ignored, so one list can serve several entity types. `WithNestedFilterPaths()` after
+unknown or not strings are ignored, so one list can serve several entity types; for an entity where none of them
+applies, a search term matches no rows. `WithNestedFilterPaths()` after
 `WithFilterOptions()` keeps the other settings.

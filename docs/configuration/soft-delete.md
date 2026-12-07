@@ -125,25 +125,38 @@ await invoices.BulkDeleteAsync(i => i.Number.StartsWith("TMP"), saveChanges: tru
 By default EF Core cascades `Remove()` to **loaded** dependents immediately. A soft-deleted principal is only flagged,
 so a cascade would delete or detach dependents of a row that still exists. When soft delete conversion is configured
 (`WithSoftDelete()` or `WithAudit()`), the library therefore sets `ChangeTracker.CascadeDeleteTiming` and
-`DeleteOrphansTiming` to `CascadeTiming.OnSaveChanges` on every context instance (each pooled lease too). At the start
+`DeleteOrphansTiming` to `CascadeTiming.OnSaveChanges`: on every new context instance (when its change tracker is
+created; an assignment in your constructor runs later and wins), and again on every lease of a pooled context
+(`AddDbContextPool`, `AddPooledDbContextFactory`), because EF Core restores the pool's own snapshot (`Immediate`) on
+each lease. On pooled contexts this per-lease setting therefore overrides a value set in the constructor; to use
+another timing on a pooled context, set it after resolving the context (or after `CreateDbContext()`). At the start
 of `SaveChanges` the removed `ISoftDelete` entity becomes an update, before EF Core cascades:
 
 - nothing below a soft-deleted entity changes: loaded required and optional dependents keep their state and keys,
   loaded `ISoftDelete` dependents stay live, at any depth;
 - explicit changes made in the same save are kept: a dependent you `Remove()` is deleted, a foreign key you set to
   `null` stays `null`, edited properties are written;
-- real deletes and orphan removals (`order.Lines.Remove(line)`) still cascade at save time; an `ISoftDelete` entity
-  reached by such a cascade, or orphaned, is soft-deleted;
+- real deletes and orphan removals (`order.Lines.Remove(line)`) still cascade at save time. An orphaned `ISoftDelete`
+  entity (its principal lives on) is soft-deleted. An `ISoftDelete` entity whose principal is really deleted (a
+  plain entity you `Remove()`, or a hard delete) is deleted with it: the database would delete it with its principal
+  anyway, or its foreign key would reject the principal's delete;
 - dependents that are not loaded are untouched (no `DELETE` is issued, so the database does not cascade either).
 
 Right after `Remove(principal)`, `db.Entry(dependent).State` is therefore `Unchanged` (not `Deleted`); call
 `ChangeTracker.CascadeChanges()` if you need EF Core's cascade states before saving. To delete soft-deletable
 dependents with their principal, remove them explicitly.
 
-If your code sets `CascadeDeleteTiming = CascadeTiming.Immediate` again (or the context does not get the library's
-options extension, for example with `UseInternalServiceProvider`), EF Core has already cascaded at `Remove()`. The
-library then restores what the cascade did below a soft-deleted entity (deleted dependents, nulled keys,
-soft-deletable dependents at every depth). It cannot tell an explicit change to those dependents from the cascade, so
-such changes are discarded in that mode.
+The deferral is not in effect when your code sets `CascadeDeleteTiming = CascadeTiming.Immediate` (for that lease,
+on pooled contexts), when the context does not get the library's options extension (`UseInternalServiceProvider`),
+or when you replace EF Core's `IChangeTrackerFactory` yourself (`ReplaceService<IChangeTrackerFactory, ...>`: your
+factory wins, so new instances start with `Immediate`; pooled leases still get the deferral per lease). EF Core has
+then already cascaded at `Remove()`, and the library repairs what the cascade did below each soft-deleted entity:
+
+- direct `ISoftDelete` dependents that the cascade deleted are soft-deleted with it (same user and time);
+- other deleted dependents are restored to `Unchanged` (pending edits discarded), recursively; `ISoftDelete` entities
+  below a restored dependent are restored too (they were reached only through it);
+- optional dependents get back the foreign key EF Core set to `null`.
+
+It cannot tell an explicit change to those dependents from the cascade, so such changes are discarded in that mode.
 
 Hard delete cascades as configured.

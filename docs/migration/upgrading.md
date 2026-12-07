@@ -341,7 +341,7 @@ In 10.x `WithInterceptor<T>()` only registered `T` in DI; the interceptor never 
 The library's own interceptors (`AuditInterceptor`, `SoftDeleteInterceptor`, `DomainEventInterceptor`,
 `IdGenerationInterceptor`) are rejected with `ArgumentException` naming the method that enables them (`WithAudit()`,
 `WithSoftDelete()`, `WithDomainEvents()`, `WithIdGeneration()`). A registration of `T` you added yourself (for example
-a factory) is kept; `WithInterceptor<T>()` adds its own after it, so its lifetime decides how `T` is resolved.
+a factory that passes constructor arguments) is kept and only attached, with its own lifetime.
 
 What to do: if you registered a command, connection or transaction interceptor with `WithInterceptor<T>()`, pass
 `ServiceLifetime.Singleton` (or keep adding it with `AddInterceptors` and drop `WithInterceptor<T>()`). If you used
@@ -365,9 +365,10 @@ EF Core cascades `Remove()` to loaded dependents immediately by default. In 10.x
 lost its loaded required dependents (physically deleted) and its optional dependents' foreign keys (set to `NULL`),
 although the principal row itself was only flagged.
 
-In 11.0, when soft delete conversion is configured (`WithSoftDelete()` or `WithAudit()`), every context instance
-(each pooled lease too) starts with `ChangeTracker.CascadeDeleteTiming` and `DeleteOrphansTiming` set to
-`CascadeTiming.OnSaveChanges`. The removed `ISoftDelete` entity is turned into an update at the start of the save,
+In 11.0, when soft delete conversion is configured (`WithSoftDelete()` or `WithAudit()`), every new context instance
+starts with `ChangeTracker.CascadeDeleteTiming` and `DeleteOrphansTiming` set to `CascadeTiming.OnSaveChanges`, and a
+pooled context (`AddDbContextPool`, `AddPooledDbContextFactory`) gets them again on every lease (overriding a value
+set in its constructor; set another timing after resolving the context if you need one). The removed `ISoftDelete` entity is turned into an update at the start of the save,
 before EF Core cascades, so nothing below it changes:
 
 | After `Remove(order)` of a soft-deletable `Order` with loaded children | 10.x | 11.0 |
@@ -382,13 +383,15 @@ before EF Core cascades, so nothing below it changes:
 | `HardDeleteAsync(order)` | cascades | cascades |
 
 Real deletes and orphan removals (`order.Lines.Remove(line)`) still cascade at save time; an orphaned `ISoftDelete`
-entity is soft-deleted.
+entity is soft-deleted, and an `ISoftDelete` entity whose principal is really deleted (a plain entity you `Remove()`)
+is deleted with it, as the database cascade would do.
 
 What to do: if dependents must go with a soft-deleted principal (for example soft-deletable comments), delete them
 explicitly. If code inspects cascade states before saving, call `ChangeTracker.CascadeChanges()` first. If you set
-`CascadeDeleteTiming = CascadeTiming.Immediate` yourself, the library restores what EF Core cascaded from a
-soft-deleted entity after the fact; it cannot tell an explicit change to those dependents from the cascade, so such
-changes are discarded.
+`CascadeDeleteTiming = CascadeTiming.Immediate` yourself (or replace EF Core's `IChangeTrackerFactory`), the library
+repairs what EF Core cascaded from a soft-deleted entity after the fact: direct `ISoftDelete` dependents are
+soft-deleted with it, other dependents are restored; it cannot tell an explicit change to those dependents from the
+cascade, so such changes are discarded.
 
 ### Disposing a unit of work leaves the context alone
 

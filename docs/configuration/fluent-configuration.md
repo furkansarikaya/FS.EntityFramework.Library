@@ -128,10 +128,9 @@ builder:
   is added to the context options after the bridge.
 - An interceptor whose type you also add in `AddDbContext` runs once: the library does not add a second one.
 - An interceptor registered for a base context type also runs for contexts derived from it, whatever its lifetime.
-- A registration of `TInterceptor` you added yourself (for example `AddScoped(sp => new MyInterceptor(...))`) is kept;
-  `WithInterceptor<T>()` adds its own type registration after it, which wins when `T` is resolved. Calling
-  `WithInterceptor<T>()` twice attaches `T` once, with the last lifetime. To construct `T` with a factory, register
-  its dependencies rather than `T` itself.
+- A registration of `TInterceptor` that already exists (for example your `AddScoped(sp => new MyInterceptor(...))`,
+  registered before the call) is kept and only attached, with its own lifetime; the `lifetime` argument is then
+  ignored. Calling `WithInterceptor<T>()` twice attaches `T` once.
 - The library's own interceptors cannot be registered this way: `WithInterceptor<AuditInterceptor>()`,
   `<SoftDeleteInterceptor>()`, `<DomainEventInterceptor>()`, `<IdGenerationInterceptor>()` (or any other library type)
   throw `ArgumentException` naming `WithAudit()`, `WithSoftDelete()`, `WithDomainEvents()` or `WithIdGeneration()`.

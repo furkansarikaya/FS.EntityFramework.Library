@@ -208,20 +208,44 @@ public sealed class InterceptorRegistrationTests
     }
 
     [Fact]
-    public void Registering_an_application_interceptor_keeps_earlier_registrations_of_its_type()
+    public void Registering_an_application_interceptor_keeps_its_existing_registration_and_lifetime()
     {
         var services = new ServiceCollection();
         var builder = services.AddFSEntityFramework<TestDbContext>();
-        services.AddScoped(_ => new CountingInterceptor());
+        services.AddScoped(_ => new CountingInterceptor(new List<string>()));
 
-        builder.WithInterceptor<CountingInterceptor>().WithInterceptor<CountingInterceptor>();
+        builder.WithInterceptor<CountingInterceptor>(ServiceLifetime.Transient).WithInterceptor<CountingInterceptor>();
 
-        var registrations = services.Where(d => d.ServiceType == typeof(CountingInterceptor)).ToList();
-        Assert.Equal(2, registrations.Count); // the application's factory and one type registration
-        Assert.NotNull(registrations[0].ImplementationFactory);
+        var registration = Assert.Single(services, d => d.ServiceType == typeof(CountingInterceptor));
+        Assert.NotNull(registration.ImplementationFactory);
+        var attachment = Assert.Single(services.Select(d => d.ImplementationInstance).OfType<FSInterceptorRegistration>(),
+            r => r.InterceptorType == typeof(CountingInterceptor));
+        Assert.Equal(ServiceLifetime.Scoped, attachment.Lifetime);
     }
 
-    private sealed class CountingInterceptor : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor;
+    [Fact]
+    public async Task An_interceptor_registered_with_a_factory_runs_with_its_constructor_arguments()
+    {
+        // Regression (nit 8): the type registration WithInterceptor<T>() added won over the application's factory, so
+        // T was activated by the container and failed (no service for List<string>)
+        var calls = new List<string>();
+        using var host = TestHost.Build(b => b.WithInterceptor<CountingInterceptor>(),
+            s => s.AddScoped(_ => new CountingInterceptor(calls)));
+
+        host.Db.Products.Add(new Product { Name = "p" });
+        await host.Db.SaveChangesAsync(Ct);
+
+        Assert.Equal(["saving"], calls);
+    }
+
+    private sealed class CountingInterceptor(List<string> calls) : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            calls.Add("saving");
+            return ValueTask.FromResult(result);
+        }
+    }
 
     private class BaseRecordingContext(DbContextOptions options) : DbContext(options);
 

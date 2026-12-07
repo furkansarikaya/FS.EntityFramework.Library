@@ -135,9 +135,18 @@ public static class FluentDependencyInjection
 
         services.TryAddTransient<DbContextScopeTracker>();
 
+        // Pooled registrations restore EF Core's snapshot of the cascade timing on every lease: the deferral is set
+        // again per lease (the registration wrapper below and the pooled IDbContextFactory)
+        var deferPerLease = ConvertsSoftDeletes(services) && IsPooled(services, dbContextType);
+        if (deferPerLease)
+            DecoratePooledFactory(services, dbContextType);
+
         // Context: same registration (lifetime, pooling, activation), plus the scope that resolved it. Wrapped once.
-        if (existingRegistration.ImplementationFactory?.Target is ContextRegistrationWrapper)
+        if (existingRegistration.ImplementationFactory?.Target is ContextRegistrationWrapper registered)
+        {
+            registered.DeferCascades = deferPerLease;
             return;
+        }
 
         var index = services.IndexOf(existingRegistration);
         ContextRegistrationWrapper wrapper;
@@ -162,7 +171,47 @@ public static class FluentDependencyInjection
             wrapper = new ContextRegistrationWrapper(_ => instance, existingRegistration.Lifetime, verifyOptions: true);
         }
 
+        wrapper.DeferCascades = deferPerLease;
         services[index] = new ServiceDescriptor(dbContextType, wrapper.Create, existingRegistration.Lifetime);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="contextType"/> is registered with a context pool (<c>AddDbContextPool</c>,
+    /// <c>AddPooledDbContextFactory</c>): EF Core then registers its pool service for the type. Matched by name, because
+    /// the pool type is internal to EF Core.
+    /// </summary>
+    internal static bool IsPooled(IServiceCollection services, Type contextType) =>
+        services.Any(d => !d.IsKeyedService && d.ServiceType.IsGenericType &&
+                          d.ServiceType.GetGenericTypeDefinition().FullName == "Microsoft.EntityFrameworkCore.Internal.IDbContextPool`1" &&
+                          d.ServiceType.GenericTypeArguments[0] == contextType);
+
+    /// <summary>
+    /// Replaces the <c>IDbContextFactory&lt;TContext&gt;</c> registration (if any) with
+    /// <see cref="CascadeDeferringDbContextFactory{TContext}"/> around the original one, which stays registered under a
+    /// private key. Idempotent.
+    /// </summary>
+    private static void DecoratePooledFactory(IServiceCollection services, Type contextType)
+    {
+        var factoryType = typeof(IDbContextFactory<>).MakeGenericType(contextType);
+        var registration = services.LastOrDefault(d => d.ServiceType == factoryType && !d.IsKeyedService);
+        if (registration == null || registration.ImplementationFactory?.Target is PooledFactoryDecoration)
+            return;
+
+        var key = new object();
+        services.Add(registration.ImplementationType != null
+            ? new ServiceDescriptor(factoryType, key, registration.ImplementationType, registration.Lifetime)
+            : registration.ImplementationFactory != null
+                ? new ServiceDescriptor(factoryType, key, (sp, _) => registration.ImplementationFactory(sp), registration.Lifetime)
+                : new ServiceDescriptor(factoryType, key, registration.ImplementationInstance!));
+        var decoration = new PooledFactoryDecoration(factoryType, key,
+            typeof(CascadeDeferringDbContextFactory<>).MakeGenericType(contextType));
+        services[services.IndexOf(registration)] = new ServiceDescriptor(factoryType, decoration.Create, registration.Lifetime);
+    }
+
+    private sealed class PooledFactoryDecoration(Type factoryType, object key, Type decoratorType)
+    {
+        public object Create(IServiceProvider serviceProvider) =>
+            Activator.CreateInstance(decoratorType, serviceProvider.GetRequiredKeyedService(factoryType, key))!;
     }
 
     /// <summary>
@@ -181,6 +230,9 @@ public static class FluentDependencyInjection
     /// </remarks>
     private sealed class ContextRegistrationWrapper(Func<IServiceProvider, object> create, ServiceLifetime lifetime, bool verifyOptions)
     {
+        /// <summary>Whether every lease gets the deferred cascade timing (pooled registrations that convert deletes).</summary>
+        public bool DeferCascades { get; set; }
+
         public object Create(IServiceProvider serviceProvider)
         {
             var context = create(serviceProvider);
@@ -188,6 +240,10 @@ public static class FluentDependencyInjection
             {
                 if (verifyOptions)
                     EnsureLibraryOptionsApplied(dbContext, serviceProvider);
+
+                // EF Core restored the pool's snapshot (Immediate) for this lease
+                if (DeferCascades)
+                    CascadeDeferral.Apply(dbContext);
 
                 // A new lease or instance starts without library state (also covers UseInternalServiceProvider, where
                 // the pool reset service of the library is not registered)

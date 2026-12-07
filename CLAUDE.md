@@ -92,9 +92,13 @@ the events guard first (it throws for pending events with handlers before anythi
 ignores all. The Delete → update conversion (`Interceptors/SoftDeleteConversion.cs`) runs from `AuditInterceptor` and
 from `SoftDeleteInterceptor` (`WithSoftDelete()`), so it works with either; `DeletedBy` needs audit. When either is
 configured, `FSContextOptionsExtension` replaces EF Core's `IChangeTrackerFactory` (EF1001) so every context instance
-starts with `CascadeDeleteTiming`/`DeleteOrphansTiming = OnSaveChanges`: the conversion runs in `SavingChanges`
-before EF Core cascades, then calls `CascadeChanges()` for real deletes. Nothing below a soft-deleted entity changes.
-With `Immediate` timing (set by the app) a fallback restores cascaded dependents. `WithInterceptor<T>()` rejects
+starts with `CascadeDeleteTiming`/`DeleteOrphansTiming = OnSaveChanges`. Pooled leases restore EF Core's snapshot
+(`Immediate`), so for pooled registrations (detected at `Build()` by the name of EF Core's pool service) the context
+registration wrapper and a decorated pooled `IDbContextFactory<T>` set the timing again per lease (`CascadeDeferral`).
+The conversion runs in `SavingChanges` before EF Core cascades, then calls `CascadeChanges()` for real deletes; each
+entry is converted at most once, and an `ISoftDelete` entry whose principal is really deleted stays Deleted (else the
+loop never ends). Nothing below a soft-deleted entity changes. With `Immediate` timing a fallback repairs cascades.
+`SoftDeleteCascadeTimingTests` guards the internal EF Core API (constructor canary) and the loop (`Timeout`). `WithInterceptor<T>()` rejects
 library types.
 
 **Key generation (`ValueGeneration/`).** `IdGenerationConvention` marks single-column, non-integer `BaseEntity<TKey>`

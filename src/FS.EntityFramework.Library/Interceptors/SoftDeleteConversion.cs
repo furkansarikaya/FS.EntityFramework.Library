@@ -35,8 +35,14 @@ internal static class SoftDeleteConversion
     /// entity never cascades: nothing below it changes, and every explicit change the application made to other
     /// entities (a removed dependent, a foreign key set to null) is saved as made. Afterwards it lets EF Core cascade
     /// what is really deleted (<see cref="ChangeTracker.CascadeChanges"/>) and soft-deletes the
-    /// <see cref="ISoftDelete"/> entities that cascade reached (dependents of a hard-deleted entity, orphans), until
-    /// nothing changes.
+    /// <see cref="ISoftDelete"/> orphans that cascade produced. An <see cref="ISoftDelete"/> entity whose principal is
+    /// really deleted stays Deleted: the database deletes it with its principal anyway (or the foreign key would
+    /// reject the principal's delete), and converting it would only be undone by the next cascade.
+    /// </para>
+    /// <para>
+    /// Termination: every entry is converted at most once and a pass ends the loop when it converts nothing, so the
+    /// loop runs at most once per tracked entry (before, a hard-deleted principal re-cascaded to its converted
+    /// <see cref="ISoftDelete"/> dependents on every pass and <c>SaveChanges</c> never returned).
     /// </para>
     /// <para>
     /// A context whose cascade timing is immediate (changed by the application, <c>UseInternalServiceProvider</c>, or an
@@ -59,21 +65,78 @@ internal static class SoftDeleteConversion
         if (tracker.CascadeDeleteTiming != CascadeTiming.OnSaveChanges || tracker.DeleteOrphansTiming != CascadeTiming.OnSaveChanges)
             return ApplyAfterImmediateCascade(context, now, currentUser);
 
+        // First pass: what the application removed itself (nothing has cascaded yet). Later passes: what the cascade
+        // deleted, except dependents of a really deleted principal.
+        var converted = new HashSet<object>(ReferenceEqualityComparer.Instance);
         var count = 0;
+        var explicitPass = true;
         while (true)
         {
-            var deleted = DeletedSoftDeletableEntries(context);
+            var deleted = DeletedSoftDeletableEntries(context).Where(e => !converted.Contains(e.Entity)).ToList();
+            if (!explicitPass)
+            {
+                var principals = new DeletedPrincipals(context);
+                deleted.RemoveAll(principals.IsDependentOfDeletedPrincipal);
+                if (deleted.Count == 0)
+                    return count;
+            }
+
             foreach (var entry in deleted)
+            {
                 SoftDelete(entry, now, currentUser);
+                converted.Add(entry.Entity);
+            }
             count += deleted.Count;
+            explicitPass = false;
 
             // Cascade what is really deleted and delete orphans now (EF Core would do it at save time anyway); the
-            // soft-deleted entities are no longer Deleted, so nothing cascades from them. Repeat for ISoftDelete
-            // entities that this cascade deleted.
+            // soft-deleted entities are no longer Deleted, so nothing cascades from them.
             tracker.CascadeChanges();
-            if (DeletedSoftDeletableEntries(context).Count == 0)
-                return count;
         }
+    }
+
+    /// <summary>
+    /// The Deleted entries of a context, indexed by key values per key on first use, to find whether an entry's
+    /// principal (through any of its foreign keys, by original value) is being deleted.
+    /// </summary>
+    private sealed class DeletedPrincipals(DbContext context)
+    {
+        private readonly List<EntityEntry> _deleted =
+            context.ChangeTracker.Entries().Where(e => e.State == EntityState.Deleted).ToList();
+        private readonly Dictionary<Microsoft.EntityFrameworkCore.Metadata.IKey, HashSet<string>> _byKey = [];
+
+        public bool IsDependentOfDeletedPrincipal(EntityEntry<ISoftDelete> entry)
+        {
+            foreach (var foreignKey in entry.Metadata.GetForeignKeys())
+            {
+                var values = foreignKey.Properties.Select(p => entry.Property(p).OriginalValue).ToArray();
+                if (values.Any(v => v == null))
+                    continue;
+                if (Index(foreignKey.PrincipalKey).Contains(Format(values)))
+                    return true;
+            }
+            return false;
+        }
+
+        private HashSet<string> Index(Microsoft.EntityFrameworkCore.Metadata.IKey key)
+        {
+            if (_byKey.TryGetValue(key, out var set))
+                return set;
+            set = _deleted.Where(e => key.DeclaringEntityType.IsAssignableFrom(e.Metadata))
+                .Select(e => Format(key.Properties.Select(p => e.Property(p).OriginalValue).ToArray()))
+                .ToHashSet(StringComparer.Ordinal);
+            _byKey[key] = set;
+            return set;
+        }
+
+        // Unambiguous, culture-independent key text: type-tagged invariant values, length-prefixed
+        private static string Format(object?[] values) => string.Join("|", values.Select(v =>
+        {
+            var text = v is byte[] bytes
+                ? Convert.ToBase64String(bytes)
+                : Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture) ?? "";
+            return $"{v?.GetType().Name}:{text.Length}:{text}";
+        }));
     }
 
     private static List<EntityEntry<ISoftDelete>> DeletedSoftDeletableEntries(DbContext context) =>

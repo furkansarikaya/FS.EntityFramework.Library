@@ -76,16 +76,18 @@ All four packages are released together as 11.0.0:
 - **Soft delete defers EF Core cascades to `SaveChanges`; nothing below a soft-deleted entity changes.** Before:
   EF Core's cascade on `Remove()` deleted loaded required dependents and set optional foreign keys to `NULL`, although
   the principal row was only flagged. Now, when soft delete conversion is configured (`WithSoftDelete()` or
-  `WithAudit()`), every context instance (pooled leases included) starts with
-  `ChangeTracker.CascadeDeleteTiming` and `DeleteOrphansTiming` set to `CascadeTiming.OnSaveChanges` (EF Core's
-  default is `Immediate`). `Remove()` of an `ISoftDelete` entity then changes only that entity: its loaded dependents
+  `WithAudit()`), every new context instance starts with `ChangeTracker.CascadeDeleteTiming` and
+  `DeleteOrphansTiming` set to `CascadeTiming.OnSaveChanges` (EF Core's default is `Immediate`), and pooled contexts
+  get them again on every lease (overriding a value set in the constructor). `Remove()` of an `ISoftDelete` entity then changes only that entity: its loaded dependents
   keep their state and keys until `SaveChanges`, where the entity is turned into an update before EF Core cascades.
   Consequences: loaded dependents, `ISoftDelete` ones included, stay as they are (10.x soft-deleted loaded
   `ISoftDelete` dependents with the principal, through the cascade); explicit changes made in the same save (another `Remove()`, a
   foreign key set to `null`, an edited property) are saved as made; real deletes and orphan removals still cascade at
-  save time, and orphaned `ISoftDelete` entities are soft-deleted. Code that read `EntityState.Deleted` on dependents
+  save time: orphaned `ISoftDelete` entities are soft-deleted, `ISoftDelete` dependents of a really deleted principal
+  are deleted with it. Code that read `EntityState.Deleted` on dependents
   right after `Remove()` sees `Unchanged`/`Modified` now. Hard delete still cascades. A context whose application sets
-  `Immediate` timing again gets a fallback: cascaded dependents are restored after the fact (explicit changes to
+  `Immediate` timing again (or replaces `IChangeTrackerFactory`) gets a fallback: direct `ISoftDelete` dependents
+  are soft-deleted with the principal and other cascaded dependents are restored after the fact (explicit changes to
   them too, since they cannot be told apart from the cascade).
   Migration: delete dependents explicitly where they must go with a soft-deleted principal; call
   `ChangeTracker.CascadeChanges()` if you need EF Core's cascade states before saving.
@@ -128,7 +130,8 @@ All four packages are released together as 11.0.0:
   `T` that is not only an `ISaveChangesInterceptor` throws `ArgumentException`. A library type (`AuditInterceptor`,
   `SoftDeleteInterceptor`, `DomainEventInterceptor`, `IdGenerationInterceptor` or an internal type) throws
   `ArgumentException` naming `WithAudit()`/`WithSoftDelete()`/`WithDomainEvents()`/`WithIdGeneration()`; earlier
-  registrations of `T` are kept (10.x only appended). Migration: register command, connection and transaction
+  registrations of `T` (for example your own factory) are kept and only attached, with their lifetime (10.x only
+  appended). Migration: register command, connection and transaction
   interceptors with `ServiceLifetime.Singleton`; replace `WithInterceptor<AuditInterceptor>()` and the like with the
   library's methods.
 - **Domain event handlers of contexts without a DI scope run, in a separate scope.** Contexts created by

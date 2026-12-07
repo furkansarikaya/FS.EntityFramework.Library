@@ -171,8 +171,11 @@ public static partial class FilterExpressionBuilder
             .DistinctBy(access => access!.ToString())
             .ToList();
 
+        // Nothing searchable. With an allow-list (SearchableProperties) the search fails closed and matches nothing: a
+        // container-wide list that names none of this entity's properties must not turn a search into "everything".
+        // Without one (an entity with no string property) the term does not filter, as before.
         if (stringProperties.Count == 0)
-            return Expression.Constant(true); // nothing searchable: the search term does not filter
+            return Expression.Constant(paths.Options.SearchableProperties == null);
 
         // One parameter for the term, shared by every property
         var searchValue = AsParameter(searchTerm, typeof(string));
@@ -264,7 +267,7 @@ public static partial class FilterExpressionBuilder
         var valueExpression = AsParameter(convertedValue, propertyType);
 
         // Build expression based on canonical operator. A comparison the type does not support (ordering a string,
-        // bool or Guid, equality of a struct without ==) is false, like an unknown field: untrusted input never gets
+        // bool, a struct without operators; equality of a struct without ==) is false, like an unknown field: untrusted input never gets
         // an exception with type names.
         return canonicalOperator switch
         {
@@ -283,7 +286,8 @@ public static partial class FilterExpressionBuilder
 
     /// <summary>
     /// Builds a comparison, or <see langword="false"/> when the property type does not support it. Enums are ordered
-    /// by their underlying value; strings, booleans, GUIDs and other types without ordering operators are not ordered.
+    /// by their underlying value; strings, booleans and other types without ordering operators are not ordered (GUIDs
+    /// are: <see cref="Guid"/> declares them, and providers translate them).
     /// </summary>
     private static Expression SafeBinary(Func<Expression, Expression, BinaryExpression> build, Expression left, Expression right, bool ordering)
     {
