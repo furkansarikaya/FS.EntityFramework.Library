@@ -36,8 +36,14 @@ only when the application registers an `IAuditUserAccessor` itself:
 | neither | physical delete | — | no |
 
 In every combination that converts deletes, nothing below a soft-deleted entity changes (see below), `HardDeleteAsync` still deletes
-physically, and the conversion runs once (audit converts first when both are configured). In 10.x the conversion lived
+physically, and each delete is converted once (audit converts first when both are configured). In 10.x the conversion lived
 only in the audit interceptor, so `WithSoftDelete()` without `WithAudit()` deleted `ISoftDelete` rows physically.
+
+Entities that [domain event handlers](domain-events.md#dispatch) remove during an asynchronous save are soft-deleted
+too (the conversion runs again after the handlers, with the save's timestamp). When an entity is edited and removed in the same save, the
+order decides what is written: edited first and removed afterwards (by the application or a handler), only the soft
+delete columns are written and the edit is dropped (the 10.x rule); removed first and edited by a handler afterwards,
+the handler's edit is written together with the soft delete, without an `UpdatedAt` stamp.
 
 ## Applying the filter
 
@@ -141,8 +147,9 @@ dependents. Tracked entities that match remain stale; clear or reload them.
 - **`UpdatedAt`/`UpdatedBy`** are written by `RestoreWhereAsync` and `ExecuteUpdateWhereAsync` only when audit is configured
   (`WithAudit()`), like the save path, and only if those properties are mapped under those names. Pass
   `stampAudit: false` to `ExecuteUpdateWhereAsync` when your own setters write them: while it is `true`, do not set
-  `UpdatedAt`, `UpdatedBy` or `Version`. A property with two setters fails on PostgreSQL and SQL Server (SQLite lets the
-  last one win, do not rely on it).
+  `UpdatedAt` or `UpdatedBy`. Never set `Version` of an aggregate whose `Version` is a concurrency token: its increment
+  is added whatever `stampAudit` says, so your setter would be a second one. A property with two setters fails on
+  PostgreSQL and SQL Server (SQLite lets the last one win, do not rely on it).
 - **`Version`** of aggregates whose `Version` is a concurrency token (`WithOptimisticConcurrency()`) is incremented by
   `SoftDeleteWhereAsync`, `RestoreWhereAsync` and `ExecuteUpdateWhereAsync`, so later tracked saves of stale instances conflict.
 - **Filters.** All query filters stay active, the tenant filter included. Restore and purge ignore only

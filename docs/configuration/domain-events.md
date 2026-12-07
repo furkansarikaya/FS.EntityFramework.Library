@@ -94,7 +94,11 @@ Without the fluent API: `services.AddDomainEvents()` / `AddDomainEvents<TDispatc
 2. dispatches them **before** the rows are written, inside the current transaction (another connection does not see
    the new rows yet, and a handler that writes through the same context takes part in the same save; for contexts
    resolved from a DI scope, see below for the others);
-3. EF Core then writes the changes.
+3. what the handlers added, changed or removed is treated like the application's own changes: audit stamps (with the
+   save's single timestamp and user), soft delete conversion of removed `ISoftDelete` entities, the tenant stamp and
+   check, aggregate versions, key generation and the change history (asynchronous save; a synchronous save runs no
+   handlers);
+4. EF Core then writes the changes.
 
 The default `DomainEventDispatcher` dispatches events one after another in the order they were raised; the handlers of
 one event run concurrently, in registration order. It resolves handlers from the scope that resolved the context.
@@ -147,7 +151,9 @@ written in the same save.
 
 `IDomainEventPostSaveHandler<TEvent>.HandleAfterSave(event, cancellationToken)` runs **after** the rows were written
 (`SavedChanges`), for every event of the save, all passes included. Use it for work that must only happen for a
-successful save: e-mail, cache invalidation, publishing to a broker.
+successful save: e-mail, cache invalidation, publishing to a broker. It runs after the library has completed the save
+(the change history keys are fixed up, the saved integration events are removed from their entities), so a handler
+that saves the same context starts from a finished save.
 
 ```csharp
 public sealed class SendConfirmation(IEmailSender email) : IDomainEventPostSaveHandler<OrderPlaced>
@@ -164,7 +170,8 @@ When does it run?
 | inside `IUnitOfWork`/`IDomainUnitOfWork` `BeginTransactionAsync` … `CommitTransactionAsync` | after the commit, from `CommitTransactionAsync`; discarded on rollback, on a failed commit and when the unit of work is disposed with the transaction open |
 | inside `Database.BeginTransaction()` (a transaction the library did not start) | held for that transaction: the library cannot see its commit. Call `context.DispatchPostSaveDomainEventsAsync(transaction)` right after `transaction.CommitAsync()`. |
 | inside a `TransactionScope` | held for the ambient transaction: dropped automatically when the scope aborts; after `scope.Complete()` and the scope's end call `context.DispatchPostSaveDomainEventsAsync()`. |
-| failed or canceled save, rolled back transaction | never |
+| failed or canceled save (also a concurrency conflict) | not for that save: the events follow its unaccepted changes and run once a retry writes them (below) |
+| rolled back transaction | never (unless the changes stay unaccepted, below) |
 | synchronous `SaveChanges()` | refused, as for pre-save handlers (see below) |
 
 Post-save failures are always isolated (logged and counted, never thrown): the data is already committed, so failing
@@ -216,6 +223,10 @@ await strategy.ExecuteAsync(async () =>
 - Any next save takes them over, also a different one: it writes the pending changes too, so their events run with
   that save's commit (or right away without a transaction).
 - A save that accepts its changes (the default) and is rolled back drops its events, as above.
+- **A failed save** (database error, concurrency conflict, cancellation, an interceptor that throws while saving)
+  leaves its changes unaccepted, so the same rule applies: its events are taken over by the next save that writes
+  those changes (for a concurrency conflict: refresh the original values and save again) and run once it succeeds.
+  Giving the changes up (`ChangeTracker.Clear()`, `AcceptAllChanges()`, `Reload()`) drops them, without a warning.
 
 **Savepoints are not tracked.** `RollbackToSavepointAsync` inside a transaction is invisible to the library: the
 events of saves made after the savepoint stay in the transaction's group and run on its commit although their rows

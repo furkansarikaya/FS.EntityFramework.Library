@@ -131,8 +131,9 @@ public partial class BaseRepository<TEntity, TKey>
     /// <remarks>
     /// Query filters remain active. The <c>Version</c> of aggregates with a concurrency token is incremented
     /// automatically. Audit stamps are only written when audit is configured (<c>WithAudit()</c>), like the save path.
-    /// While <paramref name="stampAudit"/> is <see langword="true"/> do not set <c>UpdatedAt</c>, <c>UpdatedBy</c> or
-    /// <c>Version</c> yourself: a property with two setters fails on PostgreSQL and SQL Server. This bypasses the change
+    /// While <paramref name="stampAudit"/> is <see langword="true"/> do not set <c>UpdatedAt</c> or <c>UpdatedBy</c>
+    /// yourself, and never set <c>Version</c> (its increment does not depend on <paramref name="stampAudit"/>): a
+    /// property with two setters fails on PostgreSQL and SQL Server. This bypasses the change
     /// tracker, save interceptors; a <c>TenantId</c> setter is always rejected (multi-tenancy).
     /// </remarks>
     public virtual Task<int> ExecuteUpdateWhereAsync(Expression<Func<TEntity, bool>> predicate,

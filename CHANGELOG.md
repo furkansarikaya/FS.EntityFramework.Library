@@ -118,6 +118,12 @@ Packages:
   retry pattern (`SaveChangesAsync(false)`, rollback, save again in a new transaction) runs them once, for the
   committed attempt; an event is taken over only while its own entity is still pending (a detached entity drops its
   events), and a synchronous `SaveChanges()` refuses to take them over (`InvalidOperationException`). Savepoint rollbacks are not tracked (documented).
+  A failed save (database error, concurrency conflict, which EF Core reports without `SaveChangesFailed`,
+  cancellation, an interceptor throwing while saving) follows the same rule: its events run once a retry writes its
+  changes, and are dropped silently when the changes are given up. Post-save handlers run last, after the library
+  completed the save (change history key fix-up, outbox completion), so one that saves the same context leaves no
+  `<generated>` key in the trail. The change history keeps one pending state per save in progress, so a save nested in
+  another's completion does not drop the outer one's.
   Failures are isolated. See [Domain events](docs/configuration/domain-events.md#post-save-handlers).
 - `DomainEventDispatcher` isolates a handler that cannot be resolved (its constructor or a dependency throws) like a
   handler that throws (`OnHandlerError = Isolate`, the default; `Propagate` fails the save): logged, counted in `fs.efcore.domain_event.handler.errors`, the save goes on; the
@@ -453,6 +459,10 @@ Packages:
 Defects present in 10.x, each found by the new test suites (main suite on SQLite, integration suite on PostgreSQL and
 SQL Server) and covered by a regression test:
 
+- Entities that domain event handlers added, changed or removed during `SaveChangesAsync()` were not audit-stamped, and
+  an `ISoftDelete` entity a handler removed was deleted physically: audit stamping and soft delete conversion ran only
+  before the dispatch. They now run again after the handlers, with the save's single timestamp and user (the clock is
+  read once per save); entities stamped or soft-deleted before the handlers are not touched again.
 - `AddFSEntityFramework<T>().Build()` replaced the context registration with its own factory, which silently turned
   `AddDbContextPool` into an unpooled context.
 - With `AddDbContextPool<TContext, TImplementation>()` the library was never applied (soft deletes became physical

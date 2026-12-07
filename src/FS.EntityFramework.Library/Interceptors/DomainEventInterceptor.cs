@@ -101,32 +101,58 @@ public class DomainEventInterceptor : SaveChangesInterceptor
         return carried;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// The save failed: the post-save handlers of its events do not run now. The events follow the save's changes,
+    /// which stay unaccepted: a later save that writes them again (a retry) runs the handlers once it succeeds; giving
+    /// the changes up (<c>ChangeTracker.Clear()</c>, <c>AcceptAllChanges()</c>, reloading) drops them.
+    /// </summary>
     public override void SaveChangesFailed(DbContextErrorEventData eventData)
     {
-        PostSaveDomainEvents.TakeSaved(eventData.Context);
+        PostSaveDomainEvents.Fail(eventData.Context);
         base.SaveChangesFailed(eventData);
     }
 
-    /// <inheritdoc />
+    /// <inheritdoc cref="SaveChangesFailed(DbContextErrorEventData)" />
     public override Task SaveChangesFailedAsync(DbContextErrorEventData eventData, CancellationToken cancellationToken = default)
     {
-        PostSaveDomainEvents.TakeSaved(eventData.Context);
+        PostSaveDomainEvents.Fail(eventData.Context);
         return base.SaveChangesFailedAsync(eventData, cancellationToken);
     }
 
-    /// <inheritdoc />
+    /// <summary>The save was canceled: its events follow its changes, as for <see cref="SaveChangesFailed"/>.</summary>
     public override void SaveChangesCanceled(DbContextEventData eventData)
     {
-        PostSaveDomainEvents.TakeSaved(eventData.Context);
+        PostSaveDomainEvents.Fail(eventData.Context);
         base.SaveChangesCanceled(eventData);
     }
 
-    /// <inheritdoc />
+    /// <inheritdoc cref="SaveChangesCanceled(DbContextEventData)" />
     public override Task SaveChangesCanceledAsync(DbContextEventData eventData, CancellationToken cancellationToken = default)
     {
-        PostSaveDomainEvents.TakeSaved(eventData.Context);
+        PostSaveDomainEvents.Fail(eventData.Context);
         return base.SaveChangesCanceledAsync(eventData, cancellationToken);
+    }
+
+    /// <summary>
+    /// A concurrency conflict fails the save, and EF Core does not call <c>SaveChangesFailed</c> for it: unless the
+    /// conflict is suppressed, the events follow the save's changes as for <see cref="SaveChangesFailed"/>, so the
+    /// post-save handlers run once a retry (fresh original values, the same changes) succeeds. Interceptors that run
+    /// later may still suppress the conflict; the save's own <c>SavedChanges</c> then runs the handlers.
+    /// </summary>
+    public override InterceptionResult ThrowingConcurrencyException(ConcurrencyExceptionEventData eventData, InterceptionResult result)
+    {
+        if (!result.IsSuppressed)
+            PostSaveDomainEvents.Fail(eventData.Context);
+        return base.ThrowingConcurrencyException(eventData, result);
+    }
+
+    /// <inheritdoc cref="ThrowingConcurrencyException(ConcurrencyExceptionEventData, InterceptionResult)" />
+    public override ValueTask<InterceptionResult> ThrowingConcurrencyExceptionAsync(
+        ConcurrencyExceptionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+    {
+        if (!result.IsSuppressed)
+            PostSaveDomainEvents.Fail(eventData.Context);
+        return base.ThrowingConcurrencyExceptionAsync(eventData, result, cancellationToken);
     }
 
     private void DispatchDomainEvents(DbContext? context)
@@ -139,8 +165,8 @@ public class DomainEventInterceptor : SaveChangesInterceptor
         {
             // As for any event with a post-save handler: a synchronous save cannot run them, and nothing changed yet
             throw new InvalidOperationException(
-                "This context holds post-save domain events of an earlier SaveChangesAsync(acceptAllChangesOnSuccess: false) " +
-                "whose transaction was not committed; this save writes their changes again. Call SaveChangesAsync() so " +
+                "This context holds post-save domain events of an earlier SaveChangesAsync that failed, or ran with " +
+                "acceptAllChangesOnSuccess: false in a transaction that was not committed; this save writes their changes again. Call SaveChangesAsync() so " +
                 "their post-save handlers can run, or give the changes up first (ChangeTracker.Clear() or AcceptAllChanges()).");
         }
 
@@ -172,8 +198,9 @@ public class DomainEventInterceptor : SaveChangesInterceptor
         if (context == null || _domainEventDispatcher == null)
             return;
 
-        // A save that failed before SavedChanges/SaveChangesFailed left nothing behind for this one, and events held
-        // for a transaction that has ended must never run on a later commit
+        // A save that failed where no failure callback runs (an interceptor after the library's bridge threw) left
+        // nothing behind for this one, and events held for a transaction that has ended must never run on a later
+        // commit
         PostSaveDomainEvents.TakeSaved(context);
         PostSaveDomainEvents.DiscardStale(context);
 

@@ -199,11 +199,14 @@ written `TenantId` (added entities, changed `TenantId`s) must still be a valid i
 rejects, throws, so no row is written that no tenant owns or that a lenient collation matches for another spelling. A
 pooled context drops it when it returns to the pool, so it never reaches another request.
 
-The checks see the change tracker as the library's interceptor finds it. Interceptors that run after the library
-(singleton `WithInterceptor<T>()` interceptors, interceptors added in `OnConfiguring`) and set-based operations
-(`ExecuteUpdate`/`ExecuteDelete`, which honor the query filter but not the save checks: `SetProperty(e => e.TenantId,
-...)` moves the current tenant's rows to another tenant) are not checked; raw SQL commands are neither filtered nor
-checked.
+The checks see the change tracker as the library finds it: once before and once after the domain event handlers (so
+entities the handlers add or change are stamped and checked too). What interceptors that run after the library change
+is not checked: scoped and transient `WithInterceptor<T>()` interceptors (they run after the library's steps, after
+the second check), singleton `WithInterceptor<T>()` interceptors and interceptors added in `OnConfiguring`. Set-based
+operations (`ExecuteUpdate`/`ExecuteDelete`) honor the query filter but not the save checks; a set-based update that
+writes `TenantId` is always rejected when the query is compiled, under `BypassTenantChecks()` and with
+`BlockCrossTenantWrites = false` too (see [set-based repository operations](soft-delete.md#set-based-repository-operations)). Raw SQL commands are
+neither filtered nor checked.
 
 ## Change history
 

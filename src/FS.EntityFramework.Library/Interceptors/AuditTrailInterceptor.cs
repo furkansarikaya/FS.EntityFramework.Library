@@ -54,10 +54,35 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
 
     private static JsonElement ParseString(string value) => JsonDocument.Parse("\"" + value + "\"").RootElement.Clone();
 
-    /// <summary>Pending state per context, in its own type so that <see cref="Reset"/> touches no other static state.</summary>
+    /// <summary>
+    /// Pending state per context, in its own type so that <see cref="Reset"/> touches no other static state. One entry
+    /// per save in progress, innermost last: a save run while another one is still completing (by an interceptor of the
+    /// application, between the outer save's capture and its <c>SavedChanges</c>) has its own entry and leaves the
+    /// outer one intact.
+    /// </summary>
     private static class PendingStore
     {
-        internal static readonly ConditionalWeakTable<DbContext, PendingTrailState> Table = new();
+        internal static readonly ConditionalWeakTable<DbContext, List<PendingTrailState>> Table = new();
+
+        /// <summary>The state of the innermost save in progress, or <see langword="null"/>.</summary>
+        internal static PendingTrailState? Top(DbContext context) =>
+            Table.TryGetValue(context, out var stack) && stack.Count > 0 ? stack[^1] : null;
+
+        internal static int Depth(DbContext context) => Table.TryGetValue(context, out var stack) ? stack.Count : 0;
+
+        internal static void Push(DbContext context, PendingTrailState state) =>
+            Table.GetValue(context, static _ => []).Add(state);
+
+        internal static void Pop(DbContext context, PendingTrailState state)
+        {
+            if (!Table.TryGetValue(context, out var stack))
+                return;
+            var index = stack.LastIndexOf(state);
+            if (index >= 0)
+                stack.RemoveAt(index);
+            if (stack.Count == 0)
+                Table.Remove(context);
+        }
     }
 
     // Rows created by this interceptor: rows of an earlier attempt that are still Added are dropped before a new capture
@@ -93,7 +118,7 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
     /// Whether <paramref name="context"/> is running the key fix-up save: the bridge then runs only this interceptor.
     /// </summary>
     internal static bool IsFixing(DbContext? context) =>
-        context != null && PendingStore.Table.TryGetValue(context, out var state) && state.Fixing;
+        context != null && PendingStore.Top(context) is { Fixing: true };
 
     /// <inheritdoc />
     public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
@@ -126,13 +151,13 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
     public override int SavedChanges(SaveChangesCompletedEventData eventData, int result)
     {
         var context = eventData.Context;
-        if (context == null || !PendingStore.Table.TryGetValue(context, out var state) || state.Fixing) return result;
+        if (context == null || PendingStore.Top(context) is not { Fixing: false } state) return result;
         result = WithoutTrailRows(context, state, result);
-        if (FinishDeferred(context, state))
+        try
         {
-            try { context.SaveChanges(); }
-            finally { PendingStore.Table.Remove(context); }
+            if (FinishDeferred(context, state)) context.SaveChanges();
         }
+        finally { PendingStore.Pop(context, state); }
         return result;
     }
 
@@ -140,13 +165,13 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
     public override async ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
     {
         var context = eventData.Context;
-        if (context == null || !PendingStore.Table.TryGetValue(context, out var state) || state.Fixing) return result;
+        if (context == null || PendingStore.Top(context) is not { Fixing: false } state) return result;
         result = WithoutTrailRows(context, state, result);
-        if (FinishDeferred(context, state))
+        try
         {
-            try { await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false); }
-            finally { PendingStore.Table.Remove(context); }
+            if (FinishDeferred(context, state)) await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
+        finally { PendingStore.Pop(context, state); }
         return result;
     }
 
@@ -170,17 +195,80 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// A concurrency conflict fails the save without <c>SaveChangesFailed</c>: unless it is suppressed, the save's state
+    /// is marked failed, so the next capture drops it (its rows are detached there as stale rows). Nothing is removed
+    /// here: an interceptor that runs later may still suppress the conflict and the save then completes.
+    /// </summary>
+    public override InterceptionResult ThrowingConcurrencyException(ConcurrencyExceptionEventData eventData, InterceptionResult result)
+    {
+        MarkFailed(eventData.Context, result);
+        return result;
+    }
+
+    /// <inheritdoc cref="ThrowingConcurrencyException(ConcurrencyExceptionEventData, InterceptionResult)" />
+    public override ValueTask<InterceptionResult> ThrowingConcurrencyExceptionAsync(
+        ConcurrencyExceptionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+    {
+        MarkFailed(eventData.Context, result);
+        return ValueTask.FromResult(result);
+    }
+
+    private static void MarkFailed(DbContext? context, InterceptionResult result)
+    {
+        if (context != null && !result.IsSuppressed && PendingStore.Top(context) is { Fixing: false } state)
+            state.Failed = true;
+    }
+
     /// <summary>Clears per-context state (pool reset).</summary>
-    internal static void Reset(DbContext? context) => Clear(context);
+    internal static void Reset(DbContext? context)
+    {
+        if (context == null) return;
+        while (PendingStore.Top(context) is { Fixing: false }) Clear(context);
+        PendingStore.Table.Remove(context);
+    }
+
+    /// <summary>The number of saves of <paramref name="context"/> with pending trail state (see <see cref="Unwind"/>).</summary>
+    internal static int Depth(DbContext context) => PendingStore.Depth(context);
+
+    /// <summary>
+    /// A save threw while saving, after its capture (EF Core calls no failure callback then): clears the state of the
+    /// saves above <paramref name="depth"/> as <c>SaveChangesFailed</c> would.
+    /// </summary>
+    internal static void Unwind(DbContext context, int depth)
+    {
+        while (PendingStore.Depth(context) > depth && PendingStore.Top(context) is { Fixing: false })
+            Clear(context);
+    }
 
     // ===== capture =====
 
     private PendingTrailState? Begin(DbContext context)
     {
-        Clear(context);
         var entries = context.ChangeTracker.Entries().ToList();
         DetachStaleRows(entries);
+        DropStaleStates(context);
+        var state = Capture(context, entries);
+        // Pushed also without rows: this save's SavedChanges or failure then finds its own entry, never an outer one
+        PendingStore.Push(context, state ?? new PendingTrailState([], trackable: false));
+        return state;
+    }
 
+    /// <summary>
+    /// Drops the state of saves that ended without completion or failure callback (a concurrency conflict, an
+    /// interceptor that threw after the capture): marked failed, or tracked rows that are all detached (by
+    /// <see cref="DetachStaleRows"/>, which runs first). The state of a save still completing keeps its rows tracked.
+    /// </summary>
+    private static void DropStaleStates(DbContext context)
+    {
+        if (!PendingStore.Table.TryGetValue(context, out var stack)) return;
+        stack.RemoveAll(state => !state.Fixing &&
+            (state.Failed || (state.Trackable && state.Rows.TrueForAll(r => context.Entry(r.Entry).State == EntityState.Detached))));
+        if (stack.Count == 0) PendingStore.Table.Remove(context);
+    }
+
+    private PendingTrailState? Capture(DbContext context, List<EntityEntry> entries)
+    {
         var rows = new Dictionary<object, RowBuilder>(ReferenceEqualityComparer.Instance);
         OwnerIndex? owners = null;
         foreach (var entry in entries)
@@ -242,9 +330,7 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
         if (built.Count == 0) return null;
         // Rows can only be tracked when the model maps AuditTrailEntry (the default sink requires it; a custom sink may
         // add them to the context itself). Otherwise context.Entry(row) would throw, so the rows are never looked up.
-        var state = new PendingTrailState(built, context.Model.FindEntityType(typeof(AuditTrailEntry)) != null);
-        PendingStore.Table.AddOrUpdate(context, state);
-        return state;
+        return new PendingTrailState(built, context.Model.FindEntityType(typeof(AuditTrailEntry)) != null);
     }
 
     /// <summary>
@@ -494,21 +580,21 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
             save = true;
         }
 
-        if (!save)
-        {
-            PendingStore.Table.Remove(context);
-            return false;
-        }
+        if (!save) return false;
 
         state.Fixing = true;
         return true;
     }
 
+    /// <summary>
+    /// The innermost save failed: drops its state and detaches its unsaved rows. A failing key fix-up save leaves the
+    /// state to the save that runs it.
+    /// </summary>
     private static void Clear(DbContext? context)
     {
-        if (context == null || !PendingStore.Table.TryGetValue(context, out var state)) return;
-        PendingStore.Table.Remove(context);
-        if (state.Fixing || !state.Trackable) return;
+        if (context == null || PendingStore.Top(context) is not { Fixing: false } state) return;
+        PendingStore.Pop(context, state);
+        if (!state.Trackable) return;
         foreach (var row in state.Rows)
         {
             var entry = context.Entry(row.Entry);
@@ -616,5 +702,8 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
         public bool Trackable { get; } = trackable;
         public List<AuditTrailEntry> Entries { get; } = rows.Select(r => r.Entry).ToList();
         public bool Fixing { get; set; }
+
+        /// <summary>The save failed without a failure callback (concurrency conflict); the next capture drops it.</summary>
+        public bool Failed { get; set; }
     }
 }

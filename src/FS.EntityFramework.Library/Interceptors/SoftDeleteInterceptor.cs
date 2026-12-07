@@ -1,4 +1,5 @@
 using FS.EntityFramework.Library.Common;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using FS.EntityFramework.Library.Diagnostics;
 
@@ -46,10 +47,22 @@ internal sealed class SoftDeleteInterceptor(TimeProvider timeProvider, IAuditUse
         return ValueTask.FromResult(result);
     }
 
+    /// <summary>
+    /// Asynchronous save without audit, after the domain event handlers (run by the library's save bridge): soft-deletes
+    /// the <see cref="Common.ISoftDelete"/> entities the handlers removed, at the time of the save's first pass.
+    /// </summary>
+    internal void ConvertHandlerChanges(DbContext context, SaveStamp stamp) =>
+        FSEntityFrameworkTracing.AddSoftDeleteCount(
+            SoftDeleteConversion.Apply(context, stamp.Now(Now), userAccessor?.CurrentUser, stamp.SoftDeleteDecided));
+
     private void Convert(DbContextEventData eventData)
     {
-        if (eventData.Context != null)
-            FSEntityFrameworkTracing.AddSoftDeleteCount(
-                SoftDeleteConversion.Apply(eventData.Context, timeProvider.GetUtcNow().UtcDateTime, userAccessor?.CurrentUser));
+        if (eventData.Context is not { } context)
+            return;
+        var stamp = SaveStamp.Of(context);
+        FSEntityFrameworkTracing.AddSoftDeleteCount(
+            SoftDeleteConversion.Apply(context, stamp?.Now(Now) ?? Now(), userAccessor?.CurrentUser, stamp?.SoftDeleteDecided));
     }
+
+    private DateTime Now() => timeProvider.GetUtcNow().UtcDateTime;
 }

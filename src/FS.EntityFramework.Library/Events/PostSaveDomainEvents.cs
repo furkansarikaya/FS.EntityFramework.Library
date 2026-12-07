@@ -14,7 +14,8 @@ namespace FS.EntityFramework.Library.Events;
 /// groups whose transaction ended without a dispatch are discarded (with a warning) by the next save or unit of work
 /// transaction of the context. Post-save events follow unaccepted changes: a group whose save left its changes
 /// unaccepted (<c>SaveChanges(acceptAllChangesOnSuccess: false)</c>, the execution strategy retry pattern) is not
-/// discarded while those changes are still pending; the next save writes them again and takes the group over. Kept per context instance (weak keys: contexts stay collectable) and cleared when a
+/// discarded while those changes are still pending; the next save writes them again and takes the group over. The
+/// events of a failed save follow the same rule (<see cref="Fail"/>). Kept per context instance (weak keys: contexts stay collectable) and cleared when a
 /// pooled context returns to the pool.
 /// </summary>
 internal static class PostSaveDomainEvents
@@ -40,6 +41,12 @@ internal static class PostSaveDomainEvents
 
         /// <summary>The group's transaction ended uncommitted but its changes are still pending: the next save takes it over.</summary>
         public bool Carried { get; set; }
+
+        /// <summary>
+        /// The events of a save that failed (<see cref="Fail"/>): they wait for no transaction, and are dropped without a
+        /// warning when their changes are given up.
+        /// </summary>
+        public bool FromFailedSave { get; init; }
 
         /// <summary>The state of each event's source entity when the event's save completed.</summary>
         public Dictionary<IDomainEvent, EntityState> SourceStates { get; } = new(ReferenceEqualityComparer.Instance);
@@ -104,6 +111,35 @@ internal static class PostSaveDomainEvents
         var saved = state.Saving;
         state.Saving = null;
         return saved;
+    }
+
+    /// <summary>
+    /// The save in progress failed (<c>SaveChangesFailed</c>, <c>SaveChangesCanceled</c>, a concurrency conflict, or an
+    /// exception while saving): its dispatched events follow its changes, which stay unaccepted. They are kept as a
+    /// group that the next save takes over while those changes are still pending (a retry writes them, see
+    /// <see cref="DiscardStale"/>), and dropped when the application gives the changes up (clears or accepts them,
+    /// reloads the entity). Should the failure be suppressed and the save complete after all, its own
+    /// <c>SavedChanges</c> takes the group over.
+    /// </summary>
+    internal static void Fail(DbContext? context)
+    {
+        if (context == null || TakeSaved(context) is not { Count: > 0 } events)
+            return;
+
+        var state = States.GetOrCreateValue(context);
+        var unaccepted = UnacceptedChanges(context);
+        lock (state.Sync)
+        {
+            // The default key matches no transaction: the group is re-examined by every save until it is taken over
+            var group = new Group(default) { Carried = true, Unaccepted = unaccepted, FromFailedSave = true };
+            group.Events.AddRange(events);
+            foreach (var domainEvent in events)
+            {
+                if (state.Sources.TryGetValue(domainEvent, out var source))
+                    group.SourceStates[domainEvent] = context.Entry(source).State;
+            }
+            state.Deferred.Add(group);
+        }
     }
 
     /// <summary>
@@ -269,10 +305,14 @@ internal static class PostSaveDomainEvents
                 {
                     // Per event: only while its own entity is still tracked as it was saved (not detached, not set to
                     // Unchanged by hand) is its change written again; the other events of the group are not affected
-                    discarded += group.Events.RemoveAll(e => !SourceStillPending(context, state, group, e));
+                    var dropped = group.Events.RemoveAll(e => !SourceStillPending(context, state, group, e));
+                    if (!group.FromFailedSave)
+                        discarded += dropped;
                     continue;
                 }
-                discarded += group.Events.Count;
+                // The events of a failed save whose changes were given up go silently: no transaction was missed
+                if (!group.FromFailedSave)
+                    discarded += group.Events.Count;
                 state.Deferred.RemoveAt(i);
             }
         }

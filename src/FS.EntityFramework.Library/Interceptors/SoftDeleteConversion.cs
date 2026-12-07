@@ -56,12 +56,36 @@ internal static class SoftDeleteConversion
     /// <param name="context">The DbContext to process.</param>
     /// <param name="now">The deletion time (UTC).</param>
     /// <param name="currentUser">The user, or <see langword="null"/> when no user is known (soft delete without audit).</param>
+    /// <param name="done">
+    /// The entities an earlier call of the same save already decided (see <see cref="SaveStamp"/>): they are left as
+    /// they are. Every <see cref="ISoftDelete"/> entity this call converts or leaves Deleted is added, so a second call
+    /// after the domain event handlers converts only what the handlers removed. <see langword="null"/> outside the
+    /// library's save bridge.
+    /// </param>
     /// <returns>The number of entities soft-deleted.</returns>
-    internal static int Apply(DbContext context, DateTime now, string? currentUser)
+    internal static int Apply(DbContext context, DateTime now, string? currentUser, HashSet<object>? done = null)
     {
         var tracker = context.ChangeTracker;
-        if (tracker.CascadeDeleteTiming != CascadeTiming.OnSaveChanges || tracker.DeleteOrphansTiming != CascadeTiming.OnSaveChanges)
-            return ApplyAfterImmediateCascade(context, now, currentUser);
+        var count = tracker.CascadeDeleteTiming != CascadeTiming.OnSaveChanges || tracker.DeleteOrphansTiming != CascadeTiming.OnSaveChanges
+            ? ApplyAfterImmediateCascade(context, now, currentUser, done)
+            : ApplyBeforeCascade(context, now, currentUser, done);
+
+        if (done != null)
+        {
+            // Decided by this call: converted (now Modified) or left a real delete
+            foreach (var entry in context.ChangeTracker.Entries<ISoftDelete>())
+            {
+                if (entry.State is EntityState.Deleted || (entry.State is EntityState.Modified && entry.Property(e => e.IsDeleted).IsModified))
+                    done.Add(entry.Entity);
+            }
+        }
+
+        return count;
+    }
+
+    private static int ApplyBeforeCascade(DbContext context, DateTime now, string? currentUser, HashSet<object>? done)
+    {
+        var tracker = context.ChangeTracker;
 
         // First pass: what the application removed itself (nothing has cascaded yet). Later passes: what the cascade
         // deleted, except dependents of a really deleted principal.
@@ -73,7 +97,8 @@ internal static class SoftDeleteConversion
             // An entity whose hard delete was requested stays Deleted; its cascade is real (later passes leave the
             // dependents of a really deleted principal Deleted)
             var deleted = DeletedSoftDeletableEntries(context)
-                .Where(e => !converted.Contains(e.Entity) && !context.IsHardDeleteEntity(e.Entity)).ToList();
+                .Where(e => !converted.Contains(e.Entity) && done?.Contains(e.Entity) != true && !context.IsHardDeleteEntity(e.Entity))
+                .ToList();
             if (!explicitPass)
             {
                 var principals = DeletedPrincipals.Of(context);
@@ -214,9 +239,11 @@ internal static class SoftDeleteConversion
     /// loaded dependents of every soft-deleted entity, then converts the <see cref="ISoftDelete"/> entries that are
     /// still Deleted.
     /// </summary>
-    private static int ApplyAfterImmediateCascade(DbContext context, DateTime now, string? currentUser)
+    private static int ApplyAfterImmediateCascade(DbContext context, DateTime now, string? currentUser, HashSet<object>? done)
     {
         var softDeleteEntries = DeletedSoftDeletableEntries(context);
+        if (done != null)
+            softDeleteEntries.RemoveAll(e => done.Contains(e.Entity));
         if (softDeleteEntries.Count == 0)
             return 0;
 

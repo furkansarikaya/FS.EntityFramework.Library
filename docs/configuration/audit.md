@@ -66,6 +66,11 @@ services.AddSingleton<TimeProvider>(myTimeProvider);   // before or after AddFSE
 
 In tests, register a `FakeTimeProvider` and the audit columns become exact values; see [Testing](../testing.md).
 
+The clock is read once per save: every entity of the save gets the same `CreatedAt`/`UpdatedAt`/`DeletedAt`, also
+the entities that domain event handlers add, change or remove during an asynchronous save (they are stamped and
+soft-deleted after the handlers, with that timestamp and the same user). An entity soft-deleted before the handlers
+ran keeps only its soft delete columns written.
+
 ## Current user (`IAuditUserAccessor`)
 
 Every `Using…()` method registers a scoped `IAuditUserAccessor` (`string? CurrentUser { get; }`). Audit stamps,

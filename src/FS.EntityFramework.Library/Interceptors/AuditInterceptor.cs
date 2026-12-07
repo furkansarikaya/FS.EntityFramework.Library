@@ -97,27 +97,52 @@ public class AuditInterceptor : SaveChangesInterceptor
     }
 
     /// <summary>
-    /// Updates audit properties on entities in the given DbContext based on their state.
+    /// Updates audit properties on entities in the given DbContext based on their state. Within the library's save
+    /// bridge the time and the user are those of the save's <see cref="SaveStamp"/> (read once), and the entities
+    /// stamped here are recorded there for the second pass after the domain event handlers.
     /// </summary>
     /// <param name="context">The DbContext to process.</param>
     private void UpdateAuditProperties(DbContext? context)
     {
         if (context == null) return;
 
+        var stamp = SaveStamp.Of(context);
         var currentUser = _getCurrentUser?.Invoke();
-        var now = _getCurrentTime!.Invoke();
+        var now = stamp?.Now(_getCurrentTime) ?? _getCurrentTime!.Invoke();
+        if (stamp != null) stamp.AuditUser = currentUser;
 
-        var addedCount = SetCreationAuditProperties(context, now, currentUser);
-        var modifiedCount = SetModificationAuditProperties(context, now, currentUser);
-        var deletedCount = SoftDeleteConversion.Apply(context, now, currentUser);
+        var addedCount = SetCreationAuditProperties(context, now, currentUser, stamp?.Stamped);
+        var modifiedCount = SetModificationAuditProperties(context, now, currentUser, stamp?.Stamped);
+        var deletedCount = SoftDeleteConversion.Apply(context, now, currentUser, stamp?.SoftDeleteDecided);
+        stamp?.Stamped.UnionWith(stamp.SoftDeleteDecided); // soft-deleted: never stamped as modified afterwards
+        Record(addedCount, modifiedCount, deletedCount);
+    }
+
+    /// <summary>
+    /// Asynchronous save, after the domain event handlers (run by the library's save bridge): stamps the entities the
+    /// handlers added or changed and soft-deletes those they removed, with the time and user of the save's first pass.
+    /// Entities the first pass stamped or soft-deleted are left as they are.
+    /// </summary>
+    /// <param name="context">The DbContext to process.</param>
+    /// <param name="stamp">The stamp of the save.</param>
+    internal void StampHandlerChanges(DbContext context, SaveStamp stamp)
+    {
+        var now = stamp.Now(_getCurrentTime);
+        var currentUser = stamp.AuditUser;
+        var addedCount = SetCreationAuditProperties(context, now, currentUser, stamp.Stamped);
+        var modifiedCount = SetModificationAuditProperties(context, now, currentUser, stamp.Stamped);
+        var deletedCount = SoftDeleteConversion.Apply(context, now, currentUser, stamp.SoftDeleteDecided);
+        stamp.Stamped.UnionWith(stamp.SoftDeleteDecided);
+        Record(addedCount, modifiedCount, deletedCount);
+    }
+
+    private void Record(int addedCount, int modifiedCount, int deletedCount)
+    {
         FSEntityFrameworkTracing.AddSoftDeleteCount(deletedCount);
-
-        if (_metrics != null)
-        {
-            if (addedCount > 0) _metrics.RecordAuditEntities("added", addedCount);
-            if (modifiedCount > 0) _metrics.RecordAuditEntities("modified", modifiedCount);
-            if (deletedCount > 0) _metrics.RecordAuditEntities("deleted", deletedCount);
-        }
+        if (_metrics == null) return;
+        if (addedCount > 0) _metrics.RecordAuditEntities("added", addedCount);
+        if (modifiedCount > 0) _metrics.RecordAuditEntities("modified", modifiedCount);
+        if (deletedCount > 0) _metrics.RecordAuditEntities("deleted", deletedCount);
     }
 
     /// <summary>
@@ -126,11 +151,13 @@ public class AuditInterceptor : SaveChangesInterceptor
     /// <param name="context">The DbContext to process.</param>
     /// <param name="now">The current date and time.</param>
     /// <param name="currentUser">The current user identifier.</param>
-    private static int SetCreationAuditProperties(DbContext context, DateTime now, string? currentUser)
+    /// <param name="done">The entities this save already stamped (skipped, then added), or <see langword="null"/>.</param>
+    private static int SetCreationAuditProperties(DbContext context, DateTime now, string? currentUser, HashSet<object>? done)
     {
         var count = 0;
         foreach (var entry in context.ChangeTracker.Entries<ICreationAuditableEntity>().Where(e => e.State == EntityState.Added))
         {
+            if (done != null && !done.Add(entry.Entity)) continue;
             entry.Entity.CreatedAt = now;
             entry.Entity.CreatedBy = currentUser;
             count++;
@@ -144,11 +171,13 @@ public class AuditInterceptor : SaveChangesInterceptor
     /// <param name="context">The DbContext to process.</param>
     /// <param name="now">The current date and time.</param>
     /// <param name="currentUser">The current user identifier.</param>
-    private static int SetModificationAuditProperties(DbContext context, DateTime now, string? currentUser)
+    /// <param name="done">The entities this save already stamped (skipped, then added), or <see langword="null"/>.</param>
+    private static int SetModificationAuditProperties(DbContext context, DateTime now, string? currentUser, HashSet<object>? done)
     {
         var count = 0;
         foreach (var entry in context.ChangeTracker.Entries<IModificationAuditableEntity>().Where(e => e.State == EntityState.Modified))
         {
+            if (done != null && !done.Add(entry.Entity)) continue;
             entry.Entity.UpdatedAt = now;
             entry.Entity.UpdatedBy = currentUser;
             count++;

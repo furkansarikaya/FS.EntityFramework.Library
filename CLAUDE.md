@@ -90,13 +90,22 @@ scoped audit, tenant guard, soft delete, domain-event, outbox, aggregate-version
 then the scoped/transient `WithInterceptor<T>()` save interceptors. Order: interceptors from the options action → the
 bridge → singleton `WithInterceptor<T>()` interceptors → `ConcurrencyTranslationInterceptor` (`WithOptimisticConcurrency()`) →
 interceptors added in `OnConfiguring`. Inside the bridge, async is audit → tenant guard → soft delete → outbox capture
-→ events → outbox write → versions → ids → tenant guard → audit trail → app; sync is outbox prepare (serializes only)
-→ the events guard (it throws for pending events with handlers before anything is modified) → audit → tenant guard →
-soft delete → outbox write → versions → ids → tenant guard → audit trail → app. The tenant guard
+→ events → audit + soft delete again for what the handlers added/changed/removed (`HandlerChangesStep`) → outbox write
+→ versions → ids → tenant guard → audit trail → app; sync is outbox prepare (serializes only) → the events guard (it
+throws for pending events with handlers before anything is modified) → audit → tenant guard → soft delete → outbox
+write → versions → ids → tenant guard → audit trail → app (no second audit pass: no handlers ran). The tenant guard
 (`WithMultiTenancy()`) runs twice so entities added by event handlers are stamped and checked, and before the trail so
-a rejected save produces no trail rows. The other members (`SavedChanges`, `SaveChangesFailed`, …) are forwarded in
-the async order; in `SavedChanges`: audit ends hard-delete requests → post-save domain events → outbox complete →
-audit-trail key fix-up.
+a rejected save produces no trail rows. Both audit passes share the save's `SaveStamp` (entered per bridge
+`SavingChanges` call, restored after it): the clock is read once; two sets, `Stamped` (audit: stamped or
+soft-deleted) and `SoftDeleteDecided` (conversion), so an entity stamped as modified that a handler removes is still
+soft-deleted; `SoftDeleteConversion.Apply` converts each entry at most once per save. The members after the write
+(`SavedChanges`, `SaveChangesFailed`, `SaveChangesCanceled`, `ThrowingConcurrencyException`) run audit/soft delete
+(end hard-delete requests) → audit trail (key fix-up save) → outbox complete → events (post-save handlers, last) →
+app. Failed saves: EF Core calls no `SaveChangesFailed` for a concurrency conflict or an exception while saving; the
+events interceptor carries the post-save events of a failed save (`PostSaveDomainEvents.Fail`: they follow its
+unaccepted changes, taken over by the retry) from `SaveChangesFailed`/`Canceled`/`ThrowingConcurrencyException`, and
+the bridge catches exceptions of its own `SavingChanges` (carry + drop the trail state). The trail keeps a stack of
+pending states per context (one per save in progress), so a save nested in another's completion keeps the outer one.
 
 **Change history (`Interceptors/AuditTrailInterceptor.cs`, `Audit/`).** Opt-in (`WithAudit().WithChangeHistory()`).
 Captures in `SavingChanges` after the other bridge steps (it sees stamps, soft delete/restore, versions, generated

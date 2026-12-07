@@ -26,17 +26,28 @@ namespace FS.EntityFramework.Library.Interceptors;
 /// <see cref="DbContextServiceScopes.Acquire"/>). A context with no application service provider is not intercepted.
 /// </para>
 /// <para>
-/// Order: the synchronous <c>SaveChanges()</c> runs the domain event interceptor first, so when synchronous dispatch
-/// is refused the library has changed nothing (no audit values, no soft delete conversion); then audit, soft delete,
-/// outbox write, aggregate versions (<c>WithOptimisticConcurrency()</c>), ID generation. The asynchronous save runs
-/// audit, soft delete, domain events, outbox write, aggregate versions, ID generation. The outbox also captures the
-/// pending integration events just before the domain events (which clear them): the asynchronous save adds their rows
-/// there, the synchronous one only serializes them (nothing changes before its guard) and adds them in the write. With
-/// <c>WithMultiTenancy()</c> the tenant write guard (<see cref="TenantWriteGuard"/>) runs right after audit and once
-/// more after ID generation (before the change history, so a rejected save records no trail rows), so entities that
-/// domain event handlers add or change are stamped and checked too. Versions come after soft delete (a soft delete is a write)
-/// and after event handlers (aggregates they change are written too). The other members are forwarded in the
-/// asynchronous order. The <c>WithOptimisticConcurrency()</c> conflict translation is not part of the bridge: it is
+/// Order of <c>SavingChangesAsync</c>: audit, tenant write guard (<c>WithMultiTenancy()</c>,
+/// <see cref="TenantWriteGuard"/>), soft delete, outbox capture, domain events, the second audit and soft delete pass
+/// for what the handlers added, changed or removed (<see cref="HandlerChangesStep"/>, same <see cref="SaveStamp"/>:
+/// one timestamp, no entity twice), outbox write, aggregate versions (<c>WithOptimisticConcurrency()</c>), ID
+/// generation, tenant write guard again (entities of the handlers are stamped and checked too), change history. The
+/// synchronous <c>SaveChanges()</c> runs the outbox capture (serialize only) and the domain event interceptor first, so
+/// when synchronous dispatch is refused the library has changed nothing; then audit, tenant guard, soft delete, outbox
+/// write, versions, IDs, tenant guard, change history (no handlers ran, so no second pass). The outbox captures the
+/// pending integration events before the domain events clear them. Versions come after soft delete (a soft delete is a
+/// write) and after event handlers (aggregates they change are written too). The change history comes after the second
+/// tenant check, so a rejected save records no trail rows.
+/// </para>
+/// <para>
+/// The members after the write (<c>SavedChanges</c>, <c>SaveChangesFailed</c>, <c>SaveChangesCanceled</c>,
+/// <c>ThrowingConcurrencyException</c>) run audit and soft delete (end of a hard delete request), the change history
+/// (key fix-up save), the outbox (completion), then the domain events (post-save handlers) last: the handlers run once
+/// the library has completed the save, and one that saves the same context starts from a clean state. A step that
+/// throws while saving fails the save here (EF Core calls no failure callback for it): the events the handlers handled
+/// follow the unaccepted changes and the change history state of the save is dropped.
+/// </para>
+/// <para>
+/// The <c>WithOptimisticConcurrency()</c> conflict translation is not part of the bridge: it is
 /// <see cref="ConcurrencyTranslationInterceptor"/>, added after the singleton <c>WithInterceptor&lt;T&gt;()</c>
 /// interceptors so that they can suppress a conflict first. Scoped and transient
 /// <c>WithInterceptor&lt;T&gt;()</c> interceptors run after the library's, in registration order, for every member;
@@ -48,11 +59,20 @@ namespace FS.EntityFramework.Library.Interceptors;
 /// </remarks>
 internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
 {
-    /// <summary>The interceptors for one call, in the order of the asynchronous save and the other members.</summary>
+    /// <summary>
+    /// The interceptors for one call of a member that runs once the changes are written (or failed to be):
+    /// <c>SavedChanges</c>, <c>SaveChangesFailed</c>, <c>SaveChangesCanceled</c> and
+    /// <c>ThrowingConcurrencyException</c>. The domain event interceptor comes after the library's other steps there,
+    /// so post-save handlers run once the library has completed the save (hard delete request ended, change history
+    /// keys fixed up, outbox events completed), and a handler that saves the same context starts from a clean state.
+    /// </summary>
     private static List<ISaveChangesInterceptor> Resolve(in ContextServices services, DbContext? context) =>
-        Resolve(services, context, synchronousSaving: false);
+        Resolve(services, context, Stage.Completing, stamp: null);
 
-    private static List<ISaveChangesInterceptor> Resolve(in ContextServices services, DbContext? context, bool synchronousSaving)
+    /// <summary>Which member a list is resolved for.</summary>
+    private enum Stage { SavingSynchronously, SavingAsynchronously, Completing }
+
+    private static List<ISaveChangesInterceptor> Resolve(in ContextServices services, DbContext? context, Stage stage, SaveStamp? stamp)
     {
         var list = new List<ISaveChangesInterceptor>(4);
         if (services.Services == null)
@@ -67,6 +87,7 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
             return list;
         }
 
+        var synchronousSaving = stage == Stage.SavingSynchronously;
         var audit = services.Get<AuditInterceptor>();
         var softDelete = services.Get<SoftDeleteInterceptor>();
         var events = services.Get<DomainEventInterceptor>();
@@ -83,8 +104,14 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
         if (tenant != null) list.Add(tenant);
         if (softDelete != null) list.Add(softDelete);
         if (!synchronousSaving && outbox != null) list.Add(outbox.Capture);
-        if (!synchronousSaving && events != null) list.Add(events);
-        if (outbox != null) list.Add(outbox.Write);
+        if (stage == Stage.SavingAsynchronously && events != null)
+        {
+            list.Add(events);
+            // What the handlers added, changed or removed is stamped and soft-deleted too, with the same stamp
+            if (stamp != null && (audit != null || softDelete != null))
+                list.Add(new HandlerChangesStep(audit, softDelete, stamp));
+        }
+        if (outbox != null && stage != Stage.Completing) list.Add(outbox.Write);
         if (versions != null) list.Add(versions);
         if (ids != null) list.Add(ids);
 
@@ -92,6 +119,12 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
         // before the change history, so a rejected save records nothing
         if (tenant != null) list.Add(tenant);
         if (trail != null) list.Add(trail);
+        if (stage == Stage.Completing)
+        {
+            // After the change history key fix-up: the outbox completes the saved events, then the post-save handlers
+            if (outbox != null) list.Add(outbox.Write);
+            if (events != null) list.Add(events);
+        }
 
         AddApplicationInterceptors(services.Services, context, list);
         return list;
@@ -124,20 +157,55 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
     /// <inheritdoc />
     public InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
     {
-        using var services = DbContextServiceScopes.Acquire(eventData.Context);
-        foreach (var interceptor in Resolve(services, eventData.Context, synchronousSaving: true))
-            result = interceptor.SavingChanges(eventData, result);
-        return result;
+        var context = eventData.Context;
+        var stamp = new SaveStamp();
+        using var current = SaveStamp.Enter(context, stamp);
+        using var services = DbContextServiceScopes.Acquire(context);
+        var depth = context == null ? 0 : AuditTrailInterceptor.Depth(context);
+        try
+        {
+            foreach (var interceptor in Resolve(services, context, Stage.SavingSynchronously, stamp))
+                result = interceptor.SavingChanges(eventData, result);
+            return result;
+        }
+        catch when (context != null)
+        {
+            Failed(context, depth);
+            throw;
+        }
     }
 
     /// <inheritdoc />
     public async ValueTask<InterceptionResult<int>> SavingChangesAsync(
         DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
     {
-        await using var services = DbContextServiceScopes.Acquire(eventData.Context);
-        foreach (var interceptor in Resolve(services, eventData.Context))
-            result = await interceptor.SavingChangesAsync(eventData, result, cancellationToken);
-        return result;
+        var context = eventData.Context;
+        var stamp = new SaveStamp();
+        using var current = SaveStamp.Enter(context, stamp);
+        await using var services = DbContextServiceScopes.Acquire(context);
+        var depth = context == null ? 0 : AuditTrailInterceptor.Depth(context);
+        try
+        {
+            foreach (var interceptor in Resolve(services, context, Stage.SavingAsynchronously, stamp))
+                result = await interceptor.SavingChangesAsync(eventData, result, cancellationToken);
+            return result;
+        }
+        catch when (context != null)
+        {
+            Failed(context, depth);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// A step of the library or a scoped application interceptor threw while saving: EF Core calls no failure
+    /// callback for that, so the save is failed here as <c>SaveChangesFailed</c> would: the events the handlers
+    /// already handled follow the unaccepted changes, and this save's change history state is dropped.
+    /// </summary>
+    private static void Failed(DbContext context, int depth)
+    {
+        Events.PostSaveDomainEvents.Fail(context);
+        AuditTrailInterceptor.Unwind(context, depth);
     }
 
     /// <inheritdoc />
