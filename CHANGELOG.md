@@ -17,15 +17,52 @@ Packages:
 | Package | Notes |
 |---|---|
 | `FS.EntityFramework.Library` | Core. Depends only on `Microsoft.EntityFrameworkCore` 11.0.0 (provider agnostic). |
-| `FS.EntityFramework.Library.AspNetCore` | **New.** Hosts `UsingHttpContext()`, moved out of the core package. |
+| `FS.EntityFramework.Library.AspNetCore` | **New.** Hosts `UsingHttpContext()`, moved out of the core package, and the tenant sources `UsingClaim()`/`UsingHeader()`. |
 | `FS.EntityFramework.Library.UlidGenerator` | Depends on core 11.0.0 and `Ulid` 1.4.1. |
 
 ### Added
 
-- **Set-based repository operations.** Added `SoftDeleteWhereAsync`, `RestoreWhereAsync`, `PurgeDeletedAsync`,
-  `ExecuteDeleteWhereAsync`, `HardDeleteWhereAsync` and `ExecuteUpdateWhereAsync` (`stampAudit` option; `Version` incremented for concurrency-token aggregates) using EF Core 11 set commands. They preserve named filters
-  (bypassing only `"FS.SoftDelete"` for restore/purge), use `TimeProvider`/`IAuditUserAccessor` for stamps, and are
-  measured as repository operations. See [soft delete](docs/configuration/soft-delete.md#set-based-repository-operations).
+- `FS.EntityFramework.Library.AspNetCore` package with `UsingHttpContext(claimType)` and the tenant sources
+  `UsingClaim()`/`UsingHeader()`
+  (`FrameworkReference Microsoft.AspNetCore.App`, no package dependencies).
+- **Multi-tenancy** (opt-in): `WithMultiTenancy()` with `UsingTenantProvider<T>()`/`UsingTenantResolver(...)` (shortcuts
+  `WithMultiTenancy<TTenantProvider>()` and `WithMultiTenancy(sp => ...)`), and `UsingClaim()`/`UsingHeader()` in
+  `FS.EntityFramework.Library.AspNetCore`. `ITenantEntity` rows get the named query filter `"FS.Tenant"`
+  (`TenantQueryFilter.Name`; `FSDbContext` applies it, other contexts call `modelBuilder.ApplyTenantQueryFilters(this)`),
+  a query parameter read once per query from the executing context's scope (pooled leases included). The filter and a
+  `TenantId` concurrency token are added by model convention to every context configured through `Build()`, so a
+  disconnected `Update()`/`Remove()` claiming another tenant's row affects no row; a model without the filter
+  (`UseModel()`) is refused. Without a tenant a query throws (`TenantOptions.RequireTenant`, default) or matches
+  nothing; padded identifiers and control, format and separator characters are invalid, `NormalizeTenantId`/
+  `ValidateTenantId` are optional hooks. On SQL Server (case-insensitive default collation) `NormalizeTenantId` or a
+  binary `TenantId` collation is required, otherwise a case-variant tenant reads and, through a disconnected update,
+  writes another tenant's rows; a warning is logged once per model when neither is configured. The filter name
+  `"FS.Tenant"` is reserved: an application filter with it throws. On save, added entities without a tenant are
+  stamped and writes to another tenant's rows (add, modify, delete, `TenantId` change) throw;
+  `context.BypassTenantChecks()` and `query.IgnoreTenantFilter()` are the explicit escapes, and a written `TenantId`
+  must be a valid identifier under the bypass too. `AuditTrailEntry` is an `ITenantEntity` (new `TenantId` column): change history rows carry the
+  tenant and are filtered by it. A set-based `ExecuteUpdate` that writes `TenantId` (through the
+  repository or `ExecuteUpdateAsync` directly) throws when the query is compiled, regardless of `BlockCrossTenantWrites`
+  and `BypassTenantChecks()`; move rows with tracked updates inside `BypassTenantChecks()`. See
+  [multi-tenancy](docs/configuration/multi-tenancy.md).
+- **Transactional outbox** (opt-in): `WithOutbox(o => o.RegisterType<TEvent>("stable.key"))` and
+  `modelBuilder.ApplyOutbox(table, schema)`. Events that implement the new `IIntegrationEvent` (an `IDomainEvent`,
+  raised with `RaiseDomainEvent`) are serialized (System.Text.Json, stable type keys, never assembly-qualified names)
+  into `OutboxMessage` rows in the same `SaveChanges` and transaction as the business data, sync and async; with
+  `WithDomainEvents()` their in-process handlers still run, and integration events raised by handlers during the
+  dispatch are written in the same save. `OutboxProcessor<TContext>` (singleton) publishes pending messages through
+  the application's `IOutboxPublisher`, oldest first, with a provider-agnostic optimistic claim (`LockId` concurrency
+  token + `LockedUntil` lease), retries with backoff (`OutboxOptions.RetryDelay`, default `min(2^n s, 5 min)`;
+  `LockedUntil` means "not available before"), `MaxAttempts` dead-lettering counting failed publishes and claims
+  without a recorded result (`ClaimCount`; unknown type keys and unreadable payloads at once), a `LastError` without
+  stack trace cut to 2000 characters, `RequeueDeadLetteredAsync(filter)` (`ExecuteUpdateAsync`) and
+  `PurgeProcessedAsync(olderThan)` (`ExecuteDeleteAsync`). Rows are added before the domain event dispatch, so a
+  dispatcher that throws cannot lose them; a refused synchronous save adds none; an unsaved row whose entity left
+  the change tracker is detached, so no message is saved without its business data. `WithOutbox()` is annotated
+  `[RequiresUnreferencedCode]`/`[RequiresDynamicCode]` (unconditionally; with a source-generated `TypeInfoResolver`
+  suppress IL2026/IL3050 at the call, see the outbox docs). Delivery is at least once. Metrics `fs.efcore.outbox.messages` and
+  `fs.efcore.outbox.publish.duration`, activity `fs.efcore.outbox.publish`. No hosting dependency: schedule the
+  processor yourself. See [transactional outbox](docs/configuration/outbox.md).
 - **Change history (audit trail).** `WithAudit().WithChangeHistory(options => ...)` records one `AuditTrailEntry` per
   changed aggregate root (added, modified, deleted, soft-deleted, restored) in the same `SaveChanges` (same
   transaction): entity type, key (deterministic JSON, composite keys too), action (`AuditTrailActions`), changes as
@@ -41,6 +78,20 @@ Packages:
   stamps, soft delete `DeletedBy` and change history read the user through it. An application registration wins in
   any order, also without `WithAudit()` (then `WithSoftDelete()` fills `DeletedBy` too; see the
   [upgrade guide](docs/migration/upgrading.md#audit-user-and-stamps)).
+- `WithOptimisticConcurrency(Action<ConcurrencyOptions>?)` (opt-in): maps `IAggregateRoot.Version` as a concurrency
+  token by convention (explicit configuration wins). Every aggregate root a save writes (modified, soft-deleted,
+  deleted, or with changed owned entities) gets the version it was loaded with plus one, with the loaded version as the
+  check; `AggregateRoot<TKey>` counts unsaved `IncrementVersion()` calls so disconnected updates are not false
+  conflicts. Conflicts that involve an aggregate root throw the new `ConcurrencyConflictException`, which derives from
+  `DbUpdateConcurrencyException` (not `DomainException`), so existing `catch (DbUpdateConcurrencyException)` blocks
+  and `Entries`-based retries keep working; it adds `AggregateType`, `Id` and `ErrorCode` (`CONCURRENCY_CONFLICT`), and
+  EF Core's exception is its `InnerException`. `ConcurrencyOptions.IncrementVersionOnModify` and
+  `TranslateConcurrencyExceptions` turn the two behaviors off separately. Contexts built from options outside the
+  container now also fail at resolution when only `WithOptimisticConcurrency()` is configured.
+- **Set-based repository operations.** Added `SoftDeleteWhereAsync`, `RestoreWhereAsync`, `PurgeDeletedAsync`,
+  `ExecuteDeleteWhereAsync`, `HardDeleteWhereAsync` and `ExecuteUpdateWhereAsync` (`stampAudit` option; `Version` incremented for concurrency-token aggregates) using EF Core 11 set commands. They preserve named filters
+  (bypassing only `"FS.SoftDelete"` for restore/purge), use `TimeProvider`/`IAuditUserAccessor` for stamps, and are
+  measured as repository operations. See [soft delete](docs/configuration/soft-delete.md#set-based-repository-operations).
 - **Composite keyset paging.** `IRepository.GetKeysetPagedAsync` (predicate, `BaseSpecification<T>` or
   `DomainSpecification<T>`), `GetKeysetPagedWithFilterAsync(FilterModel)` and `IDomainRepository.FindKeysetPagedAsync`
   page by several keys with mixed directions (`keys => keys.Descending(o => o.CreatedAt).Ascending(o => o.Number)`),
@@ -68,287 +119,21 @@ Packages:
   committed attempt; an event is taken over only while its own entity is still pending (a detached entity drops its
   events), and a synchronous `SaveChanges()` refuses to take them over (`InvalidOperationException`). Savepoint rollbacks are not tracked (documented).
   Failures are isolated. See [Domain events](docs/configuration/domain-events.md#post-save-handlers).
-- Dynamic filtering now supports `FilterableProperties` and `SortableProperties`, request limits for filter items,
-  sort items, `in` values and page size, and `ExcludeFromFiltering()` model configuration. Defaults preserve the existing behavior.
-
-### Security
-
-- Added opt-in filter/sort field allow-lists and limits for untrusted dynamic filter input. Mapped properties marked
-  with `ExcludeFromFiltering()` are omitted from filtering, sorting and search, including default all-fields behavior. A query with a projection (or raw SQL) that touches such a property
-  anywhere cannot be filtered, sorted or searched (see `docs/configuration/filtering.md`).
-
-### Changed
-
-- `DomainGuard.Against`, `AggregateRoot.CheckRule`, the protected `DomainSpecification<T>.AddIncludes` helpers and
-  `FilterBuilder<T>`/`FilterGroupBuilder<T>` `WhereIn`/`WhereNotIn` gained `params ReadOnlySpan<T>` overloads: a call
-  with individual arguments no longer allocates a parameter array. The array overloads stay, so arrays, method groups and
-  expression trees keep working. A `null` array now throws `ArgumentNullException` from `DomainGuard.Against`,
-  `CheckRule` and `WhereIn`/`WhereNotIn` (it was a `NullReferenceException` for the first two).
-- The trimming and AOT analyzers now run on the packages (they are still not marked trimmable or AOT compatible; EF Core
-  is not either). Type parameters that reach EF Core carry `[DynamicallyAccessedMembers]` (entity, aggregate, context,
-  handler, generator, repository and interceptor types), and the opt-in features that reflect over types or build
-  generic code at run time carry `[RequiresUnreferencedCode]`/`[RequiresDynamicCode]`: assembly scanning
-  (`WithAutoRepositoryDiscovery`, `WithAutoHandlerDiscovery…`, `AddDomainEventHandlersFrom…`, `WithRepositoriesFromAssembly`,
-  `ComplexValueObjectsFromAssembly`, `ConfigureUlidEntities`), dynamic filtering (`BuildFilterExpression`, `ApplyFilter`,
-  `ApplySort`, `GetPagedWithFilterAsync`), keyset paging (`GetKeysetPaged…Async`, `FindKeysetPagedAsync`),
-  `WithChangeHistory()` and the `FSDbContext` constructors (as EF Core's
-  `DbContext`).
-- Dynamic filter operator aliases resolve directly to `FilterOperator` values through a frozen, case-insensitive map. Invalid operators retain the existing `ArgumentException` behavior.
-- Unit of Work repository caches use runtime `Type` keys, and repeated sort/include/string method reflection is resolved once and cached.
-- `BulkUpdate` is obsolete; use `BulkUpdateAsync` (same tracked update).
-- `DomainRepository` and `BaseRepository` share one specification evaluator, so `DomainSpecification<T>` means the same
-  through `IRepository.GetAsync`, keyset paging and streaming as through `IDomainRepository`.
-
-### Breaking changes
-
-- **`ExecuteUpdate` cannot write `TenantId`** with `WithMultiTenancy()`, regardless of `BlockCrossTenantWrites` and `BypassTenantChecks()`; it used to bypass the tenant write guard silently. Move rows with tracked updates inside `BypassTenantChecks()`
-  (see [soft delete](docs/configuration/soft-delete.md#set-based-repository-operations)).
-- **`IRepository<TEntity,TKey>` has new members** (`SoftDeleteWhereAsync`, `RestoreWhereAsync`, `PurgeDeletedAsync`,
-  `ExecuteDeleteWhereAsync`, `HardDeleteWhereAsync`, `ExecuteUpdateWhereAsync`). Custom implementations must add them or
-  inherit from `BaseRepository<TEntity,TKey>` (see [upgrade guide](docs/migration/upgrading.md#repository-interfaces)).
-
-- **Trimming annotations reach your code.** Calling the APIs listed under *Changed* from a project that runs the trim
-  or AOT analyzers now reports IL2026/IL3050 (and IL2091 where a generic argument does not carry the annotations of the
-  type parameter it is passed to). Mark your own entry points the same way or suppress with a justification; nothing
-  changes at run time. Entity, aggregate and context type parameters now carry `[DynamicallyAccessedMembers]`, so a
-  generic method of yours that forwards its own type parameter needs the same annotation.
-- **Repository interfaces.** `IRepository<TEntity, TKey>` and `IDomainRepository<TAggregate, TKey>` have new members
-  (above) without default implementations; `FindAsync`/`FindAsync<TResult>` (both interfaces) and
-  `IDomainRepository.FindWithSelectorAsync` return `IReadOnlyList<T>` instead of `IEnumerable<T>`. Migration: classes
-  deriving from `BaseRepository`/`DomainRepository` need nothing; direct implementations add the members and change
-  the return types (see [upgrade guide](docs/migration/upgrading.md#repository-interfaces)).
-- **Metrics follow the OpenTelemetry conventions.** Before: `repository.operations`, `events.dispatch.duration` (ms),
-  attributes `operation`, `error_type`, ... Now: `fs.efcore.*` instruments, durations in seconds (`s`) with advised
-  bucket boundaries, annotation units (`{operation}`, ...), attributes `fs.efcore.*` and `error.type` (full exception
-  type name; every type attribute holds the full type name). Every `BaseRepository` operation and `DomainRepository`
-  specification query is measured (count, duration, errors) under its own name; `query` is gone.
-  Migration: update dashboards and alerts with the
-  [rename tables](docs/migration/upgrading.md#metrics-instrument-renames).
-- **Target framework.** Before: `net10.0`, EF Core 10.0.5. Now: `net11.0` only, EF Core 11.0.0. Migration: move the
-  project to .NET 11 and EF Core 11 (including your database provider package), or stay on 10.x.
-- **`UsingHttpContext()` moved to `FS.EntityFramework.Library.AspNetCore`.** Before: a member of
-  `IAuditConfigurationBuilder` in the core package, which referenced `Microsoft.AspNetCore.Http` and
-  `Microsoft.AspNetCore.Http.Abstractions` 2.3.9. Now: the extension method
-  `AuditConfigurationBuilderExtensions.UsingHttpContext(this IAuditConfigurationBuilder, string claimType = ClaimTypes.NameIdentifier)`
-  in the new package, in the same namespace (`FS.EntityFramework.Library.FluentConfiguration`). Migration:
-  `dotnet add package FS.EntityFramework.Library.AspNetCore`; `.WithAudit().UsingHttpContext()` compiles unchanged.
-  Code that used `IHttpContextAccessor` only because the core package brought ASP.NET Core in must reference it itself.
-- **The soft delete query filter is a named filter (`SoftDeleteQueryFilter.Name`, `"FS.SoftDelete"`).** EF Core 11
-  rejects an anonymous and a named filter on the same entity type. Before: `HasQueryFilter(e => e.TenantId == ...)` on
-  an `ISoftDelete` entity silently replaced the soft delete filter, or was replaced by it. Now: model building throws
-  `InvalidOperationException`. Migration: name your filter, `HasQueryFilter("Tenant", e => e.TenantId == ...)`.
-- **Soft delete bypasses ignore only the soft delete filter.** Before: `IncludeDeleted()`, `OnlyDeleted()` and
-  `BaseRepository.RestoreAsync(id)` called `IgnoreQueryFilters()` and crossed every filter, tenants included. Now they
-  ignore only `"FS.SoftDelete"`; other named filters stay active. `ApplyIgnoreQueryFilters()` in a specification still
-  ignores every filter. Migration: nothing for single-tenant apps; to stop a specification from crossing tenants, use
-  the new `ApplyIgnoreSoftDeleteFilter()`.
-- **Synchronous `SaveChanges()` with pending domain events.** Before: the default dispatcher blocked on the async
-  handlers (`GetAwaiter().GetResult()`, a deadlock risk). Now: if any pending event has a registered handler,
-  `SaveChanges()` throws `InvalidOperationException` before the library's audit, soft delete conversion and ID
-  generation (interceptors added in your `AddDbContext` options action have already run); nothing is saved and the
-  events stay on their entities. A save whose events have no handler still succeeds. Custom dispatchers that do not implement the
-  new `IDomainEventDispatcher.Dispatch` throw for every synchronous save with pending events. Migration: use
-  `SaveChangesAsync()`.
-- **Unmapped top-level fields are rejected in EF Core queries.** A filter or sort on a property that is not mapped in
-  the model (a computed getter, `[NotMapped]`) is `false` / skipped. Before: EF Core threw a translation exception.
-  In-memory `IQueryable` without a model still uses public CLR properties.
-- **`SearchTerm` searches mapped string properties only.** Before: `Contains` on every public `string` CLR property,
-  so one computed or `[NotMapped]` string getter made every search on that entity throw a translation exception, and a
-  search reached every string column (password hashes, tokens). Now, for EF Core queries, only string properties
-  mapped in the model are searched (no `[NotMapped]`, shadow or navigation members), or exactly the properties listed
-  in the new `FilterOptions.SearchableProperties`. Migration: set `SearchableProperties` to keep sensitive columns out
-  of searches that untrusted input drives.
-- **Ordering comparisons on types without ordering match nothing.** `gt`/`gte`/`lt`/`lte` (and `between`) on a
-  `string`, `bool` or a struct without comparison operators returned an exception naming the types; now the item is
-  `false`, like an unknown field. Enums are now compared by their underlying value (before: exception).
-- **Generated keys are assigned on `Add()`.** Before: `WithGuidV7()`, `WithUlid()` and `WithGenerator<TKey, ...>()`
-  filled keys in the save interceptor, and EF Core had already given `Guid` keys a random v4 value on `Add()`, so
-  `WithGuidV7()` did nothing unless the key was `ValueGeneratedNever()`. Now a model convention marks the `Id` key of
-  root entities with a registered `IIdGenerator<TKey>` as `ValueGeneratedOnAdd` with the library's value generator
-  factory, and the generator runs on `Add()`. Consequences: `Update()`/`Attach()` of an entity whose `string`/`Ulid`
-  key is still default marks it `Added` (10.x threw); the next `migrations add` writes `.ValueGeneratedOnAdd()` for
-  those keys into the model snapshot (no schema change). Integer keys are skipped and stay store-generated. Migration:
-  nothing for most apps; review the regenerated snapshot.
-- **Contexts created from options built outside the container fail loudly.** With audit, domain events or ID
-  generation configured, resolving a context whose options do not contain the library's interceptor (for example
-  `services.AddScoped(_ => new AppDbContext(optionsBuiltByHand))`, or a context configured only in `OnConfiguring`)
-  throws `InvalidOperationException` naming the fix. Before: audit, events and ID generation silently did not run.
-  Migration: build the context from `sp.GetRequiredService<DbContextOptions<AppDbContext>>()` or register it with
-  `AddDbContext`/`AddDbContextPool`/`AddDbContextFactory`.
-- **`WithDetailedLogging()` no longer writes to the console.** Before: `LogTo(Console.WriteLine, MinimumLevel)`
-  always. Now: EF Core logs go to the application's `ILoggerFactory`; console output only with
-  `DbContextLoggerOptions.LogToConsole = true`. Migration: set `LogToConsole = true` if you relied on console output.
-- **Soft delete defers EF Core cascades to `SaveChanges`; nothing below a soft-deleted entity changes.** Before:
-  EF Core's cascade on `Remove()` deleted loaded required dependents and set optional foreign keys to `NULL`, although
-  the principal row was only flagged. Now, when soft delete conversion is configured (`WithSoftDelete()` or
-  `WithAudit()`), every new context instance starts with `ChangeTracker.CascadeDeleteTiming` and
-  `DeleteOrphansTiming` set to `CascadeTiming.OnSaveChanges` (EF Core's default is `Immediate`), and pooled contexts
-  get them again on every lease (overriding a value set in the constructor). `Remove()` of an `ISoftDelete` entity then changes only that entity: its loaded dependents
-  keep their state and keys until `SaveChanges`, where the entity is turned into an update before EF Core cascades.
-  Consequences: loaded dependents, `ISoftDelete` ones included, stay as they are (10.x soft-deleted loaded
-  `ISoftDelete` dependents with the principal, through the cascade); explicit changes made in the same save (another `Remove()`, a
-  foreign key set to `null`, an edited property) are saved as made; real deletes and orphan removals still cascade at
-  save time: orphaned `ISoftDelete` entities are soft-deleted, `ISoftDelete` dependents of a really deleted principal
-  are deleted with it. Code that read `EntityState.Deleted` on dependents
-  right after `Remove()` sees `Unchanged`/`Modified` now. Hard delete still cascades. A context whose application sets
-  `Immediate` timing again (or replaces `IChangeTrackerFactory`) gets a fallback: direct `ISoftDelete` dependents
-  are soft-deleted with the principal and other cascaded dependents are restored after the fact (explicit changes to
-  them too, since they cannot be told apart from the cascade).
-  Migration: delete dependents explicitly where they must go with a soft-deleted principal; call
-  `ChangeTracker.CascadeChanges()` if you need EF Core's cascade states before saving.
-- **`DateTime` filter values are UTC.** Before: `"...Z"` became a local `DateTime` in the server's time zone and a value
-  without a designator was `Unspecified`, so results shifted by the machine offset (PostgreSQL `timestamptz` rejected
-  them). Now values are parsed invariantly as UTC (`Kind = Utc`). Npgsql refuses UTC `DateTime` parameters for
-  `timestamp without time zone` columns (legacy schemas, `Npgsql.EnableLegacyTimestampBehavior`), which accepted
-  10.x's `Unspecified` values without designator. Migration: send UTC instants, or values with an offset; for
-  `timestamp without time zone` columns set `FilterOptions.DateTimeKind = DateTimeKind.Unspecified` (new).
-- **Transient entities are equal only by reference.** Before: two new entities with the default key were equal (a
-  `HashSet` kept one of them) and `null` string keys threw `NullReferenceException` in `Equals`. Now `BaseEntity<TKey>`
-  equality returns `false` when either key is `null`/default, unless both are the same instance.
-- **`BaseSpecification<T>`: the last of `ApplyOrderBy`/`ApplyOrderByDescending` wins.** Before: when both were called,
-  the descending key silently replaced the ascending one at query time. Use `DomainSpecification<T>` for multi-key
-  ordering (`AddOrderBy`/`AddOrderByDescending` chain as `ThenBy`).
-- **`EnableSplitQuery()` now splits.** Before: the reflection lookup of `AsSplitQuery` always failed, so it was a
-  no-op. With a relational provider the query is now split into several SQL commands, and EF Core 11 can throw
-  `DbQueryConcurrencyException` when data changes between them; the library does not catch it.
-- **Interceptor subclasses.** The library forwards every `ISaveChangesInterceptor` member to the registered
-  `AuditInterceptor`, `DomainEventInterceptor` and `IdGenerationInterceptor` (including subclasses). Other interceptor
-  interfaces a subclass implements (for example `IDbCommandInterceptor`) are no longer active: register such an
-  interceptor yourself with `AddInterceptors`.
-- **`UnitOfWork.Dispose()` no longer disposes the `DbContext`.** Before: disposing the unit of work disposed the
-  context it wraps, so every other service of the same scope got a disposed context, and a context created from a
-  pooled factory went back to the pool while the scope still used it. Now the context belongs to whoever created it
-  (the DI scope, a pool lease, or your code). `Dispose()` rolls back and disposes a transaction begun through the unit
-  of work that is still open (recorded as a `rollback` transaction metric) and disposes only the repositories the unit
-  of work created itself; repositories resolved from DI (`GetRepository<TRepository>()`, a registered
-  `IRepository<TEntity, TKey>`) are left to the container, which used to dispose them a second time.
-  `DomainUnitOfWork.Dispose()` no longer disposes the injected `IUnitOfWork`. Migration: if you
-  create a context with `new` and hand it to `new UnitOfWork(context, sp)`, dispose the context yourself.
-- **`WithSoftDelete()` converts deletes without `WithAudit()`.** Before: the delete → soft delete conversion ran only
-  in the audit interceptor, so with `WithSoftDelete()` alone `Remove()`/`DeleteAsync()` of an `ISoftDelete` entity
-  deleted the row physically. Now `WithSoftDelete()` converts it (`IsDeleted`, `DeletedAt` from `TimeProvider`;
-  `DeletedBy` stays `null` without audit). Audit only, both, and neither are unchanged. Migration: use
-  `HardDeleteAsync` where a physical delete is intended.
-- **`WithInterceptor<T>()` attaches the interceptor, and `T` must be an `IInterceptor`.** Before: it only registered
-  `T` in DI and the interceptor never ran. Now scoped/transient save changes interceptors run through the library's
-  bridge after the library's interceptors, and singletons of any kind are added to the options; a scoped or transient
-  `T` that is not only an `ISaveChangesInterceptor` throws `ArgumentException`. A library type (`AuditInterceptor`,
-  `SoftDeleteInterceptor`, `DomainEventInterceptor`, `IdGenerationInterceptor` or an internal type) throws
-  `ArgumentException` naming `WithAudit()`/`WithSoftDelete()`/`WithDomainEvents()`/`WithIdGeneration()`; earlier
-  registrations of `T` (for example your own factory) are kept and only attached, with their lifetime (10.x only
-  appended). Migration: register command, connection and transaction
-  interceptors with `ServiceLifetime.Singleton`; replace `WithInterceptor<AuditInterceptor>()` and the like with the
-  library's methods.
-- **Domain event handlers of contexts without a DI scope run, in a separate scope.** Contexts created by
-  `IDbContextFactory<T>`, with `new` from container options, or registered as singletons dispatched no events in
-  10.x; in 11.0 their handlers run, in a short-lived scope created for the save. A handler there gets its own scoped
-  services, including a different `DbContext`: what it adds through an injected context is not saved. Migration:
-  review handlers that can run for such contexts (e-mails, outbox rows).
-- **`AddDbContextPool` pools.** 10.x's `Build()` replaced the registration with a factory, so every request got a new
-  instance. Now instances are reused: state you keep on the context (a tenant id set per request) carries over into
-  the next lease. Migration: reset such state on every resolve, or use `AddDbContext`.
-- **`Build()` wraps the last registration of `TContext`** (10.x the first) when it is registered more than once.
-- **`AuditInterceptor` overrides `SavedChanges`/`SavedChangesAsync`.** A subclass that overrides them must call `base`,
-  or a hard delete request stays pending and the next `Remove()` on that context becomes a hard delete.
-- **`IRepository<TEntity, TKey>` has two more members** (the nullable value-type cursor overloads of
-  `GetCursorPagedAsync`). Classes deriving from `BaseRepository` are unaffected; direct implementations of the
-  interface must add them.
-- **`WithAutoTransactions()`, `WithTransactionTimeout()` and `TransactionOptions` are removed.** They only filled
-  `IOptions<TransactionOptions>`, which nothing read. Migration: delete the calls; use `ExecuteInTransactionAsync` /
-  `BeginTransactionAsync` (or `Database.BeginTransactionAsync(isolationLevel)`) and the provider's command timeout
-  option.
-- **Binary compatibility.** Constructors gained trailing optional parameters: `TimeProvider? timeProvider = null`
-  (`AuditInterceptor`, `BaseRepository<TEntity, TKey>`), `bool? tracingEnabled = null` (`BaseRepository<TEntity, TKey>`),
-  and `FSEntityFrameworkMetrics()` became `FSEntityFrameworkMetrics(IMeterFactory? meterFactory = null)`. Recompile
-  against 11.0.0; source is unchanged.
-- **GUID v7 is part of the core package; the `FS.EntityFramework.Library.GuidV7` package is gone.** Before: a separate
-  NuGet package with `WithGuidV7()`, `WithGuidV7(Func<DateTimeOffset>)`, `WithGuidV7(Func<IServiceProvider, DateTimeOffset>)`,
-  `TimestampedGuidV7Generator`, and in `FS.EntityFramework.Library.UlidGenerator` `WithUlid(Func<DateTimeOffset>)`,
-  `WithUlid(Func<IServiceProvider, DateTimeOffset>)` and `TimestampedUlidGenerator` (none of them obsolete in 10.x). Now:
-  `WithGuidV7()`, `WithGuidV7(GuidV7Options)`, `ConfigureAsGuidV7` and `GuidV7Generator` ship in core with unchanged
-  namespaces; the `Func` overloads and timestamped generators are removed (compile errors, not silent rebinding).
-  Migration: `dotnet remove package FS.EntityFramework.Library.GuidV7` (keeping it causes CS0433 duplicate types),
-  register a singleton `TimeProvider` and call `WithGuidV7()` / `WithUlid()`. Generators are singletons now (a scoped
-  `TimeProvider` is unsupported). New opt-in `WithGuidV7(new GuidV7Options { Monotonic = true })` for strictly
-  increasing ids per generator instance.
-
-### Added
-
-- Opt-in multi-tenancy: `WithMultiTenancy()` with `UsingTenantProvider<T>()`/`UsingTenantResolver(...)` (shortcuts
-  `WithMultiTenancy<TTenantProvider>()` and `WithMultiTenancy(sp => ...)`), and `UsingClaim()`/`UsingHeader()` in
-  `FS.EntityFramework.Library.AspNetCore`. `ITenantEntity` rows get the named query filter `"FS.Tenant"`
-  (`TenantQueryFilter.Name`; `FSDbContext` applies it, other contexts call `modelBuilder.ApplyTenantQueryFilters(this)`),
-  a query parameter read once per query from the executing context's scope (pooled leases included). The filter and a
-  `TenantId` concurrency token are added by model convention to every context configured through `Build()`, so a
-  disconnected `Update()`/`Remove()` claiming another tenant's row affects no row; a model without the filter
-  (`UseModel()`) is refused. Without a tenant a query throws (`TenantOptions.RequireTenant`, default) or matches
-  nothing; padded identifiers and control, format and separator characters are invalid, `NormalizeTenantId`/
-  `ValidateTenantId` are optional hooks. On SQL Server (case-insensitive default collation) `NormalizeTenantId` or a
-  binary `TenantId` collation is required, otherwise a case-variant tenant reads and, through a disconnected update,
-  writes another tenant's rows; a warning is logged once per model when neither is configured. The filter name
-  `"FS.Tenant"` is reserved: an application filter with it throws. On save, added entities without a tenant are
-  stamped and writes to another tenant's rows (add, modify, delete, `TenantId` change) throw;
-  `context.BypassTenantChecks()` and `query.IgnoreTenantFilter()` are the explicit escapes, and a written `TenantId`
-  must be a valid identifier under the bypass too. `AuditTrailEntry` is an `ITenantEntity` (new `TenantId` column): change history rows carry the
-  tenant and are filtered by it. See [multi-tenancy](docs/configuration/multi-tenancy.md).
-- **Transactional outbox** (opt-in): `WithOutbox(o => o.RegisterType<TEvent>("stable.key"))` and
-  `modelBuilder.ApplyOutbox(table, schema)`. Events that implement the new `IIntegrationEvent` (an `IDomainEvent`,
-  raised with `RaiseDomainEvent`) are serialized (System.Text.Json, stable type keys, never assembly-qualified names)
-  into `OutboxMessage` rows in the same `SaveChanges` and transaction as the business data, sync and async; with
-  `WithDomainEvents()` their in-process handlers still run, and integration events raised by handlers during the
-  dispatch are written in the same save. `OutboxProcessor<TContext>` (singleton) publishes pending messages through
-  the application's `IOutboxPublisher`, oldest first, with a provider-agnostic optimistic claim (`LockId` concurrency
-  token + `LockedUntil` lease), retries with backoff (`OutboxOptions.RetryDelay`, default `min(2^n s, 5 min)`;
-  `LockedUntil` means "not available before"), `MaxAttempts` dead-lettering counting failed publishes and claims
-  without a recorded result (`ClaimCount`; unknown type keys and unreadable payloads at once), a `LastError` without
-  stack trace cut to 2000 characters, `RequeueDeadLetteredAsync(filter)` (`ExecuteUpdateAsync`) and
-  `PurgeProcessedAsync(olderThan)` (`ExecuteDeleteAsync`). Rows are added before the domain event dispatch, so a
-  dispatcher that throws cannot lose them; a refused synchronous save adds none; an unsaved row whose entity left
-  the change tracker is detached, so no message is saved without its business data. `WithOutbox()` is annotated
-  `[RequiresUnreferencedCode]`/`[RequiresDynamicCode]` (unconditionally; with a source-generated `TypeInfoResolver`
-  suppress IL2026/IL3050 at the call, see the outbox docs). Delivery is at least once. Metrics `fs.efcore.outbox.messages` and
-  `fs.efcore.outbox.publish.duration`, activity `fs.efcore.outbox.publish`. No hosting dependency: schedule the
-  processor yourself. See [transactional outbox](docs/configuration/outbox.md).
+- `DomainEventDispatcher` isolates a handler that cannot be resolved (its constructor or a dependency throws) like a
+  handler that throws (`OnHandlerError = Isolate`, the default; `Propagate` fails the save): logged, counted in `fs.efcore.domain_event.handler.errors`, the save goes on; the
+  container resolves an event's handlers together, so that event's handlers are skipped for that dispatch.
 - `DomainEvent.EventId` and `OccurredOn` have public `init` accessors: System.Text.Json deserialization (reflection
   and source-generated contexts) restores them instead of re-creating them in the constructor. `OccurredOn` set
   through `init` is normalized to UTC; an `EventId` set by the application is kept as is.
-- `DomainEventDispatcher` isolates a handler that cannot be resolved (its constructor or a dependency throws) like a
-  handler that throws: logged, counted in `fs.efcore.domain_event.handler.errors`, the save goes on; the
-  container resolves an event's handlers together, so that event's handlers are skipped for that dispatch.
+- `DomainEvent(DateTime occurredOn)` and `AggregateRoot(DateTimeOffset createdAt)` protected constructors for
+  deterministic timestamps; `DomainEvent.EventId` is a GUID v7 whose timestamp is `OccurredOn`.
+- `IDomainEventDispatcher.Dispatch(IReadOnlyList<IDomainEvent>)` (default interface member) for the synchronous save
+  path; `DomainEventDispatcher` implements it.
 - Opt-in tracing: `WithTracing()` and `FSEntityFrameworkTracing.ActivitySource` (`FS.EntityFramework.Library`).
   Activities for repository operations, unit of work saves and transactions, and each domain event dispatch, with
   `Error` status and `error.type` on failures and the soft delete count on the save; none are created while nobody
   listens. See [metrics, tracing and logging](docs/configuration/metrics.md#tracing).
 - `FSEntityFrameworkMetrics` creates its meter through a registered `IMeterFactory` (which then owns it).
-- `ModelConfigurationBuilder.ComplexValueObjectsFromAssembly(assembly)` configures concrete, non-generic `ValueObject`
-  types in an assembly as EF Core complex types and maps their get-only auto-properties through the backing field. The
-  reflection-based scan is marked `[RequiresUnreferencedCode]`.
-- `WithOptimisticConcurrency(Action<ConcurrencyOptions>?)` (opt-in): maps `IAggregateRoot.Version` as a concurrency
-  token by convention (explicit configuration wins). Every aggregate root a save writes (modified, soft-deleted,
-  deleted, or with changed owned entities) gets the version it was loaded with plus one, with the loaded version as the
-  check; `AggregateRoot<TKey>` counts unsaved `IncrementVersion()` calls so disconnected updates are not false
-  conflicts. Conflicts that involve an aggregate root throw the new `ConcurrencyConflictException`, which derives from
-  `DbUpdateConcurrencyException` (not `DomainException`), so existing `catch (DbUpdateConcurrencyException)` blocks
-  and `Entries`-based retries keep working; it adds `AggregateType`, `Id` and `ErrorCode` (`CONCURRENCY_CONFLICT`), and
-  EF Core's exception is its `InnerException`. `ConcurrencyOptions.IncrementVersionOnModify` and
-  `TranslateConcurrencyExceptions` turn the two behaviors off separately. Contexts built from options outside the
-  container now also fail at resolution when only `WithOptimisticConcurrency()` is configured.
-- `FS.EntityFramework.Library.AspNetCore` package with `UsingHttpContext(claimType)`
-  (`FrameworkReference Microsoft.AspNetCore.App`, no package dependencies).
-- `TimeProvider` everywhere: `AddFSEntityFramework<T>()`, `AddGenericUnitOfWork*` and `AddDomainEvents*` register
-  `TimeProvider.System` with `TryAddSingleton`, and audit timestamps, generated GUID v7/ULID timestamps, metric
-  durations and `IDomainEventsConfigurationInfo.ConfiguredAt` read the registered `TimeProvider`.
-  New `GuidV7Generator(TimeProvider)`, `UlidGenerator(TimeProvider)`; optional `TimeProvider` parameter on
-  `AuditInterceptor` and `BaseRepository<TEntity, TKey>`.
-- `SoftDeleteQueryFilter.Name` (`"FS.SoftDelete"`).
-- `DomainSpecification<T>.ApplyIgnoreSoftDeleteFilter()` and `ISpecification<T>.IgnoreSoftDeleteFilter` (default
-  interface member): ignore only the soft delete filter.
-- `DomainEvent(DateTime occurredOn)` and `AggregateRoot(DateTimeOffset createdAt)` protected constructors for
-  deterministic timestamps; `DomainEvent.EventId` is a GUID v7 whose timestamp is `OccurredOn`.
-- `IDomainEventDispatcher.Dispatch(IReadOnlyList<IDomainEvent>)` (default interface member) for the synchronous save
-  path; `DomainEventDispatcher` implements it.
-- `IAuditConfigurationBuilder.UsingUserProvider(Func<IServiceProvider, string?>)` and
-  `AddGenericUnitOfWorkWithAudit<TContext>(services, Func<IServiceProvider, string?>)` overloads without a time function.
 - **Nested filter and sort paths** (`"Category.Name"`, `FilterBuilder<T>` lambdas such as `p => p.Category.Name`).
   In 10.x a dotted field never resolved: the filter item was `false` and the sort key was skipped. In 11.0 they
   resolve when enabled with `.WithNestedFilterPaths(maxDepth)` or `new FilterOptions { AllowNestedPaths = true }`;
@@ -360,6 +145,19 @@ Packages:
   `FilterExpressionBuilder.BuildFilterExpression<T>(filter, FilterOptions?, IModel?)`.
 - `GetCursorPagedAsync` overloads for nullable value-type cursors (`where TCursor : struct`): `afterCursor: null,
   beforeCursor: null` is the first page in either order, with `HasPrevious = false`.
+- `ModelConfigurationBuilder.ComplexValueObjectsFromAssembly(assembly)` configures concrete, non-generic `ValueObject`
+  types in an assembly as EF Core complex types and maps their get-only auto-properties through the backing field. The
+  reflection-based scan is marked `[RequiresUnreferencedCode]`.
+- `TimeProvider` everywhere: `AddFSEntityFramework<T>()`, `AddGenericUnitOfWork*` and `AddDomainEvents*` register
+  `TimeProvider.System` with `TryAddSingleton`, and audit timestamps, generated GUID v7/ULID timestamps, metric
+  durations and `IDomainEventsConfigurationInfo.ConfiguredAt` read the registered `TimeProvider`.
+  New `GuidV7Generator(TimeProvider)`, `UlidGenerator(TimeProvider)`; optional `TimeProvider` parameter on
+  `AuditInterceptor` and `BaseRepository<TEntity, TKey>`.
+- `SoftDeleteQueryFilter.Name` (`"FS.SoftDelete"`).
+- `DomainSpecification<T>.ApplyIgnoreSoftDeleteFilter()` and `ISpecification<T>.IgnoreSoftDeleteFilter` (default
+  interface member): ignore only the soft delete filter.
+- `IAuditConfigurationBuilder.UsingUserProvider(Func<IServiceProvider, string?>)` and
+  `AddGenericUnitOfWorkWithAudit<TContext>(services, Func<IServiceProvider, string?>)` overloads without a time function.
 - `UnitOfWork` and `DomainUnitOfWork` implement `IAsyncDisposable` (an open transaction is rolled back
   asynchronously when the scope is disposed with `DisposeAsync`).
 - `DbContextLoggerOptions.LogToConsole` and the `DbContextLoggingConfiguration(IOptions<DbContextLoggerOptions>, ILoggerFactory?)`
@@ -379,11 +177,27 @@ Packages:
 
 ### Changed
 
+- `DomainGuard.Against`, `AggregateRoot.CheckRule`, the protected `DomainSpecification<T>.AddIncludes` helpers and
+  `FilterBuilder<T>`/`FilterGroupBuilder<T>` `WhereIn`/`WhereNotIn` gained `params ReadOnlySpan<T>` overloads: a call
+  with individual arguments no longer allocates a parameter array. The array overloads stay, so arrays, method groups and
+  expression trees keep working. A `null` array now throws `ArgumentNullException` from `DomainGuard.Against`,
+  `CheckRule` and `WhereIn`/`WhereNotIn` (it was a `NullReferenceException` for the first two).
+- The trimming and AOT analyzers now run on the packages (they are still not marked trimmable or AOT compatible; EF Core
+  is not either). Type parameters that reach EF Core carry `[DynamicallyAccessedMembers]` (entity, aggregate, context,
+  handler, generator, repository and interceptor types), and the opt-in features that reflect over types or build
+  generic code at run time carry `[RequiresUnreferencedCode]`/`[RequiresDynamicCode]`: assembly scanning
+  (`WithAutoRepositoryDiscovery`, `WithAutoHandlerDiscovery…`, `AddDomainEventHandlersFrom…`, `WithRepositoriesFromAssembly`,
+  `ComplexValueObjectsFromAssembly`, `ConfigureUlidEntities`), dynamic filtering (`BuildFilterExpression`, `ApplyFilter`,
+  `ApplySort`, `GetPagedWithFilterAsync`), keyset paging (`GetKeysetPaged…Async`, `FindKeysetPagedAsync`),
+  `WithChangeHistory()` and the `FSDbContext` constructors (as EF Core's
+  `DbContext`).
+- Dynamic filter operator aliases resolve directly to `FilterOperator` values through a frozen, case-insensitive map. Invalid operators retain the existing `ArgumentException` behavior.
+- Unit of Work repository caches use runtime `Type` keys, and repeated sort/include/string method reflection is resolved once and cached.
+- `DomainRepository` and `BaseRepository` share one specification evaluator, so `DomainSpecification<T>` means the same
+  through `IRepository.GetAsync`, keyset paging and streaming as through `IDomainRepository`.
 - Audit stamps are written through `ICreationAuditableEntity`/`IModificationAuditableEntity` instead of reflection on
   public properties named `CreatedAt`, `UpdatedBy`, …, so entities that implement the interfaces explicitly are stamped
   too; the per-type reflection cache is gone.
-- **`IUnitOfWork` and `IDomainUnitOfWork` now extend `IAsyncDisposable`.** Custom implementations must add
-  `DisposeAsync()` in addition to `Dispose()`; built-in implementations already supported asynchronous disposal.
 - Built on EF Core 11.0.0; the core package references only `Microsoft.EntityFrameworkCore` (version range
   `[11.0.0, 12.0.0)`, because the soft delete cascade deferral uses an internal EF Core API) and stays database-provider
   agnostic. If an EF Core 11.x patch changes that API, the library falls back to EF Core's change tracker (`Immediate`
@@ -439,21 +253,200 @@ Packages:
   mapped is no longer filled. The per-entity-type lookup is cached by the model's entity type.
 - In-memory checks of `And`/`Or`/`Not` specifications compile each operand's `AdditionalCriteria` once (before: once
   per candidate); the compiled delegates are discarded when the criteria change.
-- Resolving a context registered with `AddDbContext`, `AddDbContextPool` or `AddDbContextFactory` throws
-  `InvalidOperationException` when audit, soft delete, domain events, ID generation or optimistic concurrency is
-  configured but the
-  container's `DbContextOptions<TContext>` lacks the library configuration, for example after
+- Resolving a context throws `InvalidOperationException` when audit, soft delete, domain events, ID generation, the
+  outbox, optimistic concurrency or multi-tenancy is configured but the context's options lack the library
+  configuration: options built outside the container (see Breaking changes) or, for `AddDbContext`,
+  `AddDbContextPool` and `AddDbContextFactory`, a container `DbContextOptions<TContext>` without it, for example after
   `RemoveDbContext<TContext>(removeConfigurationOnly: true)` (EF Core 11) following `Build()`. Before, the features
-  silently did not run.
-- The check for contexts built from options outside the container also applies when only `WithSoftDelete()` is
-  configured (before: audit, domain events, ID generation and optimistic concurrency only), so such a context no longer
-  silently deletes physically.
+  silently did not run (with `WithSoftDelete()`, deletes were physical).
+
+### Breaking changes
+
+- **Target framework.** Before: `net10.0`, EF Core 10.0.5. Now: `net11.0` only, EF Core 11.0.0. Migration: move the
+  project to .NET 11 and EF Core 11 (including your database provider package), or stay on 10.x.
+- **`UsingHttpContext()` moved to `FS.EntityFramework.Library.AspNetCore`.** Before: a member of
+  `IAuditConfigurationBuilder` in the core package, which referenced `Microsoft.AspNetCore.Http` and
+  `Microsoft.AspNetCore.Http.Abstractions` 2.3.9. Now: the extension method
+  `AuditConfigurationBuilderExtensions.UsingHttpContext(this IAuditConfigurationBuilder, string claimType = ClaimTypes.NameIdentifier)`
+  in the new package, in the same namespace (`FS.EntityFramework.Library.FluentConfiguration`). Migration:
+  `dotnet add package FS.EntityFramework.Library.AspNetCore`; `.WithAudit().UsingHttpContext()` compiles unchanged.
+  Code that used `IHttpContextAccessor` only because the core package brought ASP.NET Core in must reference it itself.
+- **GUID v7 is part of the core package; the `FS.EntityFramework.Library.GuidV7` package is gone.** Before: a separate
+  NuGet package with `WithGuidV7()`, `WithGuidV7(Func<DateTimeOffset>)`, `WithGuidV7(Func<IServiceProvider, DateTimeOffset>)`,
+  `TimestampedGuidV7Generator`, and in `FS.EntityFramework.Library.UlidGenerator` `WithUlid(Func<DateTimeOffset>)`,
+  `WithUlid(Func<IServiceProvider, DateTimeOffset>)` and `TimestampedUlidGenerator` (none of them obsolete in 10.x). Now:
+  `WithGuidV7()`, `WithGuidV7(GuidV7Options)`, `ConfigureAsGuidV7` and `GuidV7Generator` ship in core with unchanged
+  namespaces; the `Func` overloads and timestamped generators are removed (compile errors, not silent rebinding).
+  Migration: `dotnet remove package FS.EntityFramework.Library.GuidV7` (keeping it causes CS0433 duplicate types),
+  register a singleton `TimeProvider` and call `WithGuidV7()` / `WithUlid()`. Generators are singletons now (a scoped
+  `TimeProvider` is unsupported). New opt-in `WithGuidV7(new GuidV7Options { Monotonic = true })` for strictly
+  increasing ids per generator instance.
+- **Repository interfaces.** `IRepository<TEntity, TKey>` and `IDomainRepository<TAggregate, TKey>` have new members
+  without default implementations: the set-based operations, keyset paging, streaming and batch reads (see Added),
+  `BulkUpdateAsync`, and the nullable value-type cursor overloads of `GetCursorPagedAsync`;
+  `FindAsync`/`FindAsync<TResult>` (both interfaces) and `IDomainRepository.FindWithSelectorAsync` return
+  `IReadOnlyList<T>` instead of `IEnumerable<T>`. Migration: classes deriving from `BaseRepository`/`DomainRepository`
+  need nothing; direct implementations add the members and change the return types (see
+  [upgrade guide](docs/migration/upgrading.md#repository-interfaces)).
+- **Trimming annotations reach your code.** Calling the APIs listed under *Changed* from a project that runs the trim
+  or AOT analyzers now reports IL2026/IL3050 (and IL2091 where a generic argument does not carry the annotations of the
+  type parameter it is passed to). Mark your own entry points the same way or suppress with a justification; nothing
+  changes at run time. Entity, aggregate and context type parameters now carry `[DynamicallyAccessedMembers]`, so a
+  generic method of yours that forwards its own type parameter needs the same annotation.
+- **Metrics follow the OpenTelemetry conventions.** Before: `repository.operations`, `events.dispatch.duration` (ms),
+  attributes `operation`, `error_type`, ... Now: `fs.efcore.*` instruments, durations in seconds (`s`) with advised
+  bucket boundaries, annotation units (`{operation}`, ...), attributes `fs.efcore.*` and `error.type` (full exception
+  type name; every type attribute holds the full type name). Every `BaseRepository` operation and `DomainRepository`
+  specification query is measured (count, duration, errors) under its own name; `query` is gone.
+  Migration: update dashboards and alerts with the
+  [rename tables](docs/migration/upgrading.md#metrics-instrument-renames).
+- **The soft delete query filter is a named filter (`SoftDeleteQueryFilter.Name`, `"FS.SoftDelete"`).** EF Core 11
+  rejects an anonymous and a named filter on the same entity type. Before: `HasQueryFilter(e => e.TenantId == ...)` on
+  an `ISoftDelete` entity silently replaced the soft delete filter, or was replaced by it. Now: model building throws
+  `InvalidOperationException`. Migration: name your filter, `HasQueryFilter("Tenant", e => e.TenantId == ...)`.
+- **Soft delete bypasses ignore only the soft delete filter.** Before: `IncludeDeleted()`, `OnlyDeleted()` and
+  `BaseRepository.RestoreAsync(id)` called `IgnoreQueryFilters()` and crossed every filter, tenants included. Now they
+  ignore only `"FS.SoftDelete"`; other named filters stay active. `ApplyIgnoreQueryFilters()` in a specification still
+  ignores every filter. Migration: nothing for single-tenant apps; to stop a specification from crossing tenants, use
+  the new `ApplyIgnoreSoftDeleteFilter()`.
+- **Synchronous `SaveChanges()` with pending domain events.** Before: the default dispatcher blocked on the async
+  handlers (`GetAwaiter().GetResult()`, a deadlock risk). Now: if any pending event has a registered handler,
+  `SaveChanges()` throws `InvalidOperationException` before the library's audit, soft delete conversion and ID
+  generation (interceptors added in your `AddDbContext` options action have already run); nothing is saved and the
+  events stay on their entities. A save whose events have no handler still succeeds. Custom dispatchers that do not implement the
+  new `IDomainEventDispatcher.Dispatch` throw for every synchronous save with pending events. Migration: use
+  `SaveChangesAsync()`.
+- **Unmapped top-level fields are rejected in EF Core queries.** A filter or sort on a property that is not mapped in
+  the model (a computed getter, `[NotMapped]`) is `false` / skipped. Before: EF Core threw a translation exception.
+  In-memory `IQueryable` without a model still uses public CLR properties.
+- **`SearchTerm` searches mapped string properties only.** Before: `Contains` on every public `string` CLR property,
+  so one computed or `[NotMapped]` string getter made every search on that entity throw a translation exception, and a
+  search reached every string column (password hashes, tokens). Now, for EF Core queries, only string properties
+  mapped in the model are searched (no `[NotMapped]`, shadow or navigation members), or exactly the properties listed
+  in the new `FilterOptions.SearchableProperties`. Migration: set `SearchableProperties` to keep sensitive columns out
+  of searches that untrusted input drives.
+- **Ordering comparisons on types without ordering match nothing.** `gt`/`gte`/`lt`/`lte` (and `between`) on a
+  `string`, `bool` or a struct without comparison operators returned an exception naming the types; now the item is
+  `false`, like an unknown field. Enums are now compared by their underlying value (before: exception).
+- **Generated keys are assigned on `Add()`.** Before: `WithGuidV7()`, `WithUlid()` and `WithGenerator<TKey, ...>()`
+  filled keys in the save interceptor, and EF Core had already given `Guid` keys a random v4 value on `Add()`, so
+  `WithGuidV7()` did nothing unless the key was `ValueGeneratedNever()`. Now a model convention marks the `Id` key of
+  root entities with a registered `IIdGenerator<TKey>` as `ValueGeneratedOnAdd` with the library's value generator
+  factory, and the generator runs on `Add()`. Consequences: `Update()`/`Attach()` of an entity whose `string`/`Ulid`
+  key is still default marks it `Added` (10.x threw); the next `migrations add` writes `.ValueGeneratedOnAdd()` for
+  those keys into the model snapshot (no schema change). Integer keys are skipped and stay store-generated. Migration:
+  nothing for most apps; review the regenerated snapshot.
+- **Contexts created from options built outside the container fail loudly.** With any library feature configured
+  (audit, soft delete, domain events, ID generation, outbox, optimistic concurrency, multi-tenancy), resolving a context whose options do not contain the library's interceptor (for example
+  `services.AddScoped(_ => new AppDbContext(optionsBuiltByHand))`, or a context configured only in `OnConfiguring`)
+  throws `InvalidOperationException` naming the fix. Before: the features silently did not run.
+  Migration: build the context from `sp.GetRequiredService<DbContextOptions<AppDbContext>>()` or register it with
+  `AddDbContext`/`AddDbContextPool`/`AddDbContextFactory`.
+- **`WithDetailedLogging()` no longer writes to the console.** Before: `LogTo(Console.WriteLine, MinimumLevel)`
+  always. Now: EF Core logs go to the application's `ILoggerFactory`; console output only with
+  `DbContextLoggerOptions.LogToConsole = true`. Migration: set `LogToConsole = true` if you relied on console output.
+- **Soft delete defers EF Core cascades to `SaveChanges`; nothing below a soft-deleted entity changes.** Before:
+  EF Core's cascade on `Remove()` deleted loaded required dependents and set optional foreign keys to `NULL`, although
+  the principal row was only flagged. Now, when soft delete conversion is configured (`WithSoftDelete()` or
+  `WithAudit()`), every new context instance starts with `ChangeTracker.CascadeDeleteTiming` and
+  `DeleteOrphansTiming` set to `CascadeTiming.OnSaveChanges` (EF Core's default is `Immediate`), and pooled contexts
+  get them again on every lease (overriding a value set in the constructor). `Remove()` of an `ISoftDelete` entity then changes only that entity: its loaded dependents
+  keep their state and keys until `SaveChanges`, where the entity is turned into an update before EF Core cascades.
+  Consequences: loaded dependents, `ISoftDelete` ones included, stay as they are (10.x soft-deleted loaded
+  `ISoftDelete` dependents with the principal, through the cascade); explicit changes made in the same save (another `Remove()`, a
+  foreign key set to `null`, an edited property) are saved as made; real deletes and orphan removals still cascade at
+  save time: orphaned `ISoftDelete` entities are soft-deleted, `ISoftDelete` dependents of a really deleted principal
+  are deleted with it. Code that read `EntityState.Deleted` on dependents
+  right after `Remove()` sees `Unchanged`/`Modified` now. Hard delete still cascades. A context whose application sets
+  `Immediate` timing again (or replaces `IChangeTrackerFactory`) gets a fallback: direct `ISoftDelete` dependents
+  are soft-deleted with the principal and other cascaded dependents are restored after the fact (explicit changes to
+  them too, since they cannot be told apart from the cascade).
+  Migration: delete dependents explicitly where they must go with a soft-deleted principal; call
+  `ChangeTracker.CascadeChanges()` if you need EF Core's cascade states before saving.
+- **`DateTime` filter values are UTC.** Before: `"...Z"` became a local `DateTime` in the server's time zone and a value
+  without a designator was `Unspecified`, so results shifted by the machine offset (PostgreSQL `timestamptz` rejected
+  them). Now values are parsed invariantly as UTC (`Kind = Utc`). Npgsql refuses UTC `DateTime` parameters for
+  `timestamp without time zone` columns (legacy schemas, `Npgsql.EnableLegacyTimestampBehavior`), which accepted
+  10.x's `Unspecified` values without designator. Migration: send UTC instants, or values with an offset; for
+  `timestamp without time zone` columns set `FilterOptions.DateTimeKind = DateTimeKind.Unspecified` (new).
+- **Transient entities are equal only by reference.** Before: two new entities with the default key were equal (a
+  `HashSet` kept one of them) and `null` string keys threw `NullReferenceException` in `Equals`. Now `BaseEntity<TKey>`
+  equality returns `false` when either key is `null`/default, unless both are the same instance.
+- **`BaseSpecification<T>`: the last of `ApplyOrderBy`/`ApplyOrderByDescending` wins.** Before: when both were called,
+  the descending key silently replaced the ascending one at query time. Use `DomainSpecification<T>` for multi-key
+  ordering (`AddOrderBy`/`AddOrderByDescending` chain as `ThenBy`).
+- **`EnableSplitQuery()` now splits.** Before: the reflection lookup of `AsSplitQuery` always failed, so it was a
+  no-op. With a relational provider the query is now split into several SQL commands, and EF Core 11 can throw
+  `DbQueryConcurrencyException` when data changes between them; the library does not catch it.
+- **Interceptor subclasses.** The library forwards every `ISaveChangesInterceptor` member to the registered
+  `AuditInterceptor`, `DomainEventInterceptor` and `IdGenerationInterceptor` (including subclasses). Other interceptor
+  interfaces a subclass implements (for example `IDbCommandInterceptor`) are no longer active: register such an
+  interceptor yourself with `AddInterceptors`.
+- **`UnitOfWork.Dispose()` no longer disposes the `DbContext`.** Before: disposing the unit of work disposed the
+  context it wraps, so every other service of the same scope got a disposed context, and a context created from a
+  pooled factory went back to the pool while the scope still used it. Now the context belongs to whoever created it
+  (the DI scope, a pool lease, or your code). `Dispose()` rolls back and disposes a transaction begun through the unit
+  of work that is still open (recorded as a `rollback` transaction metric) and disposes only the repositories the unit
+  of work created itself; repositories resolved from DI (`GetRepository<TRepository>()`, a registered
+  `IRepository<TEntity, TKey>`) are left to the container, which used to dispose them a second time.
+  `DomainUnitOfWork.Dispose()` no longer disposes the injected `IUnitOfWork`. Migration: if you
+  create a context with `new` and hand it to `new UnitOfWork(context, sp)`, dispose the context yourself.
+- **`IUnitOfWork` and `IDomainUnitOfWork` now extend `IAsyncDisposable`.** Custom implementations must add
+  `DisposeAsync()` in addition to `Dispose()`; built-in implementations already supported asynchronous disposal.
+- **`WithSoftDelete()` converts deletes without `WithAudit()`.** Before: the delete → soft delete conversion ran only
+  in the audit interceptor, so with `WithSoftDelete()` alone `Remove()`/`DeleteAsync()` of an `ISoftDelete` entity
+  deleted the row physically. Now `WithSoftDelete()` converts it (`IsDeleted`, `DeletedAt` from `TimeProvider`;
+  `DeletedBy` stays `null` unless audit or an application `IAuditUserAccessor` provides the user). Audit only, both, and neither are unchanged. Migration: use
+  `HardDeleteAsync` where a physical delete is intended.
+- **`WithInterceptor<T>()` attaches the interceptor, and `T` must be an `IInterceptor`.** Before: it only registered
+  `T` in DI and the interceptor never ran. Now scoped/transient save changes interceptors run through the library's
+  bridge after the library's interceptors, and singletons of any kind are added to the options; a scoped or transient
+  `T` that is not only an `ISaveChangesInterceptor` throws `ArgumentException`. A library type (`AuditInterceptor`,
+  `SoftDeleteInterceptor`, `DomainEventInterceptor`, `IdGenerationInterceptor` or an internal type) throws
+  `ArgumentException` naming `WithAudit()`/`WithSoftDelete()`/`WithDomainEvents()`/`WithIdGeneration()`; earlier
+  registrations of `T` (for example your own factory) are kept and only attached, with their lifetime (10.x only
+  appended). Migration: register command, connection and transaction
+  interceptors with `ServiceLifetime.Singleton`; replace `WithInterceptor<AuditInterceptor>()` and the like with the
+  library's methods.
+- **Domain event handlers of contexts without a DI scope run, in a separate scope.** Contexts created by
+  `IDbContextFactory<T>`, with `new` from container options, or registered as singletons dispatched no events in
+  10.x; in 11.0 their handlers run, in a short-lived scope created for the save. A handler there gets its own scoped
+  services, including a different `DbContext`: what it adds through an injected context is not saved. Migration:
+  review handlers that can run for such contexts (e-mails, outbox rows).
+- **`AddDbContextPool` pools.** 10.x's `Build()` replaced the registration with a factory, so every request got a new
+  instance. Now instances are reused: state you keep on the context (a tenant id set per request) carries over into
+  the next lease. Migration: reset such state on every resolve, or use `AddDbContext`.
+- **`Build()` wraps the last registration of `TContext`** (10.x the first) when it is registered more than once.
+- **`AuditInterceptor` overrides `SavedChanges`/`SavedChangesAsync`.** A subclass that overrides them must call `base`,
+  or a hard delete request stays pending and the next `Remove()` on that context becomes a hard delete.
+- **`WithAutoTransactions()`, `WithTransactionTimeout()` and `TransactionOptions` are removed.** They only filled
+  `IOptions<TransactionOptions>`, which nothing read. Migration: delete the calls; use `ExecuteInTransactionAsync` /
+  `BeginTransactionAsync` (or `Database.BeginTransactionAsync(isolationLevel)`) and the provider's command timeout
+  option.
+- **Binary compatibility.** Constructors gained trailing optional parameters: `TimeProvider? timeProvider = null`
+  (`AuditInterceptor`, `BaseRepository<TEntity, TKey>`), `bool? tracingEnabled = null` (`BaseRepository<TEntity, TKey>`),
+  and `FSEntityFrameworkMetrics()` became `FSEntityFrameworkMetrics(IMeterFactory? meterFactory = null)`. Recompile
+  against 11.0.0; source is unchanged.
 
 ### Deprecated
 
 - `IAuditConfigurationBuilder.UsingUserProvider(getCurrentUser, getCurrentTime)` and
   `AddGenericUnitOfWorkWithAudit<TContext>(services, getCurrentUser, getCurrentTime)`: register a `TimeProvider` instead.
   Calls with one argument bind to the new overloads without a warning.
+- `BulkUpdate` is obsolete; use `BulkUpdateAsync` (same tracked update).
+
+### Removed
+
+- The `FS.EntityFramework.Library.GuidV7` package (merged into core), `TimestampedGuidV7Generator`,
+  `TimestampedUlidGenerator` and the `WithGuidV7(Func...)` / `WithUlid(Func...)` overloads (see Breaking changes).
+- The `net10.0` target. 10.x stays available on nuget.org; the `release/10.x` branch receives security fixes only.
+- `IAuditConfigurationBuilder.UsingHttpContext(string)` from the core package (now an extension method in
+  `FS.EntityFramework.Library.AspNetCore`).
+- Package dependencies `Microsoft.AspNetCore.Http` and `Microsoft.AspNetCore.Http.Abstractions`.
+- `TransactionOptions`, `TransactionConfigurationExtensions.WithAutoTransactions(isolationLevel)` and
+  `WithTransactionTimeout(timeout)`: they never had an effect (see Breaking changes).
+- The Information log line "Domain events configured with dispatcher: X" written by `Complete()`; use
+  `IDomainEventsConfigurationInfo` at runtime.
 
 ### Fixed
 
@@ -557,6 +550,12 @@ SQL Server) and covered by a regression test:
 
 ### Security
 
+- **Filter allow-lists and limits for untrusted dynamic filter input** (opt-in): `FilterOptions.FilterableProperties`
+  and `SortableProperties`, limits for filter items, sort items, `in` values and page size, and the
+  `ExcludeFromFiltering()` model configuration. Excluded properties are omitted from filtering, sorting and search,
+  including the default all-fields behavior; a query with a projection (or raw SQL) that touches such a property
+  anywhere cannot be filtered, sorted or searched. Defaults preserve the existing behavior (see
+  [filtering](docs/configuration/filtering.md)).
 - **`SearchTerm` is limited to mapped string properties** (and to `FilterOptions.SearchableProperties` when set; see
   Breaking changes). Before, a search term from a request was matched against every public string property, unmapped
   ones included, which gave a substring oracle over columns such as password hashes or tokens. List the searchable
@@ -568,19 +567,6 @@ SQL Server) and covered by a regression test:
   `Microsoft.AspNetCore.Http.Abstractions` 2.3.9, which pulled in `Microsoft.AspNetCore.WebUtilities` 2.3.0
   (GHSA-6527-9fp8-r4x6). ASP.NET Core support comes from the shared framework through the new AspNetCore package.
 - Filter and search values are bound as SQL parameters and no longer appear in SQL text or logs.
-
-### Removed
-
-- The `FS.EntityFramework.Library.GuidV7` package (merged into core), `TimestampedGuidV7Generator`,
-  `TimestampedUlidGenerator` and the `WithGuidV7(Func...)` / `WithUlid(Func...)` overloads (see Breaking changes).
-- The `net10.0` target. 10.x stays available on nuget.org; the `release/10.x` branch receives security fixes only.
-- `IAuditConfigurationBuilder.UsingHttpContext(string)` from the core package (now an extension method in
-  `FS.EntityFramework.Library.AspNetCore`).
-- Package dependencies `Microsoft.AspNetCore.Http` and `Microsoft.AspNetCore.Http.Abstractions`.
-- `TransactionOptions`, `TransactionConfigurationExtensions.WithAutoTransactions(isolationLevel)` and
-  `WithTransactionTimeout(timeout)`: they never had an effect (see Breaking changes).
-- The Information log line "Domain events configured with dispatcher: X" written by `Complete()`; use
-  `IDomainEventsConfigurationInfo` at runtime.
 
 ## [10.0.5] - 2026-04-02
 

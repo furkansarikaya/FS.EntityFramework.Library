@@ -6,8 +6,8 @@
         <PackageId>FS.EntityFramework.Library.AspNetCore</PackageId>
         <Product>FS EntityFramework Library - ASP.NET Core Extension</Product>
         <Description>ASP.NET Core integration for FS.EntityFramework.Library. Provides UsingHttpContext() to resolve the audit user from the current HttpContext claims and UsingClaim()/UsingHeader() to resolve the current tenant, keeping the core package free of any ASP.NET Core dependency.</Description>
-        <PackageTags>EntityFramework;EFCore;AspNetCore;HttpContext;Audit;Claims;Extension;net11</PackageTags>
-        <PackageReleaseNotes>FS.EntityFramework.Library.AspNetCore 11.0 is new: it hosts UsingHttpContext(), moved out of the core package, and depends on FS.EntityFramework.Library 11.0.0. Full list of changes: https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/CHANGELOG.md</PackageReleaseNotes>
+        <PackageTags>EntityFramework;EFCore;AspNetCore;HttpContext;Audit;Claims;MultiTenancy;Tenant;Extension;net11</PackageTags>
+        <PackageReleaseNotes>FS.EntityFramework.Library.AspNetCore 11.0 is new: it hosts UsingHttpContext(), moved out of the core package, and the tenant sources UsingClaim()/UsingHeader(), and depends on FS.EntityFramework.Library 11.0.0. Full list of changes: https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/CHANGELOG.md</PackageReleaseNotes>
     </PropertyGroup>
 
     <!-- Package contents -->

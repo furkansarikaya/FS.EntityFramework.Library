@@ -97,6 +97,27 @@ Identifiers without case (for example GUIDs in one format, enforced with `Valida
 the provider is SQL Server, `NormalizeTenantId` is not set and a tenant root's `TenantId` has no explicit collation,
 the library logs a warning (category `FS.EntityFramework.Library.MultiTenancy`) once per model.
 
+**`NormalizeTenantId` must fold everything the column collation treats as equal.** The write checks compare
+ordinally, the database compares with the collation; isolation holds only if two identifiers the collation calls equal
+always normalize to the same string. `ToLowerInvariant()` covers ASCII case, but not every equality a collation applies:
+
+- **Turkish `İ`/`ı`.** `ToLowerInvariant()` leaves `İ` (U+0130) and `ı` (U+0131) unchanged, while case-insensitive
+  collations match them with `i`/`I` (Turkish collations: `İ` = `i`, `I` = `ı`). `"ACMİ"` and `"acmi"` stay two
+  spellings that such a column treats as one tenant.
+- **Accent-insensitive collations** (SQL Server `_AI`, PostgreSQL nondeterministic ICU collations with a
+  `ks-level1` strength) match `é` with `e`; lowercasing does not remove accents.
+- **Unicode normalization forms.** `é` can be one code point (NFC) or `e` + U+0301 (NFD). They differ ordinally, while
+  linguistic collations treat them as equal. Normalize to NFC as part of the hook:
+  `o.NormalizeTenantId = id => id.Normalize(NormalizationForm.FormC).ToLowerInvariant()`.
+
+Safe choices, from strongest:
+
+- a **binary collation** (`Latin1_General_100_BIN2`, `Latin1_General_100_BIN2_UTF8`; on PostgreSQL the deterministic
+  default or `"C"`): the database compares code points, like the ordinal write checks, so no two spellings meet;
+- **ASCII-only identifiers**, enforced with `ValidateTenantId` (lowercase letters, digits, `-`, as in the example
+  above), together with `NormalizeTenantId = id => id.ToLowerInvariant()`: no two distinct valid identifiers are equal
+  under any case- or accent-insensitive collation.
+
 ## The named filter `"FS.Tenant"`
 
 The filter is the EF Core named query filter `TenantQueryFilter.Name` (`"FS.Tenant"`) on the root type of each

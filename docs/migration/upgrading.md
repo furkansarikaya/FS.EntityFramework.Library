@@ -7,7 +7,7 @@ version targets exactly one framework and the matching EF Core major version.
 
 | FS.EntityFramework.Library | Target framework | EF Core | Maintained on | Highlights |
 |---|---|---|---|---|
-| 11.x | `net11.0` | 11.x | `main` | `TimeProvider` everywhere, named soft delete filter, keys generated on `Add()`, nested filter paths (opt-in), parameterized filters, ASP.NET Core split into its own package, pooling-safe interceptors |
+| 11.x | `net11.0` | 11.x | `main` | Multi-tenancy, transactional outbox, change history, composite keyset paging and streaming, set-based operations, optimistic concurrency, post-save domain events, tracing; `TimeProvider` everywhere, named soft delete filter, keys generated on `Add()`, GUID v7 in core, safer dynamic filtering, ASP.NET Core split into its own package, pooling-safe interceptors |
 | 10.x | `net10.0` | 10.x | `release/10.x` (security fixes only) | Type-safe `FilterBuilder<T>`, filter groups and sorting, cursor paging, projections, OpenTelemetry metrics |
 | 9.x | `net9.0` | 9.x | — | Repository, unit of work, specifications, DDD building blocks, fluent configuration, GUID v7 / ULID |
 
@@ -695,11 +695,13 @@ or overrides the methods).
 | — | new `IRepository` members: `GetByIdsAsync`, `MaxByAsync`, `MinByAsync`, `GetAsync(ISpecification<T>)`, `StreamAsync` (4 overloads), `GetKeysetPagedAsync` (3), `GetKeysetPagedWithFilterAsync`, `BulkUpdateAsync` | implement them, or derive from `BaseRepository` |
 | — | new set-based `IRepository` members: `SoftDeleteWhereAsync`, `RestoreWhereAsync`, `PurgeDeletedAsync`, `ExecuteDeleteWhereAsync`, `HardDeleteWhereAsync`, `ExecuteUpdateWhereAsync` | implement them, or derive from `BaseRepository`; see the note below |
 | — | new `IDomainRepository` members: `StreamAsync(spec)`, `FindKeysetPagedAsync` | implement them, or derive from `DomainRepository` |
+| — | new `IRepository` `GetCursorPagedAsync` overloads for nullable value-type cursors (`TCursor?`) | implement them, or derive from `BaseRepository`; see [Cursor paging](#cursor-paging) |
 | `BulkUpdate(entities)` | `[Obsolete]`, use `BulkUpdateAsync(entities)` (same behavior) | rename the call |
 | `IDomainEventDispatcher` | new `DispatchAfterSaveAsync` with a default that does nothing | implement it if a custom dispatcher should run [post-save handlers](../configuration/domain-events.md#post-save-handlers) |
 
 The set-based members run directly in the database and bypass the change tracker, save interceptors, domain events,
-audit-trail capture, aggregate-version interceptors and the tenant write guard; see
+audit-trail capture, aggregate-version interceptors and the tenant write guard (the tenant query filter still applies,
+and with `WithMultiTenancy()` an `ExecuteUpdate` that writes `TenantId` always throws); see
 [Set-based repository operations](../configuration/soft-delete.md#set-based-repository-operations).
 `BulkUpdateAsync` is not one of them: it updates through the change tracker.
 
@@ -725,6 +727,10 @@ Behavior changes in the same area:
   `UnitOfWork` logs errors swallowed during disposal through `ILogger<UnitOfWork>`.
 - `UnitOfWork.GetRepository<TRepository>()` scans for repository types (for the error message) only in DEBUG builds of the library.
 - `DomainEventDispatcher(null)` throws `ArgumentNullException` for `null` instead of failing later.
+- Binary compatibility: constructors gained trailing optional parameters (`TimeProvider? timeProvider = null` on
+  `AuditInterceptor` and `BaseRepository<TEntity, TKey>`, `bool? tracingEnabled = null` on `BaseRepository<TEntity, TKey>`,
+  `IMeterFactory? meterFactory = null` on `FSEntityFrameworkMetrics`). Source compiles unchanged; recompile assemblies
+  built against 10.x.
 
 ## New in 11.0
 
@@ -738,6 +744,15 @@ Behavior changes in the same area:
 | Cursor paging with nullable value-type cursors | [Paging](../configuration/paging.md) |
 | Composite keyset paging, streaming, `GetByIdsAsync`, `MaxByAsync`/`MinByAsync` | [Paging](../configuration/paging.md#composite-keyset-paging), [Repositories](../configuration/repositories.md#batch-reads) |
 | Domain event dispatch options, dispatch passes, post-save handlers | [Domain events](../configuration/domain-events.md#dispatch-options) |
+| Multi-tenancy: named tenant filter, write checks, ASP.NET Core tenant sources | [Multi-tenancy](../configuration/multi-tenancy.md) |
+| Transactional outbox for integration events | [Transactional outbox](../configuration/outbox.md) |
+| Change history (`WithChangeHistory()`), `IAuditUserAccessor` | [Audit](../configuration/audit.md#change-history) |
+| Set-based soft delete, restore, purge, `ExecuteUpdate`/`ExecuteDelete` | [Soft delete](../configuration/soft-delete.md#set-based-repository-operations) |
+| Optimistic concurrency for aggregates (`WithOptimisticConcurrency()`) | [Domain modeling](../domain-modeling.md#optimistic-concurrency) |
+| Value objects as complex types (`ComplexValueObjectsFromAssembly`) | [Domain modeling](../domain-modeling.md#value-objects) |
+| Filter allow-lists and limits for untrusted input, `ExcludeFromFiltering()` | [Filtering](../configuration/filtering.md) |
+| OpenTelemetry-style metrics (`fs.efcore.*`) and opt-in tracing (`WithTracing()`) | [Metrics, tracing and logging](../configuration/metrics.md) |
+| GUID v7 in the core package, monotonic option | [ID generation](../configuration/id-generation.md) |
 | `AddDbContextPool`, `AddDbContextFactory` and singleton contexts fully supported | [Fluent configuration](../configuration/fluent-configuration.md#how-build-works) |
 | Provider behavior verified on PostgreSQL and SQL Server | [Database providers](../providers.md) |
 

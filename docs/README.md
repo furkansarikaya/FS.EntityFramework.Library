@@ -16,9 +16,9 @@ API; if a sample and the library disagree, that is a documentation bug — pleas
 
 | Page | What it covers |
 |---|---|
-| [Repositories and unit of work](configuration/repositories.md) | `IUnitOfWork`, `IRepository<TEntity, TKey>`, CRUD, bulk operations, projections, transactions, custom repositories |
-| [Paging](configuration/paging.md) | Offset paging (and which APIs are 0- or 1-based), cursor paging, `IPaginate<T>` |
-| [Filtering and sorting](configuration/filtering.md) | `FilterBuilder<T>`, `FilterModel`, operators, groups, scopes, nested-path opt-in, parameterized values |
+| [Repositories and unit of work](configuration/repositories.md) | `IUnitOfWork`, `IRepository<TEntity, TKey>`, CRUD, bulk and set-based operations, batch reads, projections, transactions, custom repositories |
+| [Paging](configuration/paging.md) | Offset paging (and which APIs are 0- or 1-based), cursor paging, composite keyset paging, streaming, `IPaginate<T>` |
+| [Filtering and sorting](configuration/filtering.md) | `FilterBuilder<T>`, `FilterModel`, operators, groups, scopes, nested-path opt-in, allow-lists and limits for untrusted input, parameterized values |
 | [Specifications](configuration/specifications.md) | `DomainSpecification<T>`, includes, ordering, paging, search, composition, query filters |
 | [Transactional outbox](configuration/outbox.md) | `IIntegrationEvent`, `WithOutbox()`, `ApplyOutbox()`, `OutboxProcessor<TContext>`, at-least-once delivery |
 
@@ -26,18 +26,18 @@ API; if a sample and the library disagree, that is a documentation bug — pleas
 
 | Page | What it covers |
 |---|---|
-| [Audit](configuration/audit.md) | `CreatedAt`/`CreatedBy`/`UpdatedAt`/`UpdatedBy`, user providers, `TimeProvider`, change history |
-| [Soft delete](configuration/soft-delete.md) | `ISoftDelete`, the named `"FS.SoftDelete"` filter, restore, hard delete, tenant filters |
-| [Multi-tenancy](configuration/multi-tenancy.md) | Tenant filters, write checks, and ASP.NET Core tenant resolution |
+| [Audit](configuration/audit.md) | `CreatedAt`/`CreatedBy`/`UpdatedAt`/`UpdatedBy`, user providers and `IAuditUserAccessor`, `TimeProvider`, change history (audit trail) |
+| [Soft delete](configuration/soft-delete.md) | `ISoftDelete`, the named `"FS.SoftDelete"` filter, restore, hard delete, set-based operations, tenant filters |
+| [Multi-tenancy](configuration/multi-tenancy.md) | The named `"FS.Tenant"` filter, write checks, tenant identifiers and collations, ASP.NET Core tenant resolution |
 | [ID generation](configuration/id-generation.md) | GUID v7, ULID, custom generators, keys assigned on `Add()`, compiled models |
-| [Domain events](configuration/domain-events.md) | Raising, handling and dispatching events, synchronous `SaveChanges()` |
+| [Domain events](configuration/domain-events.md) | Raising, handling and dispatching events, dispatch options, post-save handlers, synchronous `SaveChanges()` |
 | [Metrics, tracing and logging](configuration/metrics.md) | OpenTelemetry-compatible metrics and tracing, EF Core logging through `ILoggerFactory` |
 
 ## Domain-driven design
 
 | Page | What it covers |
 |---|---|
-| [Domain modeling](domain-modeling.md) | Entities, aggregate roots, value objects, business rules, `DomainGuard`, domain repositories |
+| [Domain modeling](domain-modeling.md) | Entities, aggregate roots, optimistic concurrency, value objects (complex types), business rules, `DomainGuard`, domain repositories |
 
 ## Hosting, providers, testing
 

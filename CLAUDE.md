@@ -5,8 +5,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project
 
 FS.EntityFramework.Library is a set of NuGet packages on top of EF Core: repositories and unit of work, specifications,
-dynamic filtering and paging, audit, soft delete, domain events, DDD building blocks, application-side ID generation and
-metrics, configured through a fluent API (`AddFSEntityFramework<TContext>()…Build()`).
+dynamic filtering, offset/cursor/keyset paging, audit and change history, soft delete, multi-tenancy, domain events, a
+transactional outbox, DDD building blocks (optimistic concurrency), application-side ID generation, metrics and
+tracing, configured through a fluent API (`AddFSEntityFramework<TContext>()…Build()`). Cross-cutting features are
+opt-in.
 
 | Package (`src/`) | Contents | Dependencies |
 |---|---|---|
@@ -47,6 +49,7 @@ rm -rf TestResults && TZ=Asia/Kathmandu dotnet test --project tests/FS.EntityFra
 git fetch origin main   # the diff gate compares with origin/main, as CI does
 python3 tests/coverage_report.py TestResults/coverage.cobertura.xml --files --min-line 90 --min-branch 85 \
   --diff-base origin/main --min-diff-line 90
+dotnet list package --vulnerable --include-transitive   # CI fails on "has the following vulnerable packages"
 
 # integration suite: PostgreSQL + SQL Server in Docker (Testcontainers)
 dotnet test --project tests/FS.EntityFramework.Library.IntegrationTests -c Release
@@ -77,21 +80,23 @@ Merge into `main` before tagging: README.md and the package release notes link t
 - pooling: `FSContextStateResetter` (`IResettableService`) clears the library's per-lease state when a context
   returns to the pool, including pending hard deletes, audit-trail key fix-up and the recorded DI scope;
 - `EnsureLibraryOptionsApplied` throws when a context was built from options that did not come from the container
-  while audit/soft delete/events/ID generation/concurrency are configured (otherwise the library would silently do
-  nothing). When every constructor takes `DbContextOptions` and the options were built by EF Core it reads the
+  while audit/soft delete/events/ID generation/outbox/concurrency/multi-tenancy are configured (otherwise the
+  library would silently do nothing). When every constructor takes `DbContextOptions` and the options were built by EF Core it reads the
   container's `DbContextOptions<T>` instead (no context initialization), which catches
   `RemoveDbContext<T>(removeConfigurationOnly: true)` after `Build()`.
 
 **Interceptors (`Interceptors/`).** One bridge, `ScopedSaveChangesInterceptor`, is added to the options and calls the
-scoped audit, soft delete, domain-event, outbox, aggregate-version, ID-generation and audit-trail logic, then the
-scoped/transient `WithInterceptor<T>()` save interceptors. Order: interceptors from the options action → the bridge →
-singleton `WithInterceptor<T>()` interceptors → `ConcurrencyTranslationInterceptor` (`WithOptimisticConcurrency()`) →
+scoped audit, tenant guard, soft delete, domain-event, outbox, aggregate-version, ID-generation and audit-trail logic,
+then the scoped/transient `WithInterceptor<T>()` save interceptors. Order: interceptors from the options action → the
+bridge → singleton `WithInterceptor<T>()` interceptors → `ConcurrencyTranslationInterceptor` (`WithOptimisticConcurrency()`) →
 interceptors added in `OnConfiguring`. Inside the bridge, async is audit → tenant guard → soft delete → outbox capture
 → events → outbox write → versions → ids → tenant guard → audit trail → app; sync is outbox prepare (serializes only)
 → the events guard (it throws for pending events with handlers before anything is modified) → audit → tenant guard →
 soft delete → outbox write → versions → ids → tenant guard → audit trail → app. The tenant guard
 (`WithMultiTenancy()`) runs twice so entities added by event handlers are stamped and checked, and before the trail so
-a rejected save produces no trail rows.
+a rejected save produces no trail rows. The other members (`SavedChanges`, `SaveChangesFailed`, …) are forwarded in
+the async order; in `SavedChanges`: audit ends hard-delete requests → post-save domain events → outbox complete →
+audit-trail key fix-up.
 
 **Change history (`Interceptors/AuditTrailInterceptor.cs`, `Audit/`).** Opt-in (`WithAudit().WithChangeHistory()`).
 Captures in `SavingChanges` after the other bridge steps (it sees stamps, soft delete/restore, versions, generated
@@ -110,8 +115,9 @@ executing one (one parameter per execution, read through `DbContextServiceScopes
 sentinel that matches nothing), and `TenantId` as concurrency token (disconnected writes to another tenant's row affect
 0 rows). The library's filter carries the `FS:TenantFilter` entity annotation and a fixed expression shape
 (`HasLibraryFilter`); another filter named `"FS.Tenant"` throws. `TenantModelValidation` (query-compilation interceptor
-+ save) refuses models without the library's filter. On SQL Server (provider name) without `NormalizeTenantId` or a
-`Relational:Collation` on `TenantId`, the convention logs `TenantCollationWarning` (CI collation: case variants read
++ save) refuses models without the library's filter; the same interceptor rejects every `ExecuteUpdate` that writes
+`TenantId` (independent of bypass/options: EF Core's compiled-query cache is process-wide). On SQL Server (provider
+name) without `NormalizeTenantId` or a `Relational:Collation` on `TenantId`, the convention logs `TenantCollationWarning` (CI collation: case variants read
 and write other tenants' rows; pinned in the integration suite). Tenant ids (`IsValidTenantId`): no padding, no
 Cc/Cf/Zl/Zp, no unpaired surrogate, optional `NormalizeTenantId`/`ValidateTenantId`. `TenantWriteGuard` (bridge)
 stamps Added entities and rejects Added/Modified/Deleted rows whose original or current `TenantId` is not the current
@@ -170,12 +176,31 @@ Values are converted (UTC dates, kind per `FilterOptions.DateTimeKind`, invarian
 **parameters**, never constants. `FilterOptions` registered in DI is a container-wide singleton.
 
 **Specifications.** `DomainSpecification<T>` (criteria, includes incl. filtered/`ThenInclude`, ordering, paging,
-tracking, split query, named-filter bypass, `And`/`Or`/`Not`) executed by `DomainRepository`; `BaseSpecification<T>`
-for `IRepository.GetAsync`.
+tracking, split query, named-filter bypass, `And`/`Or`/`Not`); one evaluator (`Infrastructure/SpecificationQuery.cs`)
+serves `DomainRepository` and `BaseRepository` (`GetAsync(ISpecification<T>)`, keyset, streaming), so a specification
+means the same through both. `BaseSpecification<T>` for `IRepository.GetAsync`.
+
+**Paging and reads (`Paging/`).** Offset (`GetPaged*`, 0-based; `ApplyPaging` 1-based), single-key cursor
+(`GetCursorPagedAsync`), composite keyset (`KeysetPaging`: several keys, mixed directions, primary key appended as
+tie-breaker, Base64Url cursor with a checksum that is **not** a signature, values bound as parameters; nullable,
+value-converted and shadow keys rejected) and `StreamAsync` (`AsAsyncEnumerable`, measured over the whole
+enumeration). `GetByIdAsync` always queries (no `DbSet.Find`: it would return another tenant's tracked row).
+
+**Set-based operations (`Repositories/BaseRepository.Bulk.cs`).** `SoftDeleteWhereAsync`, `RestoreWhereAsync`,
+`PurgeDeletedAsync`, `ExecuteDeleteWhereAsync`, `HardDeleteWhereAsync`, `ExecuteUpdateWhereAsync` use
+`ExecuteUpdate`/`ExecuteDelete`: no change tracker, save interceptors, events, trail or versions; named query filters
+stay (restore/purge bypass only `"FS.SoftDelete"`); stamps from the context's scope (`TimeProvider`,
+`IAuditUserAccessor`, `stampAudit`); `Version` incremented for concurrency-token aggregates.
 
 **Domain events.** `DomainEventInterceptor` dispatches in `SavingChanges` (inside the save's transaction, before the
-rows are written). The default `DomainEventDispatcher` runs events sequentially, handlers of one event in parallel,
-and isolates handler exceptions (`fs.efcore.domain_event.handler.errors`).
+rows are written). `DomainEventDispatchOptions` (defaults = 10.x behavior): handlers of one event in parallel,
+`OnHandlerError` `Isolate` (`fs.efcore.domain_event.handler.errors`) or `Propagate`, optional type-name order,
+`MaxDispatchPasses` (events raised by handlers; a cycle fails the save). Sync `SaveChanges()` throws before anything
+changes if a pending event has a handler. `IDomainEventPostSaveHandler<T>` runs after `SavedChanges`
+(`Events/PostSaveDomainEvents.cs`, per-context CWT): inside a transaction the save did not start, events are held per
+transaction id (EF Core `TransactionId` or ambient `LocalIdentifier`) and run only on that commit (unit of work commit,
+or `DispatchPostSaveDomainEventsAsync(transaction)`); never after a rollback; stale groups are discarded with a warning;
+failures always isolated.
 
 **Metrics (`Diagnostics/FSEntityFrameworkMetrics.cs`).** Meter `FS.EntityFramework.Library`, opt-in via
 `WithMetrics()`; durations use `TimeProvider`. Tracing: opt-in `WithTracing()`, static `FSEntityFrameworkTracing.ActivitySource`;
@@ -192,6 +217,10 @@ DI-resolved repositories; an open transaction is rolled back.
   lists (collectible assemblies must unload; contexts must be collectable).
 - **Locks are `System.Threading.Lock`**, not `object`.
 - **New constructor parameters are optional and trailing**, so existing registrations and subclasses keep compiling.
+- **Trim/AOT analyzers run on the packages** (`EnableTrimAnalyzer`/`EnableAotAnalyzer`; not declared trimmable).
+  Type parameters that reach EF Core carry `[DynamicallyAccessedMembers]`; code that reflects over user types or builds
+  generic code at run time carries `[RequiresUnreferencedCode]`/`[RequiresDynamicCode]`, also on interface members and
+  overrides (IL2046/IL3051). IL2026/IL3050/IL2091 warnings fail the strict build; suppress only with a justification.
 - **Every public/protected member has XML docs**; CS1591 is not suppressed. Locally a missing doc is a warning; CI
   (`TreatWarningsAsErrors` when `GITHUB_ACTIONS=true`) fails on it. Reproduce with
   `GITHUB_ACTIONS=true dotnet build -c Release --no-incremental`.

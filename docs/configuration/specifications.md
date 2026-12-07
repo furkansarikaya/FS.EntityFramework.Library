@@ -106,7 +106,7 @@ on a specification you execute directly.
 
 | Method | Returns |
 |---|---|
-| `FindAsync(spec)` | `IEnumerable<TAggregate>` |
+| `FindAsync(spec)` | `IReadOnlyList<TAggregate>` |
 | `FindAsync(spec, selector)`, `FindWithSelectorAsync<TResult>(spec)` | projections |
 | `FirstOrDefaultAsync(spec)`, `FirstOrDefaultAsync(spec, selector)`, `SingleOrDefaultAsync(spec)` | one item or `null` |
 | `AnyAsync(spec)`, `CountAsync(spec)` | `bool`, `int` |
