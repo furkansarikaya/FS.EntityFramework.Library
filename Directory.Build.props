@@ -1,0 +1,56 @@
+<Project>
+
+    <!-- Shared settings for every project in the repository.
+         Package-specific metadata (PackageId, Description, PackageTags, ...) stays in each src csproj. -->
+    <PropertyGroup>
+        <!-- Target framework: net11.0 only, no multi-targeting -->
+        <TargetFramework>net11.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <LangVersion>latest</LangVersion>
+
+        <!-- Single source of truth for the version of every package -->
+        <Version>11.0.0</Version>
+
+        <!-- Documentation. CS1591 (missing XML comment) is suppressed here, in one place. -->
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <NoWarn>$(NoWarn);CS1591</NoWarn>
+    </PropertyGroup>
+
+    <!-- Package settings: only for projects under src/. Test projects (tests/Directory.Build.props) opt out. -->
+    <PropertyGroup Condition="'$(IsPackable)' != 'false'">
+        <!-- Package information -->
+        <Authors>Furkan SARIKAYA</Authors>
+        <Company>Furkan SARIKAYA</Company>
+        <Copyright>Copyright © 2026 Furkan SARIKAYA</Copyright>
+        <PackageProjectUrl>https://github.com/furkansarikaya/FS.EntityFramework.Library</PackageProjectUrl>
+        <RepositoryUrl>https://github.com/furkansarikaya/FS.EntityFramework.Library</RepositoryUrl>
+        <RepositoryType>git</RepositoryType>
+        <PackageLicenseExpression>MIT</PackageLicenseExpression>
+        <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+        <PackageReadmeFile>README.md</PackageReadmeFile>
+        <PackageIcon>icon.png</PackageIcon>
+
+        <!-- Symbols: portable PDBs in a .snupkg; Source Link is built into the SDK (no package needed) -->
+        <DebugType>portable</DebugType>
+        <EmbedUntrackedSources>true</EmbedUntrackedSources>
+        <IncludeSymbols>true</IncludeSymbols>
+        <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+
+        <!-- Package validation: pack fails when the public API breaks compatibility with the baseline release.
+             TODO: after the first 11.0.0 release is published, set <PackageValidationBaselineVersion>11.0.0</PackageValidationBaselineVersion>
+             here (11.0.0 is not on nuget.org yet, so a baseline cannot be set now). Raise it with each release. -->
+        <EnablePackageValidation>true</EnablePackageValidation>
+    </PropertyGroup>
+
+    <!-- CI enforces zero warnings (NuGet audit warnings included) -->
+    <PropertyGroup>
+        <TreatWarningsAsErrors Condition="'$(GITHUB_ACTIONS)' == 'true'">true</TreatWarningsAsErrors>
+    </PropertyGroup>
+
+    <!-- Deterministic paths and Source Link metadata for packages built in CI -->
+    <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+        <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    </PropertyGroup>
+
+</Project>

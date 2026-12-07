@@ -1,0 +1,13 @@
+<Project>
+
+    <!-- Test projects are never packed, published or package-validated.
+         IsPackable is set BEFORE the import because the root Directory.Build.props only applies its
+         package settings to projects where IsPackable is not 'false'. -->
+    <PropertyGroup>
+        <IsPackable>false</IsPackable>
+        <IsPublishable>false</IsPublishable>
+    </PropertyGroup>
+
+    <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+</Project>

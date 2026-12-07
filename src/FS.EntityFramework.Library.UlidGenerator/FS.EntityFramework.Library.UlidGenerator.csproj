@@ -1,84 +1,29 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
+    <!-- Shared settings (target framework, Version, authors, license, symbols, package validation)
+         come from the repository-root Directory.Build.props. -->
     <PropertyGroup>
-        <TargetFramework>net10.0</TargetFramework>
-        <ImplicitUsings>enable</ImplicitUsings>
-        <Nullable>enable</Nullable>
-
-        <!-- NuGet Package Metadata -->
         <PackageId>FS.EntityFramework.Library.UlidGenerator</PackageId>
-        <Version>10.0.5</Version>
-        <Authors>Furkan SARIKAYA</Authors>
-        <Company>Furkan SARIKAYA</Company>
         <Product>FS EntityFramework Library - ULID Extension</Product>
-        <Description>ULID ID generation extension for FS.EntityFramework.Library with full Domain-Driven Design (DDD) support. Provides chronologically sortable, human-readable unique identifiers perfect for enterprise microservice architectures, Aggregate Roots, and Domain Entities. Includes automatic generation, Entity Framework optimizations, and comprehensive DDD integration.</Description>
-        <PackageTags>EntityFramework;ULID;ID;Generation;Microservices;Sequential;Chronological;HumanReadable;Extension;DDD;DomainDrivenDesign;AggregateRoot;DomainEntities;Enterprise;ProductionReady;EventDriven;Distributed</PackageTags>
-        <PackageProjectUrl>https://github.com/furkansarikaya/FS.EntityFramework.Library</PackageProjectUrl>
-        <PackageLicenseExpression>MIT</PackageLicenseExpression>
-        <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
-        <RepositoryUrl>https://github.com/furkansarikaya/FS.EntityFramework.Library</RepositoryUrl>
-        <RepositoryType>git</RepositoryType>
-        <PackageReleaseNotes>
-            ULID Extension v10.0.3 - Enterprise DDD Implementation
-
-            🆕 FEATURES:
-            - Automatic ULID generation for BaseEntity&lt;Ulid&gt; and AggregateRoot&lt;Ulid&gt;
-            - Fluent configuration: WithUlid() extension method
-            - Custom timestamp provider support for deterministic generation
-            - Entity Framework optimizations with proper value converters
-            - Human-readable, chronologically sortable identifiers
-
-            🏭 ENTERPRISE PRODUCTION FEATURES:
-            - Zero-configuration setup for most DDD scenarios
-            - Optimal database performance with sequential ULIDs
-            - Perfect microservice architecture support with global uniqueness
-            - Full DDD compatibility with Domain Events and Value Objects
-
-            ⚡ ULID ADVANTAGES:
-            - Lexicographically sortable by creation time
-            - Collision-resistant across distributed systems
-            - Human-readable and debugger-friendly
-
-            Compatible with FS.EntityFramework.Library v10.0.3+
-        </PackageReleaseNotes>
-
-        <!-- Documentation -->
-        <GenerateDocumentationFile>true</GenerateDocumentationFile>
-        <DocumentationFile>bin\$(Configuration)\$(TargetFramework)\$(AssemblyName).xml</DocumentationFile>
-        <NoWarn>$(NoWarn);CS1591</NoWarn>
-
-        <!-- Package README -->
-        <PackageReadmeFile>README.md</PackageReadmeFile>
-
-        <!-- Package Icon -->
-        <PackageIcon>icon.png</PackageIcon>
-
-        <!-- Symbol Package -->
-        <IncludeSymbols>true</IncludeSymbols>
-        <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+        <Description>ULID ID generation extension for FS.EntityFramework.Library. Provides chronologically sortable, human-readable unique identifiers for Aggregate Roots and Domain Entities, with automatic generation and EF Core value converters.</Description>
+        <PackageTags>EntityFramework;EFCore;ULID;IdGeneration;Sequential;Chronological;HumanReadable;Extension;DDD;DomainDrivenDesign;AggregateRoot;net11</PackageTags>
+        <PackageReleaseNotes>FS.EntityFramework.Library.UlidGenerator 11.0 targets .NET 11 and depends on FS.EntityFramework.Library 11.0.0. Full list of changes: https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/CHANGELOG.md</PackageReleaseNotes>
     </PropertyGroup>
 
-    <!-- Development vs Release References -->
-    <!-- Development Mode: Use ProjectReference for rapid iteration -->
-    <ItemGroup Condition="'$(Configuration)' == 'Debug' OR '$(UseProjectReferences)' == 'true'">
+    <!-- Package contents -->
+    <ItemGroup>
+        <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+        <None Include="..\..\LICENSE" Pack="true" PackagePath="\" />
+        <None Include="icon.png" Pack="true" PackagePath="\" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="FS.EntityFramework.Library.Tests" />
+    </ItemGroup>
+
+    <ItemGroup>
         <ProjectReference Include="..\FS.EntityFramework.Library\FS.EntityFramework.Library.csproj" />
-    </ItemGroup>
-
-    <!-- Release Mode: Use PackageReference for proper NuGet dependency -->
-    <ItemGroup Condition="'$(Configuration)' == 'Release' AND '$(UseProjectReferences)' != 'true'">
-        <PackageReference Include="FS.EntityFramework.Library" Version="10.0.5" />
-    </ItemGroup>
-
-    <!-- ULID Library Dependency -->
-    <ItemGroup>
         <PackageReference Include="Ulid" Version="1.4.1" />
-    </ItemGroup>
-
-    <ItemGroup>
-        <!-- Content Files -->
-        <Content Include="..\..\README.md" Pack="true" PackagePath="\"/>
-        <Content Include="..\..\LICENSE" Pack="true" PackagePath="\"/>
-        <Content Include="icon.png" Pack="true" PackagePath="\"/>
     </ItemGroup>
 
 </Project>

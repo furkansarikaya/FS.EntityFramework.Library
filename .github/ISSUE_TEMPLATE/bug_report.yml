@@ -1,0 +1,62 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Security problems must not be reported here** — see [SECURITY.md](https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/SECURITY.md).
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      options:
+        - FS.EntityFramework.Library
+        - FS.EntityFramework.Library.GuidV7
+        - FS.EntityFramework.Library.UlidGenerator
+        - FS.EntityFramework.Library.AspNetCore
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Package version
+      placeholder: "11.0.0"
+    validations:
+      required: true
+  - type: input
+    id: dotnet
+    attributes:
+      label: .NET version
+      description: Output of `dotnet --version`.
+      placeholder: "11.0.100"
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: EF Core database provider and version
+      description: The library is provider-agnostic, so the provider matters for diagnosing translation and behavior problems.
+      placeholder: "Npgsql.EntityFrameworkCore.PostgreSQL 11.0.0"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead? Include the full exception and stack trace if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: The smallest code (entities, DbContext, registration and the repository / unit of work calls) that shows the problem.
+      render: csharp
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else?
+      description: Hosting model, other libraries involved, how often it happens.
