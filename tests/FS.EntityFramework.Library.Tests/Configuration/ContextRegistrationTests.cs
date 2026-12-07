@@ -402,6 +402,158 @@ public sealed class ContextRegistrationTests : IDisposable
         Assert.Throws<ArgumentNullException>(() => { factory.Create(null!, key.DeclaringType); });
     }
 
+    // ===== state of library-less pools and lazy contexts =====
+
+    [Fact]
+    public async Task A_hard_delete_request_does_not_survive_a_pool_lease_with_an_application_internal_service_provider()
+    {
+        // With UseInternalServiceProvider the library cannot register its pool reset service in EF Core's services;
+        // the context wrapper clears the request whenever the container hands out a lease
+        var internalServices = new ServiceCollection().AddEntityFrameworkSqlite().BuildServiceProvider();
+        var services = Services();
+        services.AddDbContextPool<TestDbContext>(o => o.UseSqlite(_connection).UseInternalServiceProvider(internalServices), poolSize: 1);
+        services.AddFSEntityFramework<TestDbContext>().WithAudit().UsingStaticUser("u").Build();
+        await using var provider = services.BuildServiceProvider(Strict);
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            await db.Database.EnsureCreatedAsync(Ct);
+            Seed.NumberedProducts(db, 2);
+        }
+
+        TestDbContext leased;
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            leased = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            await new BaseRepository<Product, int>(leased).HardDeleteAsync(1, cancellationToken: Ct);
+        }
+
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            Assert.Same(leased, db);
+            db.Products.Remove(await db.Products.SingleAsync(p => p.Id == 2, Ct));
+            await db.SaveChangesAsync(Ct);
+            Assert.True(await db.Products.IgnoreQueryFilters().Where(p => p.Id == 2).Select(p => p.IsDeleted).SingleAsync(Ct));
+        }
+
+        internalServices.Dispose();
+    }
+
+    [Fact]
+    public async Task Resolving_a_context_registered_with_container_options_does_not_initialize_it()
+    {
+        // Regression (F11): the options check initialized every resolved context (OnConfiguring, EF Core's service
+        // scope), even in requests that never used it
+        var configured = new ConfigureCounter();
+        var services = Services();
+        services.AddSingleton(configured);
+        services.AddDbContext<CountingContext>(o => o.UseSqlite(_connection));
+        services.AddFSEntityFramework<CountingContext>().WithAudit().UsingStaticUser("lazy").Build();
+        await using var provider = services.BuildServiceProvider(Strict);
+        await using var scope = provider.CreateAsyncScope();
+
+        var db = scope.ServiceProvider.GetRequiredService<CountingContext>();
+        Assert.Equal(0, configured.Calls);
+
+        await db.Database.EnsureCreatedAsync(Ct);
+        db.Categories.Add(new Category { Name = "c" });
+        await db.SaveChangesAsync(Ct);
+        Assert.Equal(1, configured.Calls);
+    }
+
+    [Fact]
+    public void Contexts_activated_with_hand_registered_options_are_still_verified()
+    {
+        var services = Services();
+        services.AddSingleton(new DbContextOptionsBuilder<TestDbContext>().UseSqlite(_connection).Options); // not built by EF Core's AddDbContext
+        services.AddScoped<TestDbContext>();
+        services.AddFSEntityFramework<TestDbContext>().WithAudit().UsingStaticUser("x").Build();
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        Assert.Throws<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<TestDbContext>());
+    }
+
+    // ===== every save interceptor member reaches the resolved interceptors =====
+
+    [Fact]
+    public async Task Concurrency_conflicts_go_through_the_bridge_and_surface_unchanged()
+    {
+        var calls = new List<string>();
+        using var host = TestHost.Build(b =>
+        {
+            b.WithAudit().UsingStaticUser("x");
+            b.Services.AddScoped<AuditInterceptor>(sp => new RecordingAudit(calls, sp.GetRequiredService<TimeProvider>()));
+        });
+        Seed.NumberedProducts(host.FreshContext(), 2);
+
+        var stale = host.FreshContext();
+        (await stale.Products.SingleAsync(p => p.Id == 1, Ct)).Stock = 99;
+        await host.FreshContext().Products.Where(p => p.Id == 1).ExecuteDeleteAsync(Ct);
+        calls.Clear();
+        var asyncConflict = await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => stale.SaveChangesAsync(Ct));
+
+        var staleSync = host.FreshContext();
+        (await staleSync.Products.SingleAsync(p => p.Id == 2, Ct)).Stock = 98;
+        await host.FreshContext().Products.Where(p => p.Id == 2).ExecuteDeleteAsync(Ct);
+        var syncConflict = Assert.Throws<DbUpdateConcurrencyException>(() => staleSync.SaveChanges());
+
+        Assert.Single(asyncConflict.Entries);
+        Assert.Single(syncConflict.Entries);
+        Assert.Equal(["audit:saving", "audit:concurrency-async", "audit:saving-sync", "audit:concurrency"], calls);
+    }
+
+    [Fact]
+    public async Task A_save_canceled_while_saving_goes_through_the_bridge()
+    {
+        var calls = new List<string>();
+        using var cancel = new CancellationTokenSource();
+        using var host = TestHost.Build(b =>
+        {
+            b.WithAudit().UsingStaticUser("x");
+            b.Services.AddScoped<AuditInterceptor>(sp => new RecordingAudit(calls, sp.GetRequiredService<TimeProvider>()) { CancelOnSaving = cancel });
+        });
+
+        host.Db.Categories.Add(new Category { Name = "c" });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => host.Db.SaveChangesAsync(cancel.Token));
+
+        Assert.Equal(["audit:saving", "audit:canceled-async"], calls);
+        Assert.Equal(0, await host.FreshContext().Categories.CountAsync(Ct));
+    }
+
+    // ===== keys without a generator =====
+
+    [Fact]
+    public void A_library_key_without_a_resolvable_generator_fails_with_the_fix_instead_of_inventing_one()
+    {
+        // Regression: the generator silently fell back to a random v4 Guid (or the default value) when no generator
+        // could be resolved, which hid the misconfiguration
+        using var db = new TestDbContext(new DbContextOptionsBuilder<TestDbContext>().UseSqlite(_connection).Options); // no application services
+        var entry = db.Entry(new Shipment());
+        var generator = new IdGeneratorValueGenerator(typeof(Guid));
+
+        var ex = Assert.Throws<InvalidOperationException>(() => generator.Next(entry));
+
+        Assert.StartsWith("FS.EntityFramework.Library could not generate the 'Shipment' key of type 'Guid'", ex.Message);
+        Assert.Contains("no IIdGenerator<Guid> could be resolved", ex.Message);
+        Assert.Throws<InvalidOperationException>(() => new IdGeneratorValueGenerator(typeof(string)).Next(db.Entry(new Document())));
+    }
+
+    // ===== aggregate identifiers from a given time =====
+
+    [Fact]
+    public void Aggregate_identifiers_can_take_their_timestamp_from_a_clock()
+    {
+        var time = new FakeTimeProvider(TestHost.Start);
+
+        var order = new Order(time.GetUtcNow());
+
+        Assert.Equal(7, order.Id.Version);
+        Assert.Equal(TestHost.Start.ToUnixTimeMilliseconds(), IdGeneration.IdGenerationTests.V7Millis(order.Id));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Order(new DateTimeOffset(1969, 12, 31, 0, 0, 0, TimeSpan.Zero)));
+    }
+
     // GC-based leak checks (a pooled context or a disposed scope being collected) are not included: they depend on
     // when the GC runs and on JIT liveness of locals, so they cannot be made deterministic without timing or retries.
 
@@ -436,10 +588,31 @@ public sealed class ContextRegistrationTests : IDisposable
             return base.SavingChanges(eventData, result);
         }
 
-        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        public CancellationTokenSource? CancelOnSaving { get; init; }
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
             calls.Add("audit:saving");
-            return base.SavingChangesAsync(eventData, result, cancellationToken);
+            CancelOnSaving?.Cancel(); // the token is canceled while the save runs: EF Core reports it as canceled
+            return await base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
+
+        public override InterceptionResult ThrowingConcurrencyException(ConcurrencyExceptionEventData eventData, InterceptionResult result)
+        {
+            calls.Add("audit:concurrency");
+            return base.ThrowingConcurrencyException(eventData, result);
+        }
+
+        public override ValueTask<InterceptionResult> ThrowingConcurrencyExceptionAsync(ConcurrencyExceptionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+        {
+            calls.Add("audit:concurrency-async");
+            return base.ThrowingConcurrencyExceptionAsync(eventData, result, cancellationToken);
+        }
+
+        public override Task SaveChangesCanceledAsync(DbContextEventData eventData, CancellationToken cancellationToken = default)
+        {
+            calls.Add("audit:canceled-async");
+            return Task.CompletedTask;
         }
 
         public override void SaveChangesFailed(DbContextErrorEventData eventData) => calls.Add("audit:failed");
@@ -449,6 +622,20 @@ public sealed class ContextRegistrationTests : IDisposable
             calls.Add("audit:failed-async");
             return Task.CompletedTask;
         }
+    }
+
+    public sealed class ConfigureCounter
+    {
+        public int Calls { get; set; }
+    }
+
+    public sealed class CountingContext(DbContextOptions<CountingContext> options, ConfigureCounter counter) : DbContext(options)
+    {
+        public DbSet<Category> Categories => Set<Category>();
+
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) => counter.Calls++;
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.Entity<Category>().Ignore(c => c.Products);
     }
 
     public sealed class OrderedContext(DbContextOptions<OrderedContext> options, List<string> calls) : DbContext(options)

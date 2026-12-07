@@ -35,6 +35,10 @@ jobs:
       # Main suite only (SQLite in-memory, deterministic). The Testcontainers project
       # tests/FS.EntityFramework.Library.IntegrationTests runs in the separate "integration" job.
       - name: Test (with coverage)
+        # Non-UTC, non-whole-hour local time zone: code that reads a value as local time instead of UTC fails here
+        # (the runner's own zone is UTC, where the two cannot be told apart)
+        env:
+          TZ: Asia/Kathmandu
         run: >-
           dotnet test --project tests/FS.EntityFramework.Library.Tests --configuration Release --no-build
           --results-directory ${{ github.workspace }}/TestResults --

@@ -144,16 +144,21 @@ public static class FluentDependencyInjection
         {
             // Keep the container's own activation (and ValidateOnBuild) through a keyed inner registration
             services.Add(new ServiceDescriptor(dbContextType, InnerRegistrationKey, existingRegistration.ImplementationType, existingRegistration.Lifetime));
-            wrapper = new ContextRegistrationWrapper(sp => sp.GetRequiredKeyedService(dbContextType, InnerRegistrationKey), existingRegistration.Lifetime);
+            wrapper = new ContextRegistrationWrapper(sp => sp.GetRequiredKeyedService(dbContextType, InnerRegistrationKey), existingRegistration.Lifetime,
+                verifyOptions: !AlwaysReceivesContainerOptions(existingRegistration.ImplementationType) ||
+                               !ContainerOptionsAreBuiltByEfCore(services, dbContextType));
         }
         else if (existingRegistration.ImplementationFactory != null)
         {
-            wrapper = new ContextRegistrationWrapper(existingRegistration.ImplementationFactory, existingRegistration.Lifetime);
+            // EF Core's own factories (pool lease, IDbContextFactory) use the container's options
+            var factory = existingRegistration.ImplementationFactory;
+            wrapper = new ContextRegistrationWrapper(factory, existingRegistration.Lifetime,
+                verifyOptions: factory.Method.DeclaringType?.Assembly != typeof(DbContext).Assembly);
         }
         else
         {
             var instance = existingRegistration.ImplementationInstance!;
-            wrapper = new ContextRegistrationWrapper(_ => instance, existingRegistration.Lifetime);
+            wrapper = new ContextRegistrationWrapper(_ => instance, existingRegistration.Lifetime, verifyOptions: true);
         }
 
         services[index] = new ServiceDescriptor(dbContextType, wrapper.Create, existingRegistration.Lifetime);
@@ -165,14 +170,23 @@ public static class FluentDependencyInjection
     /// its implementation type) and records the scope that resolved it (not for singleton contexts, which are
     /// resolved from the root provider).
     /// </summary>
-    private sealed class ContextRegistrationWrapper(Func<IServiceProvider, object> create, ServiceLifetime lifetime)
+    /// <remarks>
+    /// Whether the context's options really contain the library's configuration can only be read from its internal
+    /// services, which initializes the context (<c>OnConfiguring</c>, EF Core's service scope) even when the request never
+    /// uses it. That check (<paramref name="verifyOptions"/>) therefore only runs for registrations that may build
+    /// options outside the container: application factories, instances, and types without a
+    /// <c>DbContextOptions</c> constructor parameter. Contexts from <c>AddDbContext</c>, <c>AddDbContextPool</c> and
+    /// <c>AddDbContextFactory</c> are not initialized by the wrapper.
+    /// </remarks>
+    private sealed class ContextRegistrationWrapper(Func<IServiceProvider, object> create, ServiceLifetime lifetime, bool verifyOptions)
     {
         public object Create(IServiceProvider serviceProvider)
         {
             var context = create(serviceProvider);
             if (context is DbContext dbContext)
             {
-                EnsureLibraryOptionsApplied(dbContext, serviceProvider);
+                if (verifyOptions)
+                    EnsureLibraryOptionsApplied(dbContext, serviceProvider);
 
                 // A new lease or instance starts without library state (also covers UseInternalServiceProvider, where
                 // the pool reset service of the library is not registered)
@@ -195,8 +209,28 @@ public static class FluentDependencyInjection
     }
 
     /// <summary>
-    /// Returns the lifetime of the registered <see cref="IDbContextLoggingConfiguration"/>, or <see langword="null"/>.
+    /// Whether container activation of <paramref name="contextType"/> always passes the container's options: every
+    /// public constructor takes a <c>DbContextOptions</c> parameter.
     /// </summary>
+    private static bool AlwaysReceivesContainerOptions(Type contextType)
+    {
+        var constructors = contextType.GetConstructors();
+        return constructors.Length > 0 && constructors.All(c =>
+            c.GetParameters().Any(p => typeof(DbContextOptions).IsAssignableFrom(p.ParameterType)));
+    }
+
+    /// <summary>
+    /// Whether the container's <c>DbContextOptions&lt;TContext&gt;</c> is built by EF Core (<c>AddDbContext</c>,
+    /// <c>AddDbContextPool</c>, <c>AddDbContextFactory</c>), which applies the library's options configuration; an
+    /// options instance or factory registered by the application may not contain it.
+    /// </summary>
+    private static bool ContainerOptionsAreBuiltByEfCore(IServiceCollection services, Type contextType)
+    {
+        var optionsType = typeof(DbContextOptions<>).MakeGenericType(contextType);
+        var registration = services.LastOrDefault(d => d.ServiceType == optionsType && !d.IsKeyedService);
+        return registration?.ImplementationFactory?.Method.DeclaringType?.Assembly == typeof(DbContext).Assembly;
+    }
+
     /// <summary>
     /// A registration factory that creates the context from options it built itself (not from the container's
     /// <c>DbContextOptions&lt;TContext&gt;</c>) bypasses the options configuration, so audit, domain events and ID
@@ -225,6 +259,9 @@ public static class FluentDependencyInjection
             "context with AddDbContext, AddDbContextPool or AddDbContextFactory.");
     }
 
+    /// <summary>
+    /// Returns the lifetime of the registered <see cref="IDbContextLoggingConfiguration"/>, or <see langword="null"/>.
+    /// </summary>
     private static ServiceLifetime? GetLoggingLifetime(IServiceCollection services) =>
         services.LastOrDefault(d => d.ServiceType == typeof(IDbContextLoggingConfiguration) && !d.IsKeyedService)?.Lifetime;
 

@@ -96,7 +96,26 @@ public static class QueryableExtensions
     /// <param name="query">The query to apply filtering to</param>
     /// <param name="filter">The filter model containing search terms, criteria, and groups</param>
     /// <returns>The query with filtering applied</returns>
-    public static IQueryable<T> ApplyFilter<T>(this IQueryable<T> query, FilterModel filter)
+    /// <remarks>
+    /// Uses <see cref="FilterOptions.Default"/>: only the entity's own properties can be filtered (nested paths match
+    /// nothing). Use the overload with <see cref="FilterOptions"/> to allow nested paths.
+    /// </remarks>
+    public static IQueryable<T> ApplyFilter<T>(this IQueryable<T> query, FilterModel filter) =>
+        query.ApplyFilter(filter, null);
+
+    /// <summary>
+    /// Applies dynamic filtering to the query under a field-path policy.
+    /// </summary>
+    /// <typeparam name="T">The entity type</typeparam>
+    /// <param name="query">The query to apply filtering to</param>
+    /// <param name="filter">The filter model containing search terms, criteria, and groups</param>
+    /// <param name="options">
+    /// The field-path policy (see <see cref="FilterOptions"/>); <see langword="null"/> means <see cref="FilterOptions.Default"/>.
+    /// Nested paths are checked against the EF Core model of the query.
+    /// </param>
+    /// <returns>The query with filtering applied</returns>
+    /// <remarks>A rejected or unknown field never throws: its condition matches nothing.</remarks>
+    public static IQueryable<T> ApplyFilter<T>(this IQueryable<T> query, FilterModel filter, FilterOptions? options)
     {
         if (filter == null)
             return query;
@@ -104,7 +123,7 @@ public static class QueryableExtensions
         // SearchTerm, Filters veya FilterGroups varsa filtre ifadesi oluştur
         if (string.IsNullOrEmpty(filter.SearchTerm) && filter.Filters.Count == 0 && filter.FilterGroups.Count == 0)
             return query;
-        var filterExpression = FilterExpressionBuilder.BuildFilterExpression<T>(filter);
+        var filterExpression = FilterExpressionBuilder.BuildFilterExpression<T>(filter, options, FilterPathResolver.FindModel(query));
         query = query.Where(filterExpression);
 
         return query;
@@ -114,16 +133,37 @@ public static class QueryableExtensions
     /// Applies dynamic sorting to the query based on <see cref="FilterModel.Sorts"/>.
     /// Sort items are applied in order: the first becomes <c>OrderBy</c>,
     /// subsequent items become <c>ThenBy</c>.
-    /// Invalid field names are silently skipped for safety.
+    /// Invalid, disallowed or unknown field names are silently skipped for safety.
     /// </summary>
     /// <typeparam name="T">The entity type</typeparam>
     /// <param name="query">The query to apply sorting to</param>
     /// <param name="filter">The filter model containing sort criteria</param>
     /// <returns>The query with sorting applied, or the original query if no valid sorts exist</returns>
-    public static IQueryable<T> ApplySort<T>(this IQueryable<T> query, FilterModel? filter)
+    /// <remarks>
+    /// Uses <see cref="FilterOptions.Default"/>: only the entity's own properties can be sorted by (nested paths are
+    /// skipped). Use the overload with <see cref="FilterOptions"/> to allow nested paths.
+    /// </remarks>
+    public static IQueryable<T> ApplySort<T>(this IQueryable<T> query, FilterModel? filter) =>
+        query.ApplySort(filter, null);
+
+    /// <summary>
+    /// Applies dynamic sorting to the query based on <see cref="FilterModel.Sorts"/> under a field-path policy.
+    /// </summary>
+    /// <typeparam name="T">The entity type</typeparam>
+    /// <param name="query">The query to apply sorting to</param>
+    /// <param name="filter">The filter model containing sort criteria</param>
+    /// <param name="options">
+    /// The field-path policy (see <see cref="FilterOptions"/>); <see langword="null"/> means <see cref="FilterOptions.Default"/>.
+    /// </param>
+    /// <returns>The query with sorting applied, or the original query if no valid sorts exist</returns>
+    /// <remarks>A rejected or unknown field never throws: that sort item is skipped.</remarks>
+    public static IQueryable<T> ApplySort<T>(this IQueryable<T> query, FilterModel? filter, FilterOptions? options)
     {
         if (filter?.Sorts == null || filter.Sorts.Count == 0)
             return query;
+
+        options ??= FilterOptions.Default;
+        var model = FilterPathResolver.FindModel(query);
 
         IOrderedQueryable<T>? orderedQuery = null;
 
@@ -132,9 +172,9 @@ public static class QueryableExtensions
             if (string.IsNullOrWhiteSpace(sort.Field))
                 continue;
 
-            // Build: x => x.Property (a dotted path such as "Category.Name" walks navigation properties)
+            // Build: x => x.Property (a dotted path walks mapped reference navigations when FilterOptions allows it)
             var parameter = Expression.Parameter(typeof(T), "x");
-            var propertyAccess = FilterExpressionBuilder.BuildPropertyAccess(parameter, sort.Field);
+            var propertyAccess = FilterPathResolver.Resolve(parameter, sort.Field, options, model);
 
             if (propertyAccess == null)
                 continue;

@@ -1,8 +1,8 @@
 using System.Globalization;
 using System.Linq.Expressions;
 using System.Reflection;
-using System.Text.RegularExpressions;
 using FS.EntityFramework.Library.Models;
+using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace FS.EntityFramework.Library.Extensions;
 
@@ -12,11 +12,6 @@ namespace FS.EntityFramework.Library.Extensions;
 /// </summary>
 public static partial class FilterExpressionBuilder
 {
-    /// <summary>
-    /// Regex pattern for validating field names: must start with a letter, followed by alphanumeric chars or dots (for navigation)
-    /// </summary>
-    [GeneratedRegex(@"^[a-zA-Z][a-zA-Z0-9.]*$")]
-    private static partial Regex FieldNameValidationRegex();
 
     /// <summary>
     /// Maps operator aliases and full names to their canonical lowercase form.
@@ -74,8 +69,36 @@ public static partial class FilterExpressionBuilder
     /// <typeparam name="T">The entity type to build the filter for</typeparam>
     /// <param name="filter">The filter model containing search terms and filter criteria</param>
     /// <returns>A compiled expression that can be used in LINQ queries</returns>
-    public static Expression<Func<T, bool>> BuildFilterExpression<T>(FilterModel filter)
+    /// <remarks>
+    /// Uses <see cref="FilterOptions.Default"/>: only top-level properties of <typeparamref name="T"/> can be filtered.
+    /// A field that is invalid or unknown makes its condition <see langword="false"/>.
+    /// </remarks>
+    public static Expression<Func<T, bool>> BuildFilterExpression<T>(FilterModel filter) =>
+        BuildFilterExpression<T>(filter, null, null);
+
+    /// <summary>
+    /// Builds a LINQ expression predicate from a filter model under a field-path policy.
+    /// </summary>
+    /// <typeparam name="T">The entity type to build the filter for</typeparam>
+    /// <param name="filter">The filter model containing search terms and filter criteria</param>
+    /// <param name="options">
+    /// The field-path policy; <see langword="null"/> means <see cref="FilterOptions.Default"/> (top-level properties only).
+    /// </param>
+    /// <param name="model">
+    /// The EF Core model of <typeparamref name="T"/>. Required for nested paths (each segment is checked against it)
+    /// and, when given, top-level fields must be mapped scalar properties too. Without a model, top-level fields are
+    /// matched against the public properties of <typeparamref name="T"/> and nested paths are rejected.
+    /// </param>
+    /// <returns>A compiled expression that can be used in LINQ queries</returns>
+    /// <remarks>
+    /// A field that is invalid, not allowed by <paramref name="options"/> or unknown never throws: its condition is
+    /// <see langword="false"/>. An invalid operator throws <see cref="ArgumentException"/>.
+    /// </remarks>
+    public static Expression<Func<T, bool>> BuildFilterExpression<T>(FilterModel filter, FilterOptions? options, IModel? model)
     {
+        ArgumentNullException.ThrowIfNull(filter);
+        var paths = new PathContext(options ?? FilterOptions.Default, model);
+
         // Parametre ifadesi oluştur (x => ...)
         var parameter = Expression.Parameter(typeof(T), "x");
 
@@ -92,7 +115,7 @@ public static partial class FilterExpressionBuilder
         }
 
         // Özel filtreler (AND logic)
-        foreach (var filterExpression in filter.Filters.Select(filterItem => BuildFilterItemExpression<T>(parameter, filterItem)))
+        foreach (var filterExpression in filter.Filters.Select(filterItem => BuildFilterItemExpression(parameter, filterItem, paths)))
         {
             if (hasFilter)
             {
@@ -110,7 +133,7 @@ public static partial class FilterExpressionBuilder
         {
             if (group.Filters.Count == 0) continue;
 
-            var groupExpression = BuildFilterGroupExpression<T>(parameter, group);
+            var groupExpression = BuildFilterGroupExpression(parameter, group, paths);
 
             if (hasFilter)
             {
@@ -151,7 +174,7 @@ public static partial class FilterExpressionBuilder
         {
             var property = Expression.Property(parameter, prop);
             var containsMethod = typeof(string).GetMethod("Contains", new[] { typeof(string) });
-            var searchValue = Expression.Constant(searchTerm);
+            var searchValue = AsParameter(searchTerm, typeof(string));
 
             // null kontrolü ekle (prop != null && prop.Contains(searchTerm))
             var nullCheck = Expression.NotEqual(property, Expression.Constant(null, typeof(string)));
@@ -170,17 +193,17 @@ public static partial class FilterExpressionBuilder
     /// Builds a combined expression for a <see cref="FilterGroup"/> by combining its filters
     /// using the group's <see cref="FilterLogic"/> (AND or OR).
     /// </summary>
-    /// <typeparam name="T">The entity type</typeparam>
     /// <param name="parameter">The parameter expression for the entity</param>
     /// <param name="group">The filter group containing filters and logic operator</param>
     /// <returns>A combined expression for the group</returns>
-    private static Expression BuildFilterGroupExpression<T>(ParameterExpression parameter, FilterGroup group)
+    /// <param name="paths">The field-path policy and model</param>
+    private static Expression BuildFilterGroupExpression(ParameterExpression parameter, FilterGroup group, PathContext paths)
     {
         Expression? combined = null;
 
         foreach (var filterItem in group.Filters)
         {
-            var itemExpression = BuildFilterItemExpression<T>(parameter, filterItem);
+            var itemExpression = BuildFilterItemExpression(parameter, filterItem, paths);
 
             if (combined == null)
             {
@@ -201,16 +224,12 @@ public static partial class FilterExpressionBuilder
     /// Builds a filter expression for a specific field and value using the specified operator.
     /// Supports operator aliases, value-less operators, and set operators (in/notin).
     /// </summary>
-    /// <typeparam name="T">The entity type</typeparam>
     /// <param name="parameter">The parameter expression for the entity</param>
     /// <param name="filterItem">The filter item containing field, operator, and value</param>
     /// <returns>An expression that applies the specified filter</returns>
-    private static Expression BuildFilterItemExpression<T>(ParameterExpression parameter, FilterItem filterItem)
+    /// <param name="paths">The field-path policy and model</param>
+    private static Expression BuildFilterItemExpression(ParameterExpression parameter, FilterItem filterItem, PathContext paths)
     {
-        // Validate field name: only alphanumeric characters and dots (for navigation properties)
-        if (string.IsNullOrWhiteSpace(filterItem.Field) || !FieldNameValidationRegex().IsMatch(filterItem.Field))
-            return Expression.Constant(false);
-
         // Resolve operator alias to canonical form
         if (string.IsNullOrWhiteSpace(filterItem.Operator) ||
             !OperatorAliases.TryGetValue(filterItem.Operator, out var canonicalOperator))
@@ -219,8 +238,8 @@ public static partial class FilterExpressionBuilder
                 $"Invalid filter operator: '{filterItem.Operator}'. Valid operators: {string.Join(", ", OperatorAliases.Keys)}");
         }
 
-        // Find the property (a dotted path such as "Category.Name" walks navigation properties)
-        var propertyExpression = BuildPropertyAccess(parameter, filterItem.Field);
+        // Find the property: validated and resolved under the field-path policy (FilterOptions); never throws
+        var propertyExpression = FilterPathResolver.Resolve(parameter, filterItem.Field, paths.Options, paths.Model);
 
         if (propertyExpression == null)
             return Expression.Constant(false); // Unknown property returns false (safe default)
@@ -237,7 +256,7 @@ public static partial class FilterExpressionBuilder
 
         // Standard operators require value conversion
         var convertedValue = ConvertValueSafely(filterItem.Value ?? string.Empty, propertyType);
-        var valueExpression = Expression.Constant(convertedValue, propertyType);
+        var valueExpression = AsParameter(convertedValue, propertyType);
 
         // Build expression based on canonical operator
         return canonicalOperator switch
@@ -255,23 +274,22 @@ public static partial class FilterExpressionBuilder
         };
     }
 
-    /// <summary>
-    /// Builds the access to a public instance property, or to a dotted navigation path such as "Category.Name"
-    /// (case-insensitive). Returns null when any segment does not exist.
-    /// </summary>
-    internal static MemberExpression? BuildPropertyAccess(Expression instance, string path)
-    {
-        MemberExpression? access = null;
-        foreach (var segment in path.Split('.'))
-        {
-            var property = (access?.Type ?? instance.Type).GetProperty(segment,
-                BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
-            if (property == null)
-                return null;
-            access = Expression.Property(access ?? instance, property);
-        }
+    private readonly record struct PathContext(FilterOptions Options, IModel? Model);
 
-        return access;
+    /// <summary>
+    /// A filter value as a captured variable (a field of a closure-like object) instead of a constant, so that EF Core
+    /// sends it as a query parameter: one cached query and one server plan for every value, and no value in the SQL
+    /// text. Sets (in/notin) become a collection parameter.
+    /// </summary>
+    private static Expression AsParameter(object? value, Type type)
+    {
+        var holder = Activator.CreateInstance(typeof(ParameterHolder<>).MakeGenericType(type), value)!;
+        return Expression.Field(Expression.Constant(holder), nameof(ParameterHolder<object>.Value));
+    }
+
+    private sealed class ParameterHolder<TValue>(TValue value)
+    {
+        public readonly TValue Value = value;
     }
 
     /// <summary>
@@ -280,7 +298,7 @@ public static partial class FilterExpressionBuilder
     /// </summary>
     private static Expression BuildStringMethodExpression(
         MemberExpression propertyExpression,
-        ConstantExpression valueExpression,
+        Expression valueExpression,
         string methodName)
     {
         if (propertyExpression.Type != typeof(string))
@@ -374,7 +392,7 @@ public static partial class FilterExpressionBuilder
         }
 
         // list.Contains(x.Prop)
-        var listExpression = Expression.Constant(list, listType);
+        var listExpression = AsParameter(list, listType);
         var containsMethod = listType.GetMethod("Contains", [propertyType])!;
         var containsCall = Expression.Call(listExpression, containsMethod, propertyExpression);
 
@@ -427,12 +445,14 @@ public static partial class FilterExpressionBuilder
 
             if (underlyingType == typeof(DateTime))
             {
-                // Try multiple DateTime formats for better compatibility
-                if (DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dateTimeResult))
-                    return dateTimeResult;
-
-                // Fallback: try ISO 8601 format
-                return DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var isoResult) ? isoResult : DateTime.MinValue;
+                // Invariant (ISO 8601) parsing to a UTC DateTime, as for DateTimeOffset: a value with "Z" or an offset is
+                // converted to UTC, a value without one is taken as UTC. Before (DateTimeStyles.None), "...Z" became a
+                // Local DateTime in the machine's time zone and a value without designator Unspecified: PostgreSQL
+                // timestamptz rejected both, and SQL Server results shifted by the machine's offset.
+                return DateTime.TryParse(value, CultureInfo.InvariantCulture,
+                    DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var dateTimeResult)
+                    ? dateTimeResult
+                    : DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc);
             }
 
             if (underlyingType == typeof(DateTimeOffset))

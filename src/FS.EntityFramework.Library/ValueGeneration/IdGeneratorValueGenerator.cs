@@ -1,6 +1,7 @@
 using FS.EntityFramework.Library.Abstractions;
 using FS.EntityFramework.Library.Diagnostics;
 using FS.EntityFramework.Library.Infrastructure;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.ValueGeneration;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,7 +18,8 @@ namespace FS.EntityFramework.Library.ValueGeneration;
 /// state: every call resolves <see cref="IIdGeneratorFactory"/> from the DI scope that resolved the context, or from
 /// a short-lived scope of the context's application service provider for contexts created by
 /// <c>IDbContextFactory&lt;TContext&gt;</c> (<see cref="DbContextServiceScopes.Acquire"/>). EF Core only calls a value generator when the key still has its CLR
-/// default value, so keys assigned by the application are kept.
+/// default value, so keys assigned by the application are kept. When no generator can be resolved it throws
+/// <see cref="InvalidOperationException"/> instead of inventing a key.
 /// </remarks>
 /// <param name="keyType">The CLR type of the key.</param>
 internal sealed class IdGeneratorValueGenerator(Type keyType) : ValueGenerator
@@ -36,12 +38,14 @@ internal sealed class IdGeneratorValueGenerator(Type keyType) : ValueGenerator
             return generated;
         }
 
-        // No generator registered in the context's services, or no services at all (a context created with new from
-        // options built without the container): behave as EF Core would without this generator. Guid keys get a
-        // random Guid; other key types keep their default value and must be set by the application.
-        if (keyType == typeof(Guid))
-            return Guid.NewGuid();
-
-        return keyType.IsValueType ? Activator.CreateInstance(keyType) : null;
+        // The model asks the library to generate this key, but no generator can be resolved for the context (it has no
+        // application services, or the generator registration was removed). Before, a random v4 Guid or the default
+        // value was used silently; that hides the misconfiguration and produces keys of the wrong kind.
+        throw new InvalidOperationException(
+            $"FS.EntityFramework.Library could not generate the '{entry.Metadata.DisplayName()}' key of type '{keyType.Name}': " +
+            $"no IIdGenerator<{keyType.Name}> could be resolved from the services of the context. Register the generator " +
+            "(WithGuidV7(), WithUlid() or WithIdGeneration().WithGenerator<...>()) in the container the context is " +
+            "resolved from, and create the context from the container's options (AddDbContext, AddDbContextPool or " +
+            "AddDbContextFactory), or assign the key before adding the entity.");
     }
 }

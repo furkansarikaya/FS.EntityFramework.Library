@@ -35,16 +35,18 @@ public sealed class CursorPagingTests : IDisposable
         var seen = new List<int>();
         string? after = null;
         var pages = 0;
-        while (true)
+        var done = false;
+        for (var guard = 0; guard < 10 && !done; guard++) // bounded: a regression that never ends paging fails, not hangs
         {
             var page = await _products.GetCursorPagedAsync<string>(4, after, null, p => p.Name, cancellationToken: Ct);
             pages++;
             seen.AddRange(page.Items.Select(p => p.Id));
             Assert.Equal(after != null, page.HasPrevious);
-            if (!page.HasNext)
-                break;
+            done = !page.HasNext;
             after = page.LastCursor;
         }
+
+        Assert.True(done, $"paging did not end after {pages} pages (last cursor {after})");
 
         Assert.Equal(3, pages);
         Assert.Equal(Enumerable.Range(1, 10), seen);
@@ -114,6 +116,37 @@ public sealed class CursorPagingTests : IDisposable
 
         Assert.Equal(["P03", "P04"], page.Items.Select(p => p.Name));
         Assert.True(page.HasPrevious);
+    }
+
+    [Fact]
+    public async Task A_descending_order_turns_after_and_before_around()
+    {
+        // Regression: the cursor comparison ignored the direction of orderBy. With a descending list P10..P01,
+        // "after P05" is P04, P03 and "before P05" is P07, P06.
+        Func<IQueryable<Product>, IOrderedQueryable<Product>> byNameDesc = q => q.OrderByDescending(p => p.Name);
+        var after = await _products.GetCursorPagedAsync<string>(2, "P05", null, p => p.Name, orderBy: byNameDesc, cancellationToken: Ct);
+        var before = await _products.GetCursorPagedAsync<string>(2, null, "P05", p => p.Name, orderBy: byNameDesc, cancellationToken: Ct);
+
+        Assert.Equal(["P04", "P03"], after.Items.Select(p => p.Name));
+        Assert.Equal((true, true), (after.HasPrevious, after.HasNext));
+        Assert.Equal(["P07", "P06"], before.Items.Select(p => p.Name));
+        Assert.Equal((true, true), (before.HasPrevious, before.HasNext));
+
+        // Value cursor, with a ThenBy wrapped around the primary descending key
+        Func<IQueryable<Product>, IOrderedQueryable<Product>> byIdDesc = q => q.OrderByDescending(p => p.Id).ThenBy(p => p.Name);
+        var valueAfter = await _products.GetCursorPagedAsync<int>(3, 8, 0, p => p.Id, orderBy: byIdDesc, cancellationToken: Ct);
+        var valueBefore = await _products.GetCursorPagedAsync<int>(3, 0, 3, p => p.Id, orderBy: byIdDesc, cancellationToken: Ct);
+        var lastBefore = await _products.GetCursorPagedAsync<int>(3, 0, 9, p => p.Id, orderBy: byIdDesc, cancellationToken: Ct);
+        Assert.Equal([7, 6, 5], valueAfter.Items.Select(p => p.Id));
+        Assert.Equal([6, 5, 4], valueBefore.Items.Select(p => p.Id));
+        Assert.Equal([10], lastBefore.Items.Select(p => p.Id));
+        Assert.False(lastBefore.HasPrevious);
+
+        // Projected overload follows the same rule; an ascending orderBy keeps the usual meaning
+        var projected = await _products.GetCursorPagedAsync<string, int>(p => p.Name, 2, 5, 0, p => p.Id, orderBy: byIdDesc, cancellationToken: Ct);
+        var ascending = await _products.GetCursorPagedAsync<int>(2, 5, 0, p => p.Id, orderBy: q => q.OrderBy(p => p.Id), cancellationToken: Ct);
+        Assert.Equal(["P04", "P03"], projected.Items);
+        Assert.Equal([6, 7], ascending.Items.Select(p => p.Id));
     }
 
     [Fact]

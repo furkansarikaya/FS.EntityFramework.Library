@@ -7,6 +7,7 @@ using FS.EntityFramework.Library.Models;
 using FS.EntityFramework.Library.Paging;
 using FS.EntityFramework.Library.Specifications;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 
 namespace FS.EntityFramework.Library.Repositories;
 
@@ -395,13 +396,14 @@ public class BaseRepository<TEntity, TKey>(
     {
         var query = GetQueryable(disableTracking);
 
-        query = query.ApplyFilter(filter)
+        var filterOptions = ResolveFilterOptions();
+        query = query.ApplyFilter(filter, filterOptions)
             .ApplyInclude(includes);
 
         // Explicit orderBy takes precedence; fallback to FilterModel.Sorts
         query = orderBy != null
             ? query.ApplyOrder(orderBy)
-            : query.ApplySort(filter);
+            : query.ApplySort(filter, filterOptions);
 
         return await query.ToPaginateAsync(pageIndex, pageSize, 0, cancellationToken);
     }
@@ -608,12 +610,13 @@ public class BaseRepository<TEntity, TKey>(
         Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
         CancellationToken cancellationToken = default)
     {
-        var query = DbSet.AsNoTracking().ApplyFilter(filter);
+        var filterOptions = ResolveFilterOptions();
+        var query = DbSet.AsNoTracking().ApplyFilter(filter, filterOptions);
 
         // Explicit orderBy takes precedence; fallback to FilterModel.Sorts
         query = orderBy != null
             ? orderBy(query)
-            : query.ApplySort(filter);
+            : query.ApplySort(filter, filterOptions);
 
         return await query.Select(selector).ToPaginateAsync(pageIndex, pageSize, 0, cancellationToken);
     }
@@ -726,8 +729,18 @@ public class BaseRepository<TEntity, TKey>(
         (afterCursor == null || EqualityComparer<TCursor>.Default.Equals(afterCursor, default!));
 
     /// <summary>
+    /// The field-path policy for <see cref="FilterModel"/> filters and sorts: the <see cref="FilterOptions"/> registered
+    /// in the application's container (<c>WithNestedFilterPaths()</c>), otherwise <see cref="FilterOptions.Default"/>.
+    /// </summary>
+    private FilterOptions ResolveFilterOptions() =>
+        Context.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider
+            ?.GetService(typeof(FilterOptions)) as FilterOptions ?? FilterOptions.Default;
+
+    /// <summary>
     /// Filters by the cursor and orders the query. With only a <paramref name="beforeCursor"/> (backward paging) the
     /// order is reversed so the page nearest to the cursor is read first; the caller flips the items back.
+    /// "After" and "before" follow the direction of the primary sort of <paramref name="orderBy"/>: with a descending
+    /// order, "after" means smaller cursor values.
     /// </summary>
     private static IQueryable<TEntity> ApplyCursor<TCursor>(
         IQueryable<TEntity> query,
@@ -739,22 +752,44 @@ public class BaseRepository<TEntity, TKey>(
     {
         var parameter = cursorSelector.Parameters[0];
         backward = false;
+        var descending = orderBy != null && IsPrimarySortDescending(orderBy(query).Expression);
 
         if (IsBackward(afterCursor, beforeCursor))
         {
-            var beforeComparison = CompareCursor(cursorSelector.Body, beforeCursor!, ExpressionType.LessThan);
+            var beforeComparison = CompareCursor(cursorSelector.Body, beforeCursor!,
+                descending ? ExpressionType.GreaterThan : ExpressionType.LessThan);
             query = query.Where(Expression.Lambda<Func<TEntity, bool>>(beforeComparison, parameter));
             backward = true;
         }
         else if (afterCursor != null)
         {
-            var afterComparison = CompareCursor(cursorSelector.Body, afterCursor, ExpressionType.GreaterThan);
+            var afterComparison = CompareCursor(cursorSelector.Body, afterCursor,
+                descending ? ExpressionType.LessThan : ExpressionType.GreaterThan);
             query = query.Where(Expression.Lambda<Func<TEntity, bool>>(afterComparison, parameter));
         }
 
         // Apply ordering or default to cursor ascending
         IQueryable<TEntity> ordered = orderBy != null ? orderBy(query) : query.OrderBy(cursorSelector);
         return backward ? ordered.Reverse() : ordered;
+    }
+
+    /// <summary>
+    /// Whether the first sort key of an ordered query (its innermost <c>OrderBy</c>/<c>OrderByDescending</c>; the
+    /// <c>ThenBy</c> calls wrap it) is descending.
+    /// </summary>
+    private static bool IsPrimarySortDescending(Expression ordered)
+    {
+        var current = ordered;
+        while (current is MethodCallExpression call)
+        {
+            if (call.Method.DeclaringType == typeof(Queryable) && call.Method.Name is nameof(Queryable.OrderBy) or nameof(Queryable.OrderByDescending))
+                return call.Method.Name == nameof(Queryable.OrderByDescending);
+            if (call.Arguments.Count == 0)
+                break;
+            current = call.Arguments[0];
+        }
+
+        return false;
     }
 
     private static Expression CompareCursor<TCursor>(Expression cursor, TCursor value, ExpressionType comparison)

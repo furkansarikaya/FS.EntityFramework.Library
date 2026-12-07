@@ -174,14 +174,32 @@ public sealed class FilterExpressionBuilderTests
     }
 
     [Fact]
-    public void Navigation_property_paths_are_resolved()
+    public void Navigation_paths_need_the_opt_in_and_the_model()
     {
-        // Regression: FilterBuilder<T> builds "Category.Name" from p => p.Category.Name and the field validation
-        // accepts dots "for navigation", but the path was looked up as a single property and never matched.
-        Assert.Equal([1, 3, 4], Apply("Category.Name", "eq", "Tools"));
-        Assert.Equal([2], Apply("category.name", "sw", "To" + "y"));
-        Assert.Equal([5], Apply("Category.Id", "gt", "2"));
+        // Nested paths are off by default (see NestedFilterPathTests); with the opt-in and the EF Core model they resolve
+        Assert.Empty(Apply("Category.Name", "eq", "Tools"));
+
+        using var host = TestHost.Build();
+        var options = new FilterOptions { AllowNestedPaths = true };
+        int[] Nested(string field, string op, string value) => Catalog()
+            .Where(FilterExpressionBuilder.BuildFilterExpression<Product>(
+                new FilterModel { Filters = [new FilterItem { Field = field, Operator = op, Value = value }] }, options, host.Db.Model).Compile())
+            .Select(p => p.Id).ToArray();
+
+        Assert.Equal([1, 3, 4], Nested("Category.Name", "eq", "Tools"));
+        Assert.Equal([2], Nested("category.name", "sw", "To" + "y"));
+        Assert.Equal([5], Nested("Category.Id", "gt", "2"));
     }
+
+    [Theory]
+    [InlineData("Ürün", new[] { 7 })]      // non-ASCII identifiers are valid field names
+    [InlineData("_Hidden", new[] { 7 })]
+    [InlineData("Ürün2", new int[0])]
+    public void Field_names_are_identifiers_of_any_script(string field, int[] expected) =>
+        Assert.Equal(expected, new[] { new Unicode { Id = 7, Ürün = "x", _Hidden = "x" } }
+            .Where(FilterExpressionBuilder.BuildFilterExpression<Unicode>(
+                new FilterModel { Filters = [new FilterItem { Field = field, Operator = "eq", Value = "x" }] }).Compile())
+            .Select(u => u.Id));
 
     [Fact]
     public void Search_term_matches_any_string_property_and_combines_with_filters()
@@ -300,6 +318,13 @@ public sealed class FilterExpressionBuilderTests
         public int Id { get; set; }
         public DateTimeOffset At { get; set; }
         public DateTimeOffset? Maybe { get; set; }
+    }
+
+    private sealed class Unicode
+    {
+        public int Id { get; set; }
+        public string Ürün { get; set; } = "";
+        public string _Hidden { get; set; } = "";
     }
 
     private sealed class NoStrings

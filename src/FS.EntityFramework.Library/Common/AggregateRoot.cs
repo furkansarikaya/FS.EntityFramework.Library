@@ -82,9 +82,21 @@ public abstract class AggregateRoot : AggregateRoot<Guid>
 {
     /// <summary>
     /// Initializes a new instance with a new version 7 Guid identifier whose timestamp comes from
-    /// <see cref="TimeProvider.System"/>. Use <see cref="AggregateRoot(Guid)"/> for a deterministic identifier.
+    /// <see cref="TimeProvider.System"/>. Aggregates are created by domain code without dependency injection, so this
+    /// constructor reads the system clock; use <see cref="AggregateRoot(DateTimeOffset)"/> with the time of an injected
+    /// <see cref="TimeProvider"/>, or <see cref="AggregateRoot(Guid)"/>, for a deterministic identifier.
     /// </summary>
-    protected AggregateRoot() : base(Guid.CreateVersion7(TimeProvider.System.GetUtcNow()))
+    protected AggregateRoot() : this(TimeProvider.System.GetUtcNow())
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance with a new version 7 Guid identifier whose timestamp is <paramref name="createdAt"/>
+    /// (for example <c>timeProvider.GetUtcNow()</c>), like <c>DomainEvent(DateTime)</c> for events.
+    /// </summary>
+    /// <param name="createdAt">The creation time; its UTC instant becomes the timestamp of the identifier.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="createdAt"/> is before the Unix epoch (1970-01-01).</exception>
+    protected AggregateRoot(DateTimeOffset createdAt) : base(Guid.CreateVersion7(createdAt))
     {
     }
 

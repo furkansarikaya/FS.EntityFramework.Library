@@ -43,6 +43,9 @@ jobs:
 
       # Main suite only; the Testcontainers suite runs in the build workflow's integration job.
       - name: Test
+        # Non-UTC, non-whole-hour local time zone (see build.yml)
+        env:
+          TZ: Asia/Kathmandu
         run: dotnet test --project tests/FS.EntityFramework.Library.Tests --configuration Release --no-build
 
       - name: Pack
