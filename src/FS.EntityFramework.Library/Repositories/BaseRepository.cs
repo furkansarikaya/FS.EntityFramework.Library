@@ -302,10 +302,7 @@ public class BaseRepository<TEntity, TKey>(
         bool disableTracking = true,
         CancellationToken cancellationToken = default)
     {
-        var query = GetQueryable();
-
-        if (disableTracking)
-            query = query.AsNoTracking();
+        var query = GetQueryable(disableTracking);
 
         query = query.ApplySpecification(predicate)
             .ApplyInclude(includeString)
@@ -330,10 +327,7 @@ public class BaseRepository<TEntity, TKey>(
         bool disableTracking = true,
         CancellationToken cancellationToken = default)
     {
-        var query = GetQueryable();
-
-        if (disableTracking)
-            query = query.AsNoTracking();
+        var query = GetQueryable(disableTracking);
 
         query = query.ApplySpecification(predicate)
             .ApplyInclude(includes)
@@ -370,10 +364,7 @@ public class BaseRepository<TEntity, TKey>(
         bool disableTracking = true,
         CancellationToken cancellationToken = default)
     {
-        var query = GetQueryable();
-
-        if (disableTracking)
-            query = query.AsNoTracking();
+        var query = GetQueryable(disableTracking);
 
         query = query.ApplySpecification(predicate)
             .ApplyInclude(includes)
@@ -402,10 +393,7 @@ public class BaseRepository<TEntity, TKey>(
         bool disableTracking = true,
         CancellationToken cancellationToken = default)
     {
-        var query = GetQueryable();
-
-        if (disableTracking)
-            query = query.AsNoTracking();
+        var query = GetQueryable(disableTracking);
 
         query = query.ApplyFilter(filter)
             .ApplyInclude(includes);
@@ -663,35 +651,16 @@ public class BaseRepository<TEntity, TKey>(
         if (includes != null && includes.Count != 0)
             query = query.ApplyInclude(includes);
 
-        // Build cursor comparison
-        var parameter = cursorSelector.Parameters[0];
-        var cursorBody = cursorSelector.Body;
-
-        if (afterCursor != null)
-        {
-            var afterComparison = Expression.GreaterThan(cursorBody, Expression.Constant(afterCursor, typeof(TCursor)));
-            var afterLambda = Expression.Lambda<Func<TEntity, bool>>(afterComparison, parameter);
-            query = query.Where(afterLambda);
-        }
-        else if (beforeCursor != null)
-        {
-            var beforeComparison = Expression.LessThan(cursorBody, Expression.Constant(beforeCursor, typeof(TCursor)));
-            var beforeLambda = Expression.Lambda<Func<TEntity, bool>>(beforeComparison, parameter);
-            query = query.Where(beforeLambda);
-        }
-
-        // Apply ordering or default to cursor ascending
-        if (orderBy != null)
-            query = orderBy(query);
-        else
-            query = query.OrderBy(cursorSelector);
+        query = ApplyCursor(query, afterCursor, beforeCursor, cursorSelector, orderBy, out var backward);
 
         // Fetch one extra to determine if there are more
         var items = await query.Take(pageSize + 1).ToListAsync(cancellationToken);
-        var hasNext = items.Count > pageSize;
+        var hasMore = items.Count > pageSize;
 
-        if (hasNext)
+        if (hasMore)
             items = items.Take(pageSize).ToList();
+        if (backward)
+            items.Reverse();
 
         var compiledSelector = cursorSelector.Compile();
 
@@ -699,8 +668,8 @@ public class BaseRepository<TEntity, TKey>(
         {
             Items = items,
             Size = pageSize,
-            HasNext = hasNext,
-            HasPrevious = afterCursor != null,
+            HasNext = backward || hasMore,
+            HasPrevious = backward ? hasMore : afterCursor != null,
             FirstCursor = items.Count > 0 ? compiledSelector(items[0]) : default,
             LastCursor = items.Count > 0 ? compiledSelector(items[^1]) : default
         };
@@ -722,45 +691,79 @@ public class BaseRepository<TEntity, TKey>(
         if (predicate != null)
             query = query.Where(predicate);
 
-        var parameter = cursorSelector.Parameters[0];
-        var cursorBody = cursorSelector.Body;
-
-        if (afterCursor != null)
-        {
-            var afterComparison = Expression.GreaterThan(cursorBody, Expression.Constant(afterCursor, typeof(TCursor)));
-            var afterLambda = Expression.Lambda<Func<TEntity, bool>>(afterComparison, parameter);
-            query = query.Where(afterLambda);
-        }
-        else if (beforeCursor != null)
-        {
-            var beforeComparison = Expression.LessThan(cursorBody, Expression.Constant(beforeCursor, typeof(TCursor)));
-            var beforeLambda = Expression.Lambda<Func<TEntity, bool>>(beforeComparison, parameter);
-            query = query.Where(beforeLambda);
-        }
-
-        if (orderBy != null)
-            query = orderBy(query);
-        else
-            query = query.OrderBy(cursorSelector);
+        query = ApplyCursor(query, afterCursor, beforeCursor, cursorSelector, orderBy, out var backward);
 
         // We need to get cursors before projection, so we project with cursor
         var combinedSelector = BuildCombinedSelector(selector, cursorSelector);
         var items = await query.Take(pageSize + 1).Select(combinedSelector).ToListAsync(cancellationToken);
 
-        var hasNext = items.Count > pageSize;
-        if (hasNext)
+        var hasMore = items.Count > pageSize;
+        if (hasMore)
             items = items.Take(pageSize).ToList();
+        if (backward)
+            items.Reverse();
 
         return new CursorPaginate<TResult, TCursor>
         {
             Items = items.Select(x => x.Value).ToList(),
             Size = pageSize,
-            HasNext = hasNext,
-            HasPrevious = afterCursor != null,
+            HasNext = backward || hasMore,
+            HasPrevious = backward ? hasMore : afterCursor != null,
             FirstCursor = items.Count > 0 ? items[0].Cursor : default,
             LastCursor = items.Count > 0 ? items[^1].Cursor : default
         };
     }
+
+    /// <summary>
+    /// Filters by the cursor and orders the query. With only a <paramref name="beforeCursor"/> (backward paging) the
+    /// order is reversed so the page nearest to the cursor is read first; the caller flips the items back.
+    /// </summary>
+    private static IQueryable<TEntity> ApplyCursor<TCursor>(
+        IQueryable<TEntity> query,
+        TCursor? afterCursor,
+        TCursor? beforeCursor,
+        Expression<Func<TEntity, TCursor>> cursorSelector,
+        Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy,
+        out bool backward)
+    {
+        var parameter = cursorSelector.Parameters[0];
+        backward = false;
+
+        if (afterCursor != null)
+        {
+            var afterComparison = CompareCursor(cursorSelector.Body, afterCursor, ExpressionType.GreaterThan);
+            query = query.Where(Expression.Lambda<Func<TEntity, bool>>(afterComparison, parameter));
+        }
+        else if (beforeCursor != null)
+        {
+            var beforeComparison = CompareCursor(cursorSelector.Body, beforeCursor, ExpressionType.LessThan);
+            query = query.Where(Expression.Lambda<Func<TEntity, bool>>(beforeComparison, parameter));
+            backward = true;
+        }
+
+        // Apply ordering or default to cursor ascending
+        IQueryable<TEntity> ordered = orderBy != null ? orderBy(query) : query.OrderBy(cursorSelector);
+        return backward ? ordered.Reverse() : ordered;
+    }
+
+    private static Expression CompareCursor<TCursor>(Expression cursor, TCursor value, ExpressionType comparison)
+    {
+        Expression left = cursor;
+        Expression right = Expression.Constant(value, typeof(TCursor));
+
+        // string has no < and > operators: compare string.Compare(cursor, value) with 0, which providers translate
+        // to a plain comparison of the two strings
+        if (typeof(TCursor) == typeof(string))
+        {
+            left = Expression.Call(StringCompareMethod, cursor, right);
+            right = Expression.Constant(0);
+        }
+
+        return Expression.MakeBinary(comparison, left, right);
+    }
+
+    private static readonly System.Reflection.MethodInfo StringCompareMethod =
+        typeof(string).GetMethod(nameof(string.Compare), [typeof(string), typeof(string)])!;
 
     private static Expression<Func<TEntity, (TResult Value, TCursor Cursor)>> BuildCombinedSelector<TResult, TCursor>(
         Expression<Func<TEntity, TResult>> selector,
@@ -801,14 +804,26 @@ public class BaseRepository<TEntity, TKey>(
 
         query = spec.IncludeStrings.Aggregate(query, (current, include) => current.Include(include));
 
-        if (spec.OrderBy != null)
-            query = query.OrderBy(spec.OrderBy);
-
-        if (spec.OrderByDescending != null)
-            query = query.OrderByDescending(spec.OrderByDescending);
-
         if (spec.GroupBy != null)
-            query = query.GroupBy(spec.GroupBy).SelectMany(x => x);
+        {
+            // EF Core cannot translate GroupBy(...).SelectMany(g => g). Grouping a flat entity list means keeping the
+            // rows of each group together: the group key is the primary sort key, the specification's order applies
+            // within each group.
+            var grouped = query.OrderBy(spec.GroupBy);
+            if (spec.OrderBy != null)
+                grouped = grouped.ThenBy(spec.OrderBy);
+            if (spec.OrderByDescending != null)
+                grouped = grouped.ThenByDescending(spec.OrderByDescending);
+            query = grouped;
+        }
+        else
+        {
+            if (spec.OrderBy != null)
+                query = query.OrderBy(spec.OrderBy);
+
+            if (spec.OrderByDescending != null)
+                query = query.OrderByDescending(spec.OrderByDescending);
+        }
 
         if (spec.IsPagingEnabled)
             query = query.Skip(spec.Skip).Take(spec.Take);

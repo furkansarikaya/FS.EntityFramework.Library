@@ -5,7 +5,9 @@ using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
 using FS.EntityFramework.Library.Extensions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace FS.EntityFramework.Library.Interceptors;
 
@@ -153,6 +155,14 @@ public class AuditInterceptor : SaveChangesInterceptor
         {
             entry.State = EntityState.Unchanged;
 
+            // EF Core runs DetectChanges after this interceptor: pending edits of the deleted entity would turn it
+            // back into a full update, so they are accepted here and only the soft delete columns are written.
+            AcceptCurrentValues(entry);
+
+            // Owned dependents were cascaded to Deleted with their owner; for table-split owned types that nulls
+            // their columns. A soft-deleted owner keeps its owned data.
+            KeepOwnedEntries(entry);
+
             // Sadece gerekli alanları değiştir
             var entity = entry.Entity;
             entity.IsDeleted = true;
@@ -175,6 +185,55 @@ public class AuditInterceptor : SaveChangesInterceptor
             count++;
         }
         return count;
+    }
+
+    /// <summary>
+    /// Makes the current values of an entry its original values (keys and concurrency tokens excluded), so that
+    /// DetectChanges does not mark them modified.
+    /// </summary>
+    private static void AcceptCurrentValues(EntityEntry entry)
+    {
+        foreach (var property in entry.Properties)
+        {
+            if (!property.Metadata.IsPrimaryKey() && !property.Metadata.IsConcurrencyToken)
+                property.OriginalValue = property.CurrentValue;
+        }
+
+        foreach (var complex in entry.ComplexProperties)
+        {
+            foreach (var property in complex.Properties)
+                property.OriginalValue = property.CurrentValue;
+        }
+    }
+
+    /// <summary>
+    /// Returns the owned dependents of a soft-deleted owner from Deleted to Unchanged, recursively.
+    /// </summary>
+    private static void KeepOwnedEntries(EntityEntry owner)
+    {
+        foreach (var navigation in owner.Navigations)
+        {
+            if (navigation.Metadata is not INavigation { IsOnDependent: false, ForeignKey.IsOwnership: true })
+                continue;
+
+            IEnumerable<object> owned = navigation switch
+            {
+                ReferenceEntry { CurrentValue: { } value } => [value],
+                CollectionEntry { CurrentValue: { } values } => values.Cast<object>(),
+                _ => []
+            };
+
+            foreach (var item in owned.ToList())
+            {
+                var ownedEntry = owner.Context.Entry(item);
+                if (ownedEntry.State != EntityState.Deleted)
+                    continue;
+
+                ownedEntry.State = EntityState.Unchanged;
+                AcceptCurrentValues(ownedEntry);
+                KeepOwnedEntries(ownedEntry);
+            }
+        }
     }
 
     /// <summary>

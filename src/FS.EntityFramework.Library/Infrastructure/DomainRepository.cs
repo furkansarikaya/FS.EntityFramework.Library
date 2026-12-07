@@ -235,11 +235,7 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
             query = query.Include(includeString);
         }
 
-        // 9. Apply grouping if configured
-        if (specification.GroupBy != null)
-        {
-            query = query.GroupBy(specification.GroupBy).SelectMany(g => g);
-        }
+        // 9. Grouping is applied as the primary sort key in step 11 (EF Core cannot translate GroupBy(...).SelectMany(g => g))
 
         // 10. Apply distinct if configured
         if (specification.IsDistinct)
@@ -442,29 +438,24 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         IQueryable<TAggregate> query,
         Domain.ISpecification<TAggregate> specification)
     {
-        if (!specification.OrderExpressions.Any())
-        {
-            return query;
-        }
-
         IOrderedQueryable<TAggregate>? orderedQuery = null;
 
-        // First ordering expression uses OrderBy/OrderByDescending
-        var firstOrder = specification.OrderExpressions[0];
-        orderedQuery = firstOrder.Ascending
-            ? query.OrderBy(firstOrder.KeySelector)
-            : query.OrderByDescending(firstOrder.KeySelector);
-
-        // Subsequent ordering expressions use ThenBy/ThenByDescending
-        for (var i = 1; i < specification.OrderExpressions.Count; i++)
+        // Grouping a flat entity list means keeping the rows of each group together: the group key is the primary
+        // sort key and the specification's order expressions apply within each group
+        if (specification.GroupBy != null)
         {
-            var orderExpr = specification.OrderExpressions[i];
-            orderedQuery = orderExpr.Ascending
-                ? orderedQuery.ThenBy(orderExpr.KeySelector)
-                : orderedQuery.ThenByDescending(orderExpr.KeySelector);
+            orderedQuery = query.OrderBy(specification.GroupBy);
         }
 
-        return orderedQuery;
+        // The first ordering expression uses OrderBy/OrderByDescending, the following ones ThenBy/ThenByDescending
+        foreach (var (keySelector, ascending) in specification.OrderExpressions)
+        {
+            orderedQuery = orderedQuery == null
+                ? ascending ? query.OrderBy(keySelector) : query.OrderByDescending(keySelector)
+                : ascending ? orderedQuery.ThenBy(keySelector) : orderedQuery.ThenByDescending(keySelector);
+        }
+
+        return orderedQuery ?? query;
     }
 
     /// <summary>
@@ -489,7 +480,8 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         var parameter = Expression.Parameter(typeof(TAggregate), "x");
         Expression? searchExpression = null;
 
-        var searchTerm = specification.SearchTerm.ToLower();
+        // Invariant: under tr-TR, ToLower() turns "I" into the dotless "ı", which never matches the database's lower()
+        var searchTerm = specification.SearchTerm.ToLowerInvariant();
         var containsMethod = typeof(string).GetMethod("Contains", [typeof(string)])!;
         var toLowerMethod = typeof(string).GetMethod("ToLower", Type.EmptyTypes)!;
 
@@ -497,6 +489,11 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         {
             // Get the property from the expression by replacing the parameter
             var propertyExpression = new ParameterReplacer(parameter).Visit(propertySelector.Body);
+
+            // Search properties are Expression<Func<T, object>>: a value-type property arrives boxed
+            // (Convert(x.Priority, object)), and object.ToString() cannot be translated. Search the property itself.
+            if (propertyExpression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } boxed)
+                propertyExpression = boxed.Operand;
 
             // Ensure it's a string property
             if (propertyExpression.Type != typeof(string))

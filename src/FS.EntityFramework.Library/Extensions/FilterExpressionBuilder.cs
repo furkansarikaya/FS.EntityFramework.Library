@@ -219,36 +219,34 @@ public static partial class FilterExpressionBuilder
                 $"Invalid filter operator: '{filterItem.Operator}'. Valid operators: {string.Join(", ", OperatorAliases.Keys)}");
         }
 
-        // Find the property
-        var property = typeof(T).GetProperty(filterItem.Field,
-            BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+        // Find the property (a dotted path such as "Category.Name" walks navigation properties)
+        var propertyExpression = BuildPropertyAccess(parameter, filterItem.Field);
 
-        if (property == null)
+        if (propertyExpression == null)
             return Expression.Constant(false); // Unknown property returns false (safe default)
 
-        // Property expression
-        var propertyExpression = Expression.Property(parameter, property);
+        var propertyType = propertyExpression.Type;
 
         // Value-less operators (isnull, isnotnull, isempty, isnotempty)
         if (ValuelessOperators.Contains(canonicalOperator))
-            return BuildValuelessExpression(propertyExpression, property.PropertyType, canonicalOperator);
+            return BuildValuelessExpression(propertyExpression, propertyType, canonicalOperator);
 
         // Set operators (in, notin)
         if (SetOperators.Contains(canonicalOperator))
-            return BuildInExpression(propertyExpression, property.PropertyType, filterItem.Value, canonicalOperator);
+            return BuildInExpression(propertyExpression, propertyType, filterItem.Value, canonicalOperator);
 
         // Standard operators require value conversion
-        var convertedValue = ConvertValueSafely(filterItem.Value ?? string.Empty, property.PropertyType);
-        var valueExpression = Expression.Constant(convertedValue, property.PropertyType);
+        var convertedValue = ConvertValueSafely(filterItem.Value ?? string.Empty, propertyType);
+        var valueExpression = Expression.Constant(convertedValue, propertyType);
 
         // Build expression based on canonical operator
         return canonicalOperator switch
         {
             "equals" => Expression.Equal(propertyExpression, valueExpression),
             "notequals" => Expression.NotEqual(propertyExpression, valueExpression),
-            "contains" => BuildStringMethodExpression(property, propertyExpression, valueExpression, "Contains"),
-            "startswith" => BuildStringMethodExpression(property, propertyExpression, valueExpression, "StartsWith"),
-            "endswith" => BuildStringMethodExpression(property, propertyExpression, valueExpression, "EndsWith"),
+            "contains" => BuildStringMethodExpression(propertyExpression, valueExpression, "Contains"),
+            "startswith" => BuildStringMethodExpression(propertyExpression, valueExpression, "StartsWith"),
+            "endswith" => BuildStringMethodExpression(propertyExpression, valueExpression, "EndsWith"),
             "greaterthan" => Expression.GreaterThan(propertyExpression, valueExpression),
             "greaterthanorequal" => Expression.GreaterThanOrEqual(propertyExpression, valueExpression),
             "lessthan" => Expression.LessThan(propertyExpression, valueExpression),
@@ -258,16 +256,34 @@ public static partial class FilterExpressionBuilder
     }
 
     /// <summary>
+    /// Builds the access to a public instance property, or to a dotted navigation path such as "Category.Name"
+    /// (case-insensitive). Returns null when any segment does not exist.
+    /// </summary>
+    internal static MemberExpression? BuildPropertyAccess(Expression instance, string path)
+    {
+        MemberExpression? access = null;
+        foreach (var segment in path.Split('.'))
+        {
+            var property = (access?.Type ?? instance.Type).GetProperty(segment,
+                BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+            if (property == null)
+                return null;
+            access = Expression.Property(access ?? instance, property);
+        }
+
+        return access;
+    }
+
+    /// <summary>
     /// Builds a string method call expression (Contains, StartsWith, EndsWith).
     /// Returns constant false for non-string properties.
     /// </summary>
     private static Expression BuildStringMethodExpression(
-        PropertyInfo property,
         MemberExpression propertyExpression,
         ConstantExpression valueExpression,
         string methodName)
     {
-        if (property.PropertyType != typeof(string))
+        if (propertyExpression.Type != typeof(string))
             return Expression.Constant(false);
 
         var method = typeof(string).GetMethod(methodName, [typeof(string)]);

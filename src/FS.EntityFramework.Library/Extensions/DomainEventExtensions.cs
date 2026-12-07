@@ -89,6 +89,7 @@ public static class DomainEventExtensions
     /// </summary>
     /// <param name="services">The service collection</param>
     /// <returns>The service collection for chaining</returns>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static IServiceCollection AddDomainEventHandlersFromCallingAssembly(this IServiceCollection services)
     {
         var callingAssembly = Assembly.GetCallingAssembly();

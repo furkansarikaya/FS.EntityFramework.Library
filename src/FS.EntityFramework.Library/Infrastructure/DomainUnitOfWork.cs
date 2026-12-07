@@ -47,14 +47,17 @@ public class DomainUnitOfWork : IDomainUnitOfWork
     public async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
         // 1. Collect domain events before saving
+        // 2. Save changes to database first
+        var result = await _efUnitOfWork.SaveChangesAsync(cancellationToken);
+
+        // Collected after the save: when the DomainEventInterceptor is configured it has already dispatched and
+        // cleared the events during the save, and dispatching the copies collected before it would run every
+        // handler twice. Only the events still pending are dispatched here.
         var allDomainEvents = new List<Common.IDomainEvent>();
         foreach (var aggregate in _aggregatesWithEvents)
         {
             allDomainEvents.AddRange(aggregate.DomainEvents);
         }
-
-        // 2. Save changes to database first
-        var result = await _efUnitOfWork.SaveChangesAsync(cancellationToken);
 
         // 3. Publish domain events after successful save
         if (allDomainEvents.Count != 0 && _domainEventDispatcher != null)

@@ -128,15 +128,13 @@ public static class QueryableExtensions
             if (string.IsNullOrWhiteSpace(sort.Field))
                 continue;
 
-            var property = typeof(T).GetProperty(sort.Field,
-                BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+            // Build: x => x.Property (a dotted path such as "Category.Name" walks navigation properties)
+            var parameter = Expression.Parameter(typeof(T), "x");
+            var propertyAccess = FilterExpressionBuilder.BuildPropertyAccess(parameter, sort.Field);
 
-            if (property == null)
+            if (propertyAccess == null)
                 continue;
 
-            // Build: x => x.Property
-            var parameter = Expression.Parameter(typeof(T), "x");
-            var propertyAccess = Expression.Property(parameter, property);
             var keySelector = Expression.Lambda(propertyAccess, parameter);
 
             // Select the appropriate Queryable method
@@ -146,7 +144,7 @@ public static class QueryableExtensions
 
             var method = typeof(Queryable).GetMethods()
                 .First(m => m.Name == methodName && m.GetParameters().Length == 2)
-                .MakeGenericMethod(typeof(T), property.PropertyType);
+                .MakeGenericMethod(typeof(T), propertyAccess.Type);
 
             orderedQuery = (IOrderedQueryable<T>)method.Invoke(null, [orderedQuery ?? (object)query, keySelector])!;
         }

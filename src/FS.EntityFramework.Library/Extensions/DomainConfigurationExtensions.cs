@@ -103,9 +103,12 @@ internal class DomainConfigurationBuilder : IDomainConfigurationBuilder
     /// Automatically registers domain repositories for all aggregate roots in the calling assembly
     /// </summary>
     /// <returns>The domain configuration builder for further configuration</returns>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public IDomainConfigurationBuilder WithAutoRepositoryDiscovery()
     {
-        Builder.Services.AddDomainRepositoriesFromCallingAssembly();
+        // The caller of this method is the application; AddDomainRepositoriesFromCallingAssembly() called from
+        // here would see this library as its caller and scan it instead.
+        Builder.Services.AddDomainRepositoriesFromAssembly(System.Reflection.Assembly.GetCallingAssembly());
         return this;
     }
 

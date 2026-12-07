@@ -121,6 +121,7 @@ public static class DomainServicesExtensions
     /// <param name="services">The service collection</param>
     /// <param name="serviceLifetime">The service lifetime (default: Scoped)</param>
     /// <returns>The service collection for method chaining</returns>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static IServiceCollection AddDomainRepositoriesFromCallingAssembly(
         this IServiceCollection services,
         ServiceLifetime serviceLifetime = ServiceLifetime.Scoped)

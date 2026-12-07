@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using FS.EntityFramework.Library.Common;
 using System.Reflection;
 using FS.EntityFramework.Library.Attributes;
@@ -76,10 +77,14 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// Automatically registers domain event handlers from the calling assembly
     /// </summary>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public IDomainEventsConfigurationBuilder WithAutoHandlerDiscovery()
     {
+        // The caller of this method is the application; AddDomainEventHandlersFromCallingAssembly() called from
+        // here would see this library as its caller and scan it instead.
+        var callingAssembly = Assembly.GetCallingAssembly();
         EnsureDispatcherConfiguredWithWarning();
-        Builder.Services.AddDomainEventHandlersFromCallingAssembly();
+        Builder.Services.AddDomainEventHandlersFromAssembly(callingAssembly);
         return this;
     }
 

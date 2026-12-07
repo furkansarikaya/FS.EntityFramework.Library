@@ -290,7 +290,10 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
         }
         catch
         {
-            await RollbackTransactionAsync();
+            // CommitTransactionAsync already rolled back and ended the transaction when it failed: rolling back
+            // again would throw "No transaction in progress" and hide the original exception
+            if (_currentTransaction != null)
+                await RollbackTransactionAsync();
             throw;
         }
     }
