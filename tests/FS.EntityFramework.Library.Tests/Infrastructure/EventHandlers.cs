@@ -20,11 +20,25 @@ public sealed class EventLog
     }
 }
 
-public sealed class OrderPlacedHandler(EventLog log) : IDomainEventHandler<OrderPlaced>
+/// <summary>
+/// Logs the order number. When the test set a <see cref="DispatchGate"/>, it logs that it started, signals it and
+/// waits for the test to release it first (no timers).
+/// </summary>
+public sealed class OrderPlacedHandler(EventLog log, GateHolder? holder = null) : IDomainEventHandler<OrderPlaced>
 {
     public async Task Handle(OrderPlaced domainEvent, CancellationToken cancellationToken = default)
     {
-        await Task.Yield();
+        if (holder?.Gate is { } gate)
+        {
+            log.Add("placed-started");
+            gate.Started.SetResult();
+            await gate.Release.Task;
+        }
+        else
+        {
+            await Task.Yield();
+        }
+
         log.Add($"placed:{domainEvent.Number}");
     }
 }
@@ -94,4 +108,17 @@ public sealed class RecordingDispatcher(EventLog log) : IDomainEventDispatcher
         foreach (var domainEvent in domainEvents)
             await DispatchAsync(domainEvent, cancellationToken);
     }
+}
+
+/// <summary>Two completion sources that let a test hold the first handler of a dispatch (no timers).</summary>
+public sealed class DispatchGate
+{
+    public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+}
+
+/// <summary>Singleton slot for the gate of the current test's container.</summary>
+public sealed class GateHolder
+{
+    public DispatchGate? Gate { get; set; }
 }

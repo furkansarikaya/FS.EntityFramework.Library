@@ -173,6 +173,8 @@ public class AuditInterceptor : SaveChangesInterceptor
             .ToList();
 
         var count = 0;
+        var keptDependents = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var tracked = softDeleteEntries.Count == 0 ? [] : context.ChangeTracker.Entries().ToList(); // one DetectChanges
         foreach (var entry in softDeleteEntries)
         {
             entry.State = EntityState.Unchanged;
@@ -181,9 +183,9 @@ public class AuditInterceptor : SaveChangesInterceptor
             // back into a full update, so they are accepted here and only the soft delete columns are written.
             AcceptCurrentValues(entry);
 
-            // Owned dependents were cascaded to Deleted with their owner; for table-split owned types that nulls
-            // their columns. A soft-deleted owner keeps its owned data.
-            KeepOwnedEntries(entry);
+            // EF Core cascades a Remove() to the loaded dependents at once (owned and ordinary ones: deleted, or their
+            // foreign key set to null). The entity is not deleted, so neither are its dependents.
+            KeepDependents(entry, tracked, keptDependents);
 
             // Sadece gerekli alanları değiştir
             var entity = entry.Entity;
@@ -229,31 +231,52 @@ public class AuditInterceptor : SaveChangesInterceptor
     }
 
     /// <summary>
-    /// Returns the owned dependents of a soft-deleted owner from Deleted to Unchanged, recursively.
+    /// Undoes what EF Core's cascade did to the tracked dependents of a soft-deleted entity, recursively. A soft delete
+    /// must not lose data that a hard delete would have removed or orphaned:
+    /// <list type="bullet">
+    /// <item>Dependents cascaded to Deleted (owned types and required relationships) that implement
+    /// <see cref="ISoftDelete"/> stay Deleted here and are soft-deleted by the caller like any other ISoftDelete entry:
+    /// that is what the delete asked for, and it stays recoverable.</item>
+    /// <item>Other dependents cascaded to Deleted are put back to Unchanged (their pending edits are discarded, like
+    /// the soft-deleted entity's own), and so are their dependents.</item>
+    /// <item>Dependents of optional relationships whose foreign key EF Core set to null get the key back.</item>
+    /// </list>
+    /// Dependents that are not loaded are not touched by EF Core and are not touched here.
     /// </summary>
-    private static void KeepOwnedEntries(EntityEntry owner)
+    private static void KeepDependents(EntityEntry principal, List<EntityEntry> tracked, HashSet<object> visited)
     {
-        foreach (var navigation in owner.Navigations)
+        foreach (var foreignKey in principal.Metadata.GetReferencingForeignKeys())
         {
-            if (navigation.Metadata is not INavigation { IsOnDependent: false, ForeignKey.IsOwnership: true })
-                continue;
+            var principalKey = foreignKey.PrincipalKey.Properties.Select(p => principal.Property(p).OriginalValue).ToArray();
 
-            IEnumerable<object> owned = navigation switch
+            foreach (var dependent in tracked)
             {
-                ReferenceEntry { CurrentValue: { } value } => [value],
-                CollectionEntry { CurrentValue: { } values } => values.Cast<object>(),
-                _ => []
-            };
-
-            foreach (var item in owned.ToList())
-            {
-                var ownedEntry = owner.Context.Entry(item);
-                if (ownedEntry.State != EntityState.Deleted)
+                if (ReferenceEquals(dependent.Entity, principal.Entity) ||
+                    !foreignKey.DeclaringEntityType.IsAssignableFrom(dependent.Metadata) ||
+                    !foreignKey.Properties.Select(p => dependent.Property(p).OriginalValue).SequenceEqual(principalKey) ||
+                    !visited.Add(dependent.Entity))
                     continue;
 
-                ownedEntry.State = EntityState.Unchanged;
-                AcceptCurrentValues(ownedEntry);
-                KeepOwnedEntries(ownedEntry);
+                if (dependent.State == EntityState.Deleted)
+                {
+                    if (dependent.Entity is ISoftDelete)
+                        continue; // soft-deleted by SetSoftDeleteAuditProperties (it is one of its entries)
+
+                    dependent.State = EntityState.Unchanged;
+                    AcceptCurrentValues(dependent);
+                    KeepDependents(dependent, tracked, visited);
+                }
+                else if (dependent.State == EntityState.Modified)
+                {
+                    foreach (var property in foreignKey.Properties.Select(dependent.Property))
+                    {
+                        if (property.IsModified && property.CurrentValue == null)
+                        {
+                            property.CurrentValue = property.OriginalValue;
+                            property.IsModified = false;
+                        }
+                    }
+                }
             }
         }
     }

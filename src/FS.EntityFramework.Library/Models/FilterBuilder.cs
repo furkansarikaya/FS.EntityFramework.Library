@@ -359,6 +359,12 @@ public class FilterGroupBuilder
 /// This is the recommended way to build filters in application code.
 /// String-based <see cref="FilterBuilder"/> remains available for JSON/API deserialization scenarios.
 /// </para>
+/// <para>
+/// <b>Nested paths:</b> a lambda through a navigation (<c>p =&gt; p.Category.Name</c>) produces the dotted field
+/// <c>"Category.Name"</c>. Nested paths are disabled by default (<see cref="FilterOptions.Default"/>): such a filter
+/// matches nothing and such a sort is skipped. Enable them with <c>WithNestedFilterPaths()</c> or pass a
+/// <see cref="FilterOptions"/> with <see cref="FilterOptions.AllowNestedPaths"/> to <c>ApplyFilter</c>/<c>ApplySort</c>.
+/// </para>
 /// <example>
 /// <code>
 /// var filter = FilterBuilder&lt;Product&gt;.Create()

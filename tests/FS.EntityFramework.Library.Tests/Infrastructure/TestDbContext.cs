@@ -25,6 +25,7 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
     public DbSet<Gadget> Gadgets => Set<Gadget>();
     public DbSet<Animal> Animals => Set<Animal>();
     public DbSet<Warehouse> Warehouses => Set<Warehouse>();
+    public DbSet<ProductReview> ProductReviews => Set<ProductReview>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -41,11 +42,13 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
             b.ComplexProperty(o => o.BillingAddress);
             b.HasMany(o => o.Lines).WithOne().HasForeignKey(l => l.OrderId);
             b.HasMany(o => o.Notes).WithOne().HasForeignKey(n => n.OrderId);
+            b.HasMany(o => o.Comments).WithOne().HasForeignKey(c => c.OrderId);
             b.HasOne(o => o.Customer).WithMany(c => c.Orders).HasForeignKey(o => o.CustomerId);
             b.Ignore(o => o.DomainEvents);
         });
         modelBuilder.Entity<OrderLine>().HasMany(l => l.Tags).WithOne().HasForeignKey(t => t.OrderLineId);
         modelBuilder.Entity<LineTag>();
+        modelBuilder.Entity<ProductReview>().HasOne<Product>().WithMany().HasForeignKey(r => r.ProductId);
 
         modelBuilder.Entity<Animal>().HasQueryFilter("Tenant", a => a.Tenant == CurrentTenant);
         modelBuilder.Entity<Dog>();

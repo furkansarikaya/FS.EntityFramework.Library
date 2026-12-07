@@ -467,7 +467,7 @@ public interface IRepository<TEntity, in TKey>
     /// <param name="beforeCursor">Return items before this cursor value (for backward pagination). Used when <paramref name="afterCursor"/> is <see langword="null"/> or, for value-type cursors, the default value; a default <paramref name="beforeCursor"/> is ignored.</param>
     /// <param name="cursorSelector">Expression to select the cursor value from the entity.</param>
     /// <param name="predicate">Optional filter predicate.</param>
-    /// <param name="orderBy">Optional ordering function.</param>
+    /// <param name="orderBy">Optional ordering function; its primary sort should be by the cursor. "After" and "before" follow its direction: with <c>OrderByDescending</c>, "after" returns smaller cursor values. Default: the cursor ascending.</param>
     /// <param name="includes">Include expressions for related data.</param>
     /// <param name="disableTracking">Whether to disable change tracking.</param>
     /// <param name="cancellationToken">A token to cancel the asynchronous operation.</param>
@@ -494,7 +494,7 @@ public interface IRepository<TEntity, in TKey>
     /// <param name="beforeCursor">Return items before this cursor value (for backward pagination). Used when <paramref name="afterCursor"/> is <see langword="null"/> or, for value-type cursors, the default value; a default <paramref name="beforeCursor"/> is ignored.</param>
     /// <param name="cursorSelector">Expression to select the cursor value from the entity.</param>
     /// <param name="predicate">Optional filter predicate.</param>
-    /// <param name="orderBy">Optional ordering function.</param>
+    /// <param name="orderBy">Optional ordering function; its primary sort should be by the cursor. "After" and "before" follow its direction: with <c>OrderByDescending</c>, "after" returns smaller cursor values. Default: the cursor ascending.</param>
     /// <param name="cancellationToken">A token to cancel the asynchronous operation.</param>
     /// <returns>A cursor-paginated result with projected items.</returns>
     Task<ICursorPaginate<TResult, TCursor>> GetCursorPagedAsync<TResult, TCursor>(

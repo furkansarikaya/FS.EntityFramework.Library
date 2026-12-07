@@ -250,19 +250,20 @@ public sealed class BaseRepositoryQueryTests : IDisposable
     }
 
     [Fact]
-    public void Specification_rejects_a_second_sort_key_instead_of_replacing_the_first()
+    public async Task Specification_sort_key_last_call_wins_and_clears_the_other_direction()
     {
-        // Regression: setting both directions was accepted and the query silently sorted by the descending key only
-        var asc = Assert.Throws<InvalidOperationException>(() => new BothOrdersSpec(ascendingFirst: true));
-        Assert.Equal(
-            "BothOrdersSpec already orders by an ascending key; a specification has a single sort key, so ApplyOrderByDescending " +
-            "cannot be combined with ApplyOrderBy. Use DomainSpecification<T> (AddOrderBy/AddOrderByDescending, which chain as ThenBy) " +
-            "for multi-column ordering.", asc.Message);
-        var desc = Assert.Throws<InvalidOperationException>(() => new BothOrdersSpec(ascendingFirst: false));
-        Assert.StartsWith("BothOrdersSpec already orders by a descending key;", desc.Message);
+        // 10.x kept both keys and the query silently sorted by the descending one; 26b3e07 threw. Now the last call
+        // wins, so a constructor default can be switched by a later call.
+        var descLast = new BothOrdersSpec(ascendingFirst: true);
+        var ascLast = new BothOrdersSpec(ascendingFirst: false);
 
-        // Replacing a key with the same direction is still allowed
-        Assert.NotNull(new AllByStockSpec());
+        Assert.Null(descLast.OrderBy);
+        Assert.NotNull(descLast.OrderByDescending);
+        Assert.NotNull(ascLast.OrderBy);
+        Assert.Null(ascLast.OrderByDescending);
+
+        Assert.Equal(["Gamma", "Beta", "Alpha"], (await _products.GetAsync(descLast, Ct)).Select(p => p.Name));
+        Assert.Equal([0, 5, 10], (await _products.GetAsync(ascLast, Ct)).Select(p => p.Stock));
     }
 
     // ===== specifications used above =====

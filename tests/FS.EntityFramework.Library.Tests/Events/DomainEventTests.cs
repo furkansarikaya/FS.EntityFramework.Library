@@ -55,6 +55,27 @@ public sealed class DomainEventTests
     }
 
     [Fact]
+    public async Task Events_are_dispatched_one_after_another_in_raise_order()
+    {
+        // Deterministic gates, no waiting: the first handler blocks until the test releases it. Sequential dispatch
+        // cannot start the next event's handler before that; a parallel dispatch would already have run them.
+        var gate = new DispatchGate();
+        using var host = DefaultHost();
+        host.Root.GetRequiredService<GateHolder>().Gate = gate;
+        host.Db.Orders.Add(PlacedOrder());
+
+        var save = host.Db.SaveChangesAsync(Ct);
+        await gate.Started.Task; // the first handler is running (completion source, not a timer)
+
+        Assert.Equal(["placed-started"], host.Events.Entries); // no later event's handler ran
+        Assert.False(save.IsCompleted);
+
+        gate.Release.SetResult();
+        await save;
+        Assert.Equal(["placed-started", "placed:E-1", "line:1x2", "line:2x3"], host.Events.Entries);
+    }
+
+    [Fact]
     public async Task Handler_exceptions_are_isolated_and_do_not_fail_the_save()
     {
         using var host = DefaultHost(e => e

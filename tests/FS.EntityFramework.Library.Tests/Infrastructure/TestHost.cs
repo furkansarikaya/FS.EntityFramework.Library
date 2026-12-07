@@ -88,6 +88,7 @@ internal static class TestHost
         collection.AddLogging();
         collection.AddSingleton<TimeProvider>(time);
         collection.AddSingleton(new EventLog());
+        collection.AddSingleton(new GateHolder());
         collection.AddDbContext<TestDbContext>(o => o.UseSqlite(connection).AddInterceptors(commands));
         collection.AddScoped<DbContext>(sp => sp.GetRequiredService<TestDbContext>());
         services?.Invoke(collection);

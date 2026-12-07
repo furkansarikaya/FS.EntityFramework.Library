@@ -36,9 +36,62 @@ public sealed class FilterTranslationTests : IDisposable
     [InlineData("ReleasedAt", "gte", "2030-01-15", new[] { 3 })]
     [InlineData("AvailableFrom", "eq", "2030-02-01", new[] { 3 })]
     [InlineData("ExternalId", "eq", "aaaaaaaa-0000-4000-8000-000000000001", new[] { 1 })]
-    [InlineData("Category.Name", "eq", "Toys", new[] { 2 })]
-    public async Task Typed_values_and_navigation_paths_translate_to_sql(string field, string op, string value, int[] expected) =>
+    public async Task Typed_values_translate_to_sql(string field, string op, string value, int[] expected) =>
         Assert.Equal(expected, await Query(new FilterModel { Filters = [new FilterItem { Field = field, Operator = op, Value = value }] }));
+
+    [Fact]
+    public async Task Filter_values_are_sent_as_parameters_not_sql_literals()
+    {
+        // Regression (G2): values were Expression.Constant, i.e. SQL literals: every distinct value compiled a new
+        // query and a new server plan, and the values were in the SQL text
+        async Task<(List<int> Ids, string Sql)> Run(FilterModel filter)
+        {
+            _host.Commands.Reset();
+            var ids = await Query(filter);
+            return (ids, Assert.Single(_host.Commands.Commands));
+        }
+
+        FilterModel Where(string field, string op, string value) =>
+            new() { Filters = [new FilterItem { Field = field, Operator = op, Value = value }] };
+
+        var alpha = await Run(Where("Name", "eq", "Alpha"));
+        var beta = await Run(Where("Name", "eq", "Beta"));
+        Assert.Equal([1], alpha.Ids);
+        Assert.Equal([2], beta.Ids);
+        Assert.DoesNotContain("Alpha", alpha.Sql);
+        Assert.Contains("@", alpha.Sql);
+        Assert.Equal(alpha.Sql, beta.Sql); // one query shape for every value
+
+        var stock = await Run(Where("Stock", "gt", "4"));
+        Assert.Equal([1, 3], stock.Ids);
+        Assert.DoesNotContain("> 4", stock.Sql);
+        Assert.Contains("> @", stock.Sql);
+
+        var set = await Run(Where("Name", "in", "Alpha,Gamma"));
+        var notIn = await Run(Where("Id", "notin", "1,2,3"));
+        Assert.Equal([1, 3], set.Ids);
+        Assert.Equal([4], notIn.Ids);
+        Assert.DoesNotContain("Gamma", set.Sql);
+        Assert.Contains("@", set.Sql);
+
+        var search = await Run(new FilterModel { SearchTerm = "first" });
+        Assert.Equal([1], search.Ids);
+        Assert.DoesNotContain("first", search.Sql);
+    }
+
+    [Fact]
+    public async Task Parameterized_string_patterns_match_wildcard_characters_literally()
+    {
+        _host.Db.Products.AddRange(new Product { Id = 10, Name = "50%_off" }, new Product { Id = 11, Name = "50xxoff" });
+        await _host.Db.SaveChangesAsync(Ct);
+
+        FilterModel Where(string op, string value) => new() { Filters = [new FilterItem { Field = "Name", Operator = op, Value = value }] };
+
+        Assert.Equal([10], await Query(Where("contains", "%_")));
+        Assert.Equal([10], await Query(Where("startswith", "50%")));
+        Assert.Equal([10], await Query(Where("endswith", "_off")));
+        Assert.Equal([10, 11], await Query(Where("startswith", "50")));
+    }
 
     [Fact]
     public async Task Groups_and_search_translate_to_sql()
@@ -76,7 +129,8 @@ public sealed class FilterTranslationTests : IDisposable
         };
 
         var names = await _host.Db.Products.ApplySort(model).Select(p => p.Name).ToListAsync(Ct);
-        var byCategory = await _host.Db.Products.ApplySort(new FilterModel { Sorts = [new SortItem("Category.Name", SortDirection.Descending), new SortItem("Name", SortDirection.Descending)] })
+        var byCategory = await _host.Db.Products.ApplySort(new FilterModel { Sorts = [new SortItem("Category.Name", SortDirection.Descending), new SortItem("Name", SortDirection.Descending)] },
+                new FilterOptions { AllowNestedPaths = true })
             .Select(p => p.Name).ToListAsync(Ct);
 
         Assert.Equal(["Alpha", "Gamma", "Beta"], names);

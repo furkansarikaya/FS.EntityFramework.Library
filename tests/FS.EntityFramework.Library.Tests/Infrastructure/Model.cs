@@ -51,6 +51,9 @@ public class Customer : BaseEntity<long>
     public string Name { get; set; } = string.Empty;
     public string? Email { get; set; }
     public List<Order> Orders { get; set; } = [];
+
+    /// <summary>A get-only CLR property: not mapped by EF Core.</summary>
+    public string Display => $"{Name} <{Email}>";
 }
 
 /// <summary>Value object, mapped as an owned type (ShippingAddress) and as a complex property (BillingAddress).</summary>
@@ -75,7 +78,12 @@ public sealed class Address : ValueObject
 /// <summary>Guid aggregate root (v7 id from its constructor), soft-deletable, tenant-filtered, raises domain events.</summary>
 public class Order : AggregateRoot, ISoftDelete
 {
-    public Order()
+    /// <summary>Deterministic: the v7 identifier's timestamp is the tests' fixed start time, not the system clock.</summary>
+    public Order() : base(TestHost.Start)
+    {
+    }
+
+    public Order(DateTimeOffset createdAt) : base(createdAt)
     {
     }
 
@@ -90,6 +98,7 @@ public class Order : AggregateRoot, ISoftDelete
     public Customer? Customer { get; set; }
     public List<OrderLine> Lines { get; set; } = [];
     public List<OrderNote> Notes { get; set; } = [];
+    public List<OrderComment> Comments { get; set; } = [];
     public Address? ShippingAddress { get; set; }
     public Address BillingAddress { get; set; } = new(string.Empty, string.Empty);
 
@@ -127,6 +136,23 @@ public class LineTag : BaseEntity<int>
 public class OrderNote : BaseEntity<int>
 {
     public Guid OrderId { get; set; }
+    public string Text { get; set; } = string.Empty;
+}
+
+/// <summary>Soft-deletable dependent of Order (required relationship).</summary>
+public class OrderComment : BaseEntity<int>, ISoftDelete
+{
+    public Guid OrderId { get; set; }
+    public string Text { get; set; } = string.Empty;
+    public bool IsDeleted { get; set; }
+    public DateTime? DeletedAt { get; set; }
+    public string? DeletedBy { get; set; }
+}
+
+/// <summary>Dependent of Product through an optional relationship (EF Core sets its key to null on Remove).</summary>
+public class ProductReview : BaseEntity<int>
+{
+    public int? ProductId { get; set; }
     public string Text { get; set; } = string.Empty;
 }
 
