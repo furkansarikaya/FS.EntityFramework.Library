@@ -70,7 +70,7 @@ Notes:
 - Read methods that return lists are untracked by default (`disableTracking: true`); `GetByIdAsync` is tracked by
   default. Pass `disableTracking: false` to track the results.
 - `UpdateAsync(entity)` marks the whole entity `Modified` (every column is written).
-- `DeleteAsync` on an `ISoftDelete` entity is a soft delete when the audit interceptor is configured; see
+- `DeleteAsync` on an `ISoftDelete` entity is a soft delete when `WithSoftDelete()` or `WithAudit()` is configured; see
   [Soft delete](soft-delete.md). `BulkDeleteAsync` loads the matching rows and deletes them through the change tracker
   (soft for `ISoftDelete`), it is not an `ExecuteDelete`.
 - `SingleOrDefaultAsync` throws when more than one row matches.

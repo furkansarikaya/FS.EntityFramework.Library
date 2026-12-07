@@ -2,6 +2,7 @@ using FS.EntityFramework.Library.Infrastructure;
 using FS.EntityFramework.Library.Interceptors;
 using FS.EntityFramework.Library.ValueGeneration;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -42,6 +43,18 @@ internal sealed class FSDbContextOptionsConfiguration<TContext>(IReadOnlySet<Typ
         var interceptors = optionsBuilder.Options.FindExtension<CoreOptionsExtension>()?.Interceptors;
         if (interceptors == null || !interceptors.Any(i => i is ScopedSaveChangesInterceptor))
             optionsBuilder.AddInterceptors(SaveChangesInterceptor);
+
+        // Singleton WithInterceptor<T>() interceptors, right after the bridge, unless the application added one of
+        // the same type itself (scoped and transient ones are run by the bridge)
+        foreach (var registration in serviceProvider.GetServices<FSInterceptorRegistration>())
+        {
+            if (registration.Lifetime != ServiceLifetime.Singleton || registration.ContextType != typeof(TContext))
+                continue;
+
+            var current = optionsBuilder.Options.FindExtension<CoreOptionsExtension>()?.Interceptors;
+            if (current == null || !current.Any(i => i.GetType() == registration.InterceptorType))
+                optionsBuilder.AddInterceptors((IInterceptor)serviceProvider.GetRequiredService(registration.InterceptorType));
+        }
 
         // Per-context state reset for pooled contexts
         if (optionsBuilder.Options.FindExtension<FSContextOptionsExtension>() == null)

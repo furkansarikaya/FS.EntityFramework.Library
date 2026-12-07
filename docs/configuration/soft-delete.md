@@ -1,7 +1,7 @@
 # Soft delete
 
-An entity that implements `ISoftDelete` is never physically deleted by `Remove()` or `repository.DeleteAsync()`.
-Instead the row is flagged and hidden from queries.
+With soft delete configured, an entity that implements `ISoftDelete` is never physically deleted by `Remove()` or
+`repository.DeleteAsync()`. Instead the row is flagged and hidden from queries.
 
 ```csharp
 using FS.EntityFramework.Library.Common;
@@ -22,9 +22,21 @@ Two parts work together:
 | Part | What it does | How to turn it on |
 |---|---|---|
 | Query filter | Hides rows with `IsDeleted = true` from every query | `modelBuilder.ApplySoftDeleteQueryFilters()`, or `FSDbContext` + `WithSoftDelete()` |
-| Delete conversion | Turns a `Deleted` entity into an update of `IsDeleted`, `DeletedAt`, `DeletedBy` | the audit interceptor: `WithAudit().Using…()` |
+| Delete conversion | Turns a `Deleted` entity into an update of `IsDeleted`, `DeletedAt`, `DeletedBy` | `WithSoftDelete()`, or `WithAudit().Using…()` |
 
-Without the audit interceptor, `DeleteAsync` physically deletes the row even for `ISoftDelete` entities.
+The three columns belong to `ISoftDelete`. `DeletedAt` comes from the registered `TimeProvider` (UTC). `DeletedBy` is
+the audit user, so it is filled only when audit is configured:
+
+| Configuration | `Remove()` of an `ISoftDelete` entity | `DeletedBy` | Query filter added by the library |
+|---|---|---|---|
+| `WithSoftDelete()` and `WithAudit()` | soft delete | the audit user | yes (`FSDbContext`) |
+| `WithSoftDelete()` only | soft delete | `null` | yes (`FSDbContext`) |
+| `WithAudit()` only | soft delete (as in 10.x) | the audit user | no: call `ApplySoftDeleteQueryFilters()` |
+| neither | physical delete | — | no |
+
+In every combination that converts deletes, loaded dependents are kept (see below), `HardDeleteAsync` still deletes
+physically, and the conversion runs once (audit converts first when both are configured). In 10.x the conversion lived
+only in the audit interceptor, so `WithSoftDelete()` without `WithAudit()` deleted `ISoftDelete` rows physically.
 
 ## Applying the filter
 

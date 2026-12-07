@@ -10,12 +10,24 @@ namespace FS.EntityFramework.Library.Tests.SoftDelete;
 /// dependents at once (Deleted for required relationships, key set to null for optional ones); the soft delete undoes
 /// that. Dependents that implement ISoftDelete and were cascaded to Deleted are soft-deleted with the principal.
 /// </summary>
-public sealed class SoftDeleteDependentsTests : IDisposable
+/// <remarks>
+/// Runs for every configuration that converts deletes: audit only, soft delete only (no user: DeletedBy stays null),
+/// and both.
+/// </remarks>
+public abstract class SoftDeleteDependentsTests : IDisposable
 {
-    private readonly TestHarness _host = TestHost.Build(b => b.WithAudit().UsingStaticUser("alice"));
+    private readonly TestHarness _host;
+    private readonly string? _user;
 
-    public SoftDeleteDependentsTests()
+    protected SoftDeleteDependentsTests(bool audit, bool softDelete)
     {
+        _user = audit ? "alice" : null;
+        _host = TestHost.Build(b =>
+        {
+            if (audit) b.WithAudit().UsingStaticUser("alice");
+            if (softDelete) b.WithSoftDelete();
+        });
+
         var db = _host.FreshContext();
         DomainRepositoryTests.SeedOrders(db);
         var a1 = db.Orders.Single(o => o.Number == "A-1");
@@ -82,7 +94,7 @@ public sealed class SoftDeleteDependentsTests : IDisposable
 
         var comments = await _host.FreshContext().Set<OrderComment>().IncludeDeleted().OrderBy(c => c.Text).ToListAsync(Ct);
         Assert.Equal(2, comments.Count);
-        Assert.All(comments, c => Assert.Equal((true, "alice", TestHost.Start.UtcDateTime), (c.IsDeleted, c.DeletedBy, c.DeletedAt)));
+        Assert.All(comments, c => Assert.Equal((true, _user, TestHost.Start.UtcDateTime), (c.IsDeleted, c.DeletedBy, c.DeletedAt)));
     }
 
     [Fact]
@@ -131,3 +143,9 @@ public sealed class SoftDeleteDependentsTests : IDisposable
         Assert.Equal(0, await fresh.Set<OrderComment>().IncludeDeleted().CountAsync(Ct));
     }
 }
+
+public sealed class SoftDeleteDependentsWithAuditTests() : SoftDeleteDependentsTests(audit: true, softDelete: false);
+
+public sealed class SoftDeleteDependentsWithoutAuditTests() : SoftDeleteDependentsTests(audit: false, softDelete: true);
+
+public sealed class SoftDeleteDependentsWithAuditAndSoftDeleteTests() : SoftDeleteDependentsTests(audit: true, softDelete: true);

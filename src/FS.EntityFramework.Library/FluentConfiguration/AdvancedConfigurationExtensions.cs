@@ -1,5 +1,7 @@
 using FS.EntityFramework.Library.Diagnostics;
+using FS.EntityFramework.Library.Interceptors;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace FS.EntityFramework.Library.FluentConfiguration;
 
@@ -22,8 +24,16 @@ public static class AdvancedConfigurationExtensions
     }
 
     /// <summary>
-    /// Configures soft delete functionality with global query filters
+    /// Configures soft delete: the global query filter that hides soft-deleted <c>ISoftDelete</c> entities, and the
+    /// conversion of their deletes into soft deletes on save (<c>IsDeleted</c>, <c>DeletedAt</c> from the registered
+    /// <see cref="TimeProvider"/>), with or without <c>WithAudit()</c>.
     /// </summary>
+    /// <remarks>
+    /// <c>DeletedBy</c> is the audit user, so it is set only when <c>WithAudit()</c> is configured too; with soft delete
+    /// alone it stays <see langword="null"/>. <c>WithAudit()</c> without <c>WithSoftDelete()</c> still converts deletes
+    /// (as in 10.x) but adds no query filter. Loaded dependents are kept, <c>HardDeleteAsync</c> still deletes
+    /// physically, in every combination.
+    /// </remarks>
     /// <param name="builder">The FS.EntityFramework builder</param>
     /// <returns>The builder for method chaining</returns>
     public static IFSEntityFrameworkBuilder WithSoftDelete(this IFSEntityFrameworkBuilder builder)
@@ -33,6 +43,9 @@ public static class AdvancedConfigurationExtensions
         
         // Register a service that will be used to apply soft delete configuration automatically
         builder.Services.AddScoped<ISoftDeleteSetup, SoftDeleteSetup>();
+
+        // Deletes of ISoftDelete entities become soft deletes also without WithAudit() (run by the save bridge)
+        builder.Services.TryAddSingleton<SoftDeleteInterceptor>();
         
         return builder;
     }

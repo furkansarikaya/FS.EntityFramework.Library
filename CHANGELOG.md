@@ -100,6 +100,20 @@ All four packages are released together as 11.0.0:
   `IRepository<TEntity, TKey>`) are left to the container, which used to dispose them a second time.
   `DomainUnitOfWork.Dispose()` no longer disposes the injected `IUnitOfWork`. Migration: if you
   create a context with `new` and hand it to `new UnitOfWork(context, sp)`, dispose the context yourself.
+- **`WithSoftDelete()` converts deletes without `WithAudit()`.** Before: the delete → soft delete conversion ran only
+  in the audit interceptor, so with `WithSoftDelete()` alone `Remove()`/`DeleteAsync()` of an `ISoftDelete` entity
+  deleted the row physically. Now `WithSoftDelete()` converts it (`IsDeleted`, `DeletedAt` from `TimeProvider`;
+  `DeletedBy` stays `null` without audit). Audit only, both, and neither are unchanged. Migration: use
+  `HardDeleteAsync` where a physical delete is intended.
+- **`WithInterceptor<T>()` attaches the interceptor, and `T` must be an `IInterceptor`.** Before: it only registered
+  `T` in DI and the interceptor never ran. Now scoped/transient save changes interceptors run through the library's
+  bridge after the library's interceptors, and singletons of any kind are added to the options; a scoped or transient
+  `T` that is not only an `ISaveChangesInterceptor` throws `ArgumentException`. Migration: register command,
+  connection and transaction interceptors with `ServiceLifetime.Singleton`.
+- **`WithAutoTransactions()`, `WithTransactionTimeout()` and `TransactionOptions` are removed.** They only filled
+  `IOptions<TransactionOptions>`, which nothing read. Migration: delete the calls; use `ExecuteInTransactionAsync` /
+  `BeginTransactionAsync` (or `Database.BeginTransactionAsync(isolationLevel)`) and the provider's command timeout
+  option.
 - **Binary compatibility.** Constructors gained a trailing optional `TimeProvider? timeProvider = null`
   (`AuditInterceptor`, `BaseRepository<TEntity, TKey>`). Recompile against 11.0.0; source is unchanged.
 
@@ -223,6 +237,8 @@ SQL Server) and covered by a regression test:
   validated per segment as Unicode identifiers (max 256 characters), case-insensitively, and ambiguous names are rejected.
 - `ValueObject.GetHashCode()` threw "Sequence contains no elements" for a value object without components (now 0).
 - `FSDbContext` applied the soft delete configuration twice per model build.
+- `WithSoftDelete()` without `WithAudit()` physically deleted `ISoftDelete` rows (see Breaking changes).
+- `WithInterceptor<T>()` never attached the interceptor to the context (see Breaking changes).
 - `And`/`Or` dropped the operands' `AdditionalCriteria`, which silently widened the filter.
 - Every `DomainEvent.EventId` timestamp differed from `OccurredOn` by a few ticks.
 - `ApplySoftDeleteQueryFilters(null)` threw `NullReferenceException` (now `ArgumentNullException`).
@@ -244,8 +260,22 @@ SQL Server) and covered by a regression test:
 - `IAuditConfigurationBuilder.UsingHttpContext(string)` from the core package (now an extension method in
   `FS.EntityFramework.Library.AspNetCore`).
 - Package dependencies `Microsoft.AspNetCore.Http` and `Microsoft.AspNetCore.Http.Abstractions`.
+- `TransactionOptions`, `TransactionConfigurationExtensions.WithAutoTransactions(isolationLevel)` and
+  `WithTransactionTimeout(timeout)`: they never had an effect (see Breaking changes).
 - The Information log line "Domain events configured with dispatcher: X" written by `Complete()`; use
   `IDomainEventsConfigurationInfo` at runtime.
+
+## [10.0.5] - 2026-04-02
+
+### Changed
+
+- Dependency `Microsoft.EntityFrameworkCore` 10.0.3 → 10.0.5; `FS.EntityFramework.Library.GuidV7` and
+  `.UlidGenerator` reference core 10.0.5. No source changes since 10.0.3.
+
+## [10.0.4]
+
+No 10.0.4 was built from this repository: the version went from 10.0.3 straight to 10.0.5. The entry exists so the
+gap is explained.
 
 ## [10.0.3] - 2026-02-12
 

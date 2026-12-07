@@ -20,9 +20,9 @@
 
 ## Common surprises
 
-**Soft-deleted rows are physically deleted.** The conversion from delete to update is done by the audit interceptor:
-configure `WithAudit().Using…()`. The query filter alone (`ApplySoftDeleteQueryFilters()`/`WithSoftDelete()`) only
-hides rows.
+**Soft-deleted rows are physically deleted.** Neither `WithSoftDelete()` nor `WithAudit()` is configured, so nothing
+converts the delete into an update. `ApplySoftDeleteQueryFilters()` alone only hides rows. Configure
+`WithSoftDelete()` (and `WithAudit()` if you need `DeletedBy`). See [Soft delete](configuration/soft-delete.md).
 
 **Soft-deleted rows still appear in queries.** The query filter is not applied. Call
 `modelBuilder.ApplySoftDeleteQueryFilters()` in `OnModelCreating`, or derive from `FSDbContext` and call

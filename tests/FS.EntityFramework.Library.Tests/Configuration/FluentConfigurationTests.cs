@@ -64,20 +64,15 @@ public sealed class FluentConfigurationTests
     }
 
     [Fact]
-    public void Transaction_options_are_configured()
+    public void The_transaction_options_that_never_had_an_effect_are_gone()
     {
-        var services = new ServiceCollection();
-        services.AddFSEntityFramework<TestDbContext>()
-            .WithAutoTransactions(IsolationLevel.Serializable)
-            .WithTransactionTimeout(TimeSpan.FromSeconds(42));
-        using var provider = services.BuildServiceProvider();
+        // WithAutoTransactions/WithTransactionTimeout only filled TransactionOptions, which nothing read (removed in 11.0)
+        var library = typeof(IFSEntityFrameworkBuilder).Assembly;
 
-        var options = provider.GetRequiredService<IOptions<TransactionOptions>>().Value;
-
-        Assert.True(options.EnableAutoTransactions);
-        Assert.Equal(IsolationLevel.Serializable, options.DefaultIsolationLevel);
-        Assert.Equal(TimeSpan.FromSeconds(42), options.DefaultTimeout);
-        Assert.Equal(TimeSpan.FromMinutes(2), new TransactionOptions().DefaultTimeout);
+        Assert.Null(library.GetType("FS.EntityFramework.Library.FluentConfiguration.TransactionOptions"));
+        Assert.Null(library.GetType("FS.EntityFramework.Library.FluentConfiguration.TransactionConfigurationExtensions"));
+        Assert.DoesNotContain(library.GetExportedTypes().SelectMany(t => t.GetMethods()),
+            m => m.Name is "WithAutoTransactions" or "WithTransactionTimeout");
     }
 
     [Fact]

@@ -1,13 +1,16 @@
 using FS.EntityFramework.Library.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace FS.EntityFramework.Library.Interceptors;
 
 /// <summary>
 /// Stateless bridge that <c>Build()</c> adds once to the context options. On every call it resolves the library's
-/// scoped interceptors (<see cref="AuditInterceptor"/>, <see cref="DomainEventInterceptor"/>,
-/// <see cref="IdGenerationInterceptor"/>, including registered subclasses) and forwards every
+/// interceptors (<see cref="AuditInterceptor"/>, <see cref="SoftDeleteInterceptor"/>,
+/// <see cref="DomainEventInterceptor"/>, <see cref="IdGenerationInterceptor"/>, including registered subclasses) and
+/// the scoped or transient interceptors registered with <c>WithInterceptor&lt;T&gt;()</c>, and forwards every
 /// <see cref="ISaveChangesInterceptor"/> member to them. One instance can therefore live in pooled or singleton
 /// options without capturing scoped services.
 /// </summary>
@@ -20,26 +23,73 @@ namespace FS.EntityFramework.Library.Interceptors;
 /// </para>
 /// <para>
 /// Order: the synchronous <c>SaveChanges()</c> runs the domain event interceptor first, so when synchronous dispatch
-/// is refused the library has changed nothing (no audit values, no soft delete conversion); then audit, then ID
-/// generation. The asynchronous save runs audit, domain events, ID generation (as in 10.x). The other members are
-/// forwarded in the order audit, domain events, ID generation. The bridge runs at the position of the library in the
+/// is refused the library has changed nothing (no audit values, no soft delete conversion); then audit, soft delete,
+/// ID generation. The asynchronous save runs audit, soft delete, domain events, ID generation (as in 10.x). The other
+/// members are forwarded in the order audit, soft delete, domain events, ID generation. Scoped and transient
+/// <c>WithInterceptor&lt;T&gt;()</c> interceptors run after the library's, in registration order, for every member;
+/// one whose type is already among the context's own interceptors (added in <c>AddDbContext</c> or
+/// <c>OnConfiguring</c>) is skipped, so it never runs twice. The bridge runs at the position of the library in the
 /// context's interceptor list: after the interceptors added in the <c>AddDbContext</c> options action, before those
 /// added in <c>OnConfiguring</c>.
 /// </para>
 /// </remarks>
 internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
 {
-    private static (AuditInterceptor? Audit, DomainEventInterceptor? Events, IdGenerationInterceptor? Ids) Resolve(in ContextServices services) =>
-        (services.Get<AuditInterceptor>(), services.Get<DomainEventInterceptor>(), services.Get<IdGenerationInterceptor>());
+    /// <summary>The interceptors for one call, in the order of the asynchronous save and the other members.</summary>
+    private static List<ISaveChangesInterceptor> Resolve(in ContextServices services, DbContext? context) =>
+        Resolve(services, context, synchronousSaving: false);
+
+    private static List<ISaveChangesInterceptor> Resolve(in ContextServices services, DbContext? context, bool synchronousSaving)
+    {
+        var list = new List<ISaveChangesInterceptor>(4);
+        if (services.Services == null)
+            return list;
+
+        var audit = services.Get<AuditInterceptor>();
+        var softDelete = services.Get<SoftDeleteInterceptor>();
+        var events = services.Get<DomainEventInterceptor>();
+        var ids = services.Get<IdGenerationInterceptor>();
+
+        if (synchronousSaving && events != null) list.Add(events);
+        if (audit != null) list.Add(audit);
+        if (softDelete != null) list.Add(softDelete);
+        if (!synchronousSaving && events != null) list.Add(events);
+        if (ids != null) list.Add(ids);
+
+        AddApplicationInterceptors(services.Services, context, list);
+        return list;
+    }
+
+    /// <summary>
+    /// Adds the scoped and transient <c>WithInterceptor&lt;T&gt;()</c> interceptors for the context's type, except
+    /// those whose type the context options already contain.
+    /// </summary>
+    private static void AddApplicationInterceptors(IServiceProvider services, DbContext? context, List<ISaveChangesInterceptor> list)
+    {
+        if (context == null)
+            return;
+
+        IEnumerable<IInterceptor>? configured = null;
+        foreach (var registration in services.GetServices<FSInterceptorRegistration>())
+        {
+            if (registration.Lifetime == ServiceLifetime.Singleton || !registration.ContextType.IsInstanceOfType(context))
+                continue;
+
+            configured ??= context.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.Interceptors ?? [];
+            if (configured.Any(i => i.GetType() == registration.InterceptorType))
+                continue;
+
+            if (services.GetService(registration.InterceptorType) is ISaveChangesInterceptor interceptor)
+                list.Add(interceptor);
+        }
+    }
 
     /// <inheritdoc />
     public InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
     {
         using var services = DbContextServiceScopes.Acquire(eventData.Context);
-        var (audit, events, ids) = Resolve(services);
-        if (events != null) result = events.SavingChanges(eventData, result);
-        if (audit != null) result = audit.SavingChanges(eventData, result);
-        if (ids != null) result = ids.SavingChanges(eventData, result);
+        foreach (var interceptor in Resolve(services, eventData.Context, synchronousSaving: true))
+            result = interceptor.SavingChanges(eventData, result);
         return result;
     }
 
@@ -48,10 +98,8 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
         DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
     {
         await using var services = DbContextServiceScopes.Acquire(eventData.Context);
-        var (audit, events, ids) = Resolve(services);
-        if (audit != null) result = await audit.SavingChangesAsync(eventData, result, cancellationToken);
-        if (events != null) result = await events.SavingChangesAsync(eventData, result, cancellationToken);
-        if (ids != null) result = await ids.SavingChangesAsync(eventData, result, cancellationToken);
+        foreach (var interceptor in Resolve(services, eventData.Context))
+            result = await interceptor.SavingChangesAsync(eventData, result, cancellationToken);
         return result;
     }
 
@@ -59,10 +107,8 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
     public int SavedChanges(SaveChangesCompletedEventData eventData, int result)
     {
         using var services = DbContextServiceScopes.Acquire(eventData.Context);
-        var (audit, events, ids) = Resolve(services);
-        if (audit != null) result = audit.SavedChanges(eventData, result);
-        if (events != null) result = events.SavedChanges(eventData, result);
-        if (ids != null) result = ids.SavedChanges(eventData, result);
+        foreach (var interceptor in Resolve(services, eventData.Context))
+            result = interceptor.SavedChanges(eventData, result);
         return result;
     }
 
@@ -71,10 +117,8 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
         SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
     {
         await using var services = DbContextServiceScopes.Acquire(eventData.Context);
-        var (audit, events, ids) = Resolve(services);
-        if (audit != null) result = await audit.SavedChangesAsync(eventData, result, cancellationToken);
-        if (events != null) result = await events.SavedChangesAsync(eventData, result, cancellationToken);
-        if (ids != null) result = await ids.SavedChangesAsync(eventData, result, cancellationToken);
+        foreach (var interceptor in Resolve(services, eventData.Context))
+            result = await interceptor.SavedChangesAsync(eventData, result, cancellationToken);
         return result;
     }
 
@@ -82,50 +126,40 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
     public void SaveChangesFailed(DbContextErrorEventData eventData)
     {
         using var services = DbContextServiceScopes.Acquire(eventData.Context);
-        var (audit, events, ids) = Resolve(services);
-        audit?.SaveChangesFailed(eventData);
-        events?.SaveChangesFailed(eventData);
-        ids?.SaveChangesFailed(eventData);
+        foreach (var interceptor in Resolve(services, eventData.Context))
+            interceptor.SaveChangesFailed(eventData);
     }
 
     /// <inheritdoc />
     public async Task SaveChangesFailedAsync(DbContextErrorEventData eventData, CancellationToken cancellationToken = default)
     {
         await using var services = DbContextServiceScopes.Acquire(eventData.Context);
-        var (audit, events, ids) = Resolve(services);
-        if (audit != null) await audit.SaveChangesFailedAsync(eventData, cancellationToken);
-        if (events != null) await events.SaveChangesFailedAsync(eventData, cancellationToken);
-        if (ids != null) await ids.SaveChangesFailedAsync(eventData, cancellationToken);
+        foreach (var interceptor in Resolve(services, eventData.Context))
+            await interceptor.SaveChangesFailedAsync(eventData, cancellationToken);
     }
 
     /// <inheritdoc />
     public void SaveChangesCanceled(DbContextEventData eventData)
     {
         using var services = DbContextServiceScopes.Acquire(eventData.Context);
-        var (audit, events, ids) = Resolve(services);
-        audit?.SaveChangesCanceled(eventData);
-        events?.SaveChangesCanceled(eventData);
-        ids?.SaveChangesCanceled(eventData);
+        foreach (var interceptor in Resolve(services, eventData.Context))
+            interceptor.SaveChangesCanceled(eventData);
     }
 
     /// <inheritdoc />
     public async Task SaveChangesCanceledAsync(DbContextEventData eventData, CancellationToken cancellationToken = default)
     {
         await using var services = DbContextServiceScopes.Acquire(eventData.Context);
-        var (audit, events, ids) = Resolve(services);
-        if (audit != null) await audit.SaveChangesCanceledAsync(eventData, cancellationToken);
-        if (events != null) await events.SaveChangesCanceledAsync(eventData, cancellationToken);
-        if (ids != null) await ids.SaveChangesCanceledAsync(eventData, cancellationToken);
+        foreach (var interceptor in Resolve(services, eventData.Context))
+            await interceptor.SaveChangesCanceledAsync(eventData, cancellationToken);
     }
 
     /// <inheritdoc />
     public InterceptionResult ThrowingConcurrencyException(ConcurrencyExceptionEventData eventData, InterceptionResult result)
     {
         using var services = DbContextServiceScopes.Acquire(eventData.Context);
-        var (audit, events, ids) = Resolve(services);
-        if (audit != null) result = audit.ThrowingConcurrencyException(eventData, result);
-        if (events != null) result = events.ThrowingConcurrencyException(eventData, result);
-        if (ids != null) result = ids.ThrowingConcurrencyException(eventData, result);
+        foreach (var interceptor in Resolve(services, eventData.Context))
+            result = interceptor.ThrowingConcurrencyException(eventData, result);
         return result;
     }
 
@@ -134,10 +168,18 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
         ConcurrencyExceptionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
     {
         await using var services = DbContextServiceScopes.Acquire(eventData.Context);
-        var (audit, events, ids) = Resolve(services);
-        if (audit != null) result = await audit.ThrowingConcurrencyExceptionAsync(eventData, result, cancellationToken);
-        if (events != null) result = await events.ThrowingConcurrencyExceptionAsync(eventData, result, cancellationToken);
-        if (ids != null) result = await ids.ThrowingConcurrencyExceptionAsync(eventData, result, cancellationToken);
+        foreach (var interceptor in Resolve(services, eventData.Context))
+            result = await interceptor.ThrowingConcurrencyExceptionAsync(eventData, result, cancellationToken);
         return result;
     }
 }
+
+/// <summary>
+/// One <c>WithInterceptor&lt;T&gt;()</c> registration (a singleton descriptor per call). Singleton interceptors are
+/// added to the context options by <c>FSDbContextOptionsConfiguration</c>; scoped and transient ones (save changes
+/// interceptors only) are run by <see cref="ScopedSaveChangesInterceptor"/> per call, from the context's scope.
+/// </summary>
+/// <param name="ContextType">The context type of the builder.</param>
+/// <param name="InterceptorType">The interceptor type (registered as itself).</param>
+/// <param name="Lifetime">Its service lifetime.</param>
+internal sealed record FSInterceptorRegistration(Type ContextType, Type InterceptorType, ServiceLifetime Lifetime);

@@ -267,6 +267,51 @@ services.Configure<DbContextLoggerOptions>(o => o.LogToConsole = true);
 
 `MinimumLevel` applies only to the console output.
 
+### `WithSoftDelete()` converts deletes without audit
+
+In 10.x the delete → soft delete conversion ran only inside the audit interceptor. With `WithSoftDelete()` but without
+`WithAudit()`, `Remove()`/`DeleteAsync()` of an `ISoftDelete` entity deleted the row **physically**, and the query
+filter only hid rows nobody had flagged. In 11.0 `WithSoftDelete()` converts deletes by itself: `IsDeleted = true`,
+`DeletedAt` from the registered `TimeProvider` (UTC), `DeletedBy = null` (the user is known only to audit).
+
+| Configuration | 10.x | 11.0 |
+|---|---|---|
+| `WithSoftDelete()` + `WithAudit()` | soft delete, `DeletedBy` = user | unchanged |
+| `WithSoftDelete()` only | **physical delete** | soft delete, `DeletedBy` = `null` |
+| `WithAudit()` only | soft delete, no library filter | unchanged |
+| neither | physical delete | unchanged |
+
+What to do: if you relied on `WithSoftDelete()` without audit deleting rows physically, use `HardDeleteAsync(...)`,
+`ExecuteDelete`, or remove `WithSoftDelete()`.
+
+### `WithInterceptor<T>()` attaches the interceptor
+
+In 10.x `WithInterceptor<T>()` only registered `T` in DI; the interceptor never ran unless you also added it with
+`AddInterceptors(...)`. In 11.0 it runs:
+
+- scoped (default) and transient registrations: save changes interceptors only, resolved per call from the scope that
+  resolved the context and run after the library's interceptors;
+- singleton registrations: any interceptor kind, added to the context options after the library's bridge.
+
+`T` must implement `IInterceptor`, and a scoped or transient `T` that is not only an `ISaveChangesInterceptor` throws
+`ArgumentException` at registration. An interceptor whose type you also add in `AddDbContext` is not added twice.
+
+What to do: if you registered a command, connection or transaction interceptor with `WithInterceptor<T>()`, pass
+`ServiceLifetime.Singleton` (or keep adding it with `AddInterceptors` and drop `WithInterceptor<T>()`). If you used
+both `WithInterceptor<T>()` and `AddInterceptors` for a save changes interceptor added in `OnConfiguring`, remove one
+of them.
+
+### `WithAutoTransactions()` and `WithTransactionTimeout()` are removed
+
+They only stored a `TransactionOptions` object that nothing read, so they never had an effect. `TransactionOptions`,
+`TransactionConfigurationExtensions.WithAutoTransactions(isolationLevel)` and `WithTransactionTimeout(timeout)` are
+removed (compile error).
+
+What to do: delete the calls. For a transaction, use `IUnitOfWork.ExecuteInTransactionAsync(...)` or
+`BeginTransactionAsync()` / `CommitTransactionAsync()` (or `context.Database.BeginTransactionAsync(isolationLevel)`
+for an isolation level); for a timeout, set the command timeout in the provider options, for example
+`UseSqlServer(cs, o => o.CommandTimeout(120))` or `UseNpgsql(cs, o => o.CommandTimeout(120))`.
+
 ### Soft-deleting a principal keeps its loaded dependents
 
 EF Core cascades `Remove()` to loaded dependents immediately. In 10.x a soft-deleted principal therefore lost its loaded
@@ -365,7 +410,7 @@ included). In 10.x those instances were in the options themselves, so other inte
 `IDbCommandInterceptor`) were active too. Register such an interceptor yourself with `AddInterceptors(...)`.
 
 Interceptors you add in the `AddDbContext` options action run before the library's; those added in `OnConfiguring`
-run after it.
+run after it. See [Interceptor order](../configuration/fluent-configuration.md#interceptor-order).
 
 ### Time comes from `TimeProvider`
 

@@ -44,7 +44,7 @@ public class Product : BaseAuditableEntity<int>, ISoftDelete
 ```
 
 `BaseAuditableEntity<TKey>` gives the entity an `Id`, domain event support and the audit columns `CreatedAt`,
-`CreatedBy`, `UpdatedAt`, `UpdatedBy`. `ISoftDelete` makes `Remove()` a soft delete (performed by the audit interceptor registered in step 4). See
+`CreatedBy`, `UpdatedAt`, `UpdatedBy`. `ISoftDelete` makes `Remove()` a soft delete once `WithSoftDelete()` or `WithAudit()` is configured (step 4). See
 [Domain modeling](domain-modeling.md) for the other base types.
 
 ## 3. Define the context

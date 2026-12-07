@@ -95,21 +95,15 @@ public class AuditInterceptor : SaveChangesInterceptor
     /// </summary>
     public override int SavedChanges(SaveChangesCompletedEventData eventData, int result)
     {
-        EndHardDeleteRequest(eventData.Context);
+        SoftDeleteConversion.EndHardDeleteRequest(eventData.Context);
         return base.SavedChanges(eventData, result);
     }
 
     /// <inheritdoc cref="SavedChanges(SaveChangesCompletedEventData, int)" />
     public override ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
     {
-        EndHardDeleteRequest(eventData.Context);
+        SoftDeleteConversion.EndHardDeleteRequest(eventData.Context);
         return base.SavedChangesAsync(eventData, result, cancellationToken);
-    }
-
-    private static void EndHardDeleteRequest(DbContext? context)
-    {
-        if (context != null && context.IsBypassSoftDeleteEnabled())
-            context.DisableBypassSoftDelete();
     }
 
     /// <summary>
@@ -125,7 +119,7 @@ public class AuditInterceptor : SaveChangesInterceptor
 
         var addedCount = SetCreationAuditProperties(context, now, currentUser);
         var modifiedCount = SetModificationAuditProperties(context, now, currentUser);
-        var deletedCount = SetSoftDeleteAuditProperties(context, now, currentUser);
+        var deletedCount = SoftDeleteConversion.Apply(context, now, currentUser);
 
         if (_metrics != null)
         {
@@ -169,131 +163,6 @@ public class AuditInterceptor : SaveChangesInterceptor
             count++;
         }
         return count;
-    }
-
-    /// <summary>
-    /// Sets soft delete audit properties for deleted entities.
-    /// </summary>
-    /// <param name="context">The DbContext to process.</param>
-    /// <param name="now">The current date and time.</param>
-    /// <param name="currentUser">The current user identifier.</param>
-    private static int SetSoftDeleteAuditProperties(DbContext context, DateTime now, string? currentUser)
-    {
-        // Hard delete requested (HardDeleteAsync): keep the deletes; the request ends in SavedChanges
-        if (context.IsBypassSoftDeleteEnabled())
-            return 0;
-
-        var softDeleteEntries = context.ChangeTracker.Entries<ISoftDelete>()
-            .Where(e => e.State == EntityState.Deleted)
-            .ToList();
-
-        var count = 0;
-        var keptDependents = new HashSet<object>(ReferenceEqualityComparer.Instance);
-        var tracked = softDeleteEntries.Count == 0 ? [] : context.ChangeTracker.Entries().ToList(); // one DetectChanges
-        foreach (var entry in softDeleteEntries)
-        {
-            entry.State = EntityState.Unchanged;
-
-            // EF Core runs DetectChanges after this interceptor: pending edits of the deleted entity would turn it
-            // back into a full update, so they are accepted here and only the soft delete columns are written.
-            AcceptCurrentValues(entry);
-
-            // EF Core cascades a Remove() to the loaded dependents at once (owned and ordinary ones: deleted, or their
-            // foreign key set to null). The entity is not deleted, so neither are its dependents.
-            KeepDependents(entry, tracked, keptDependents);
-
-            // Sadece gerekli alanları değiştir
-            var entity = entry.Entity;
-            entity.IsDeleted = true;
-            entity.DeletedAt = now;
-            entity.DeletedBy = currentUser;
-            
-            // Sadece bu alanların modified olduğunu belirt
-            entry.Property(e => e.IsDeleted).IsModified = true;
-            entry.Property(e => e.DeletedAt).IsModified = true;
-            entry.Property(e => e.DeletedBy).IsModified = true;
-            
-            // Complex properties are not part of a soft delete update
-            foreach (var complex in entry.ComplexProperties)
-                complex.IsModified = false;
-
-            // Neither are references to other entities
-            foreach (var reference in entry.References)
-                reference.IsModified = false;
-
-            count++;
-        }
-        return count;
-    }
-
-    /// <summary>
-    /// Makes the current values of an entry its original values (keys and concurrency tokens excluded), so that
-    /// DetectChanges does not mark them modified.
-    /// </summary>
-    private static void AcceptCurrentValues(EntityEntry entry)
-    {
-        foreach (var property in entry.Properties)
-        {
-            if (!property.Metadata.IsPrimaryKey() && !property.Metadata.IsConcurrencyToken)
-                property.OriginalValue = property.CurrentValue;
-        }
-
-        foreach (var complex in entry.ComplexProperties)
-        {
-            foreach (var property in complex.Properties)
-                property.OriginalValue = property.CurrentValue;
-        }
-    }
-
-    /// <summary>
-    /// Undoes what EF Core's cascade did to the tracked dependents of a soft-deleted entity, recursively. A soft delete
-    /// must not lose data that a hard delete would have removed or orphaned:
-    /// <list type="bullet">
-    /// <item>Dependents cascaded to Deleted (owned types and required relationships) that implement
-    /// <see cref="ISoftDelete"/> stay Deleted here and are soft-deleted by the caller like any other ISoftDelete entry:
-    /// that is what the delete asked for, and it stays recoverable.</item>
-    /// <item>Other dependents cascaded to Deleted are put back to Unchanged (their pending edits are discarded, like
-    /// the soft-deleted entity's own), and so are their dependents.</item>
-    /// <item>Dependents of optional relationships whose foreign key EF Core set to null get the key back.</item>
-    /// </list>
-    /// Dependents that are not loaded are not touched by EF Core and are not touched here.
-    /// </summary>
-    private static void KeepDependents(EntityEntry principal, List<EntityEntry> tracked, HashSet<object> visited)
-    {
-        foreach (var foreignKey in principal.Metadata.GetReferencingForeignKeys())
-        {
-            var principalKey = foreignKey.PrincipalKey.Properties.Select(p => principal.Property(p).OriginalValue).ToArray();
-
-            foreach (var dependent in tracked)
-            {
-                if (ReferenceEquals(dependent.Entity, principal.Entity) ||
-                    !foreignKey.DeclaringEntityType.IsAssignableFrom(dependent.Metadata) ||
-                    !foreignKey.Properties.Select(p => dependent.Property(p).OriginalValue).SequenceEqual(principalKey) ||
-                    !visited.Add(dependent.Entity))
-                    continue;
-
-                if (dependent.State == EntityState.Deleted)
-                {
-                    if (dependent.Entity is ISoftDelete)
-                        continue; // soft-deleted by SetSoftDeleteAuditProperties (it is one of its entries)
-
-                    dependent.State = EntityState.Unchanged;
-                    AcceptCurrentValues(dependent);
-                    KeepDependents(dependent, tracked, visited);
-                }
-                else if (dependent.State == EntityState.Modified)
-                {
-                    foreach (var property in foreignKey.Properties.Select(dependent.Property))
-                    {
-                        if (property.IsModified && property.CurrentValue == null)
-                        {
-                            property.CurrentValue = property.OriginalValue;
-                            property.IsModified = false;
-                        }
-                    }
-                }
-            }
-        }
     }
 
     /// <summary>

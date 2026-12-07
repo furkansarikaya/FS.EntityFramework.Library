@@ -40,7 +40,7 @@ Every feature is optional. `AddFSEntityFramework<TContext>()` alone registers `I
 | `.UsingUserProvider(Func<IServiceProvider, string?>)` | builder | User from your function, called per save | [Audit](audit.md) |
 | `.UsingUserContext<TUserContext>()` | builder | User from a registered `IUserContext` implementation | [Audit](audit.md) |
 | `.UsingStaticUser(string)` | builder | A fixed user (jobs, tests) | [Audit](audit.md) |
-| `WithSoftDelete()` | builder | Registers the soft delete model configuration used by `FSDbContext` | [Soft delete](soft-delete.md) |
+| `WithSoftDelete()` | builder | Converts deletes of `ISoftDelete` entities into soft deletes (with or without audit) and registers the soft delete model configuration used by `FSDbContext` | [Soft delete](soft-delete.md) |
 | `WithIdGeneration()` | `IIdGenerationConfigurationBuilder` | Key generation; `.WithGenerator<TKey, TGenerator>()`, `.WithGenerator<TKey>(instance)`, `.WithGenerator<TKey>(factory)`, `.Complete()` | [ID generation](id-generation.md) |
 | `WithGuidV7()` | builder | GUID v7 for `Guid` keys (package `…GuidV7`) | [ID generation](id-generation.md) |
 | `WithUlid()` | builder | ULID for `Ulid` keys (package `…UlidGenerator`) | [ID generation](id-generation.md) |
@@ -51,11 +51,10 @@ Every feature is optional. `AddFSEntityFramework<TContext>()` alone registers `I
 | `WithDetailedLogging(enableSensitiveDataLogging = false)` | builder | Detailed errors, optional sensitive data logging, EF Core log to `ILoggerFactory` | [Metrics and logging](metrics.md#logging) |
 | `WithCustomRepository<TEntity, TKey, TRepository>(lifetime)` | builder | Registers your `IRepository<TEntity, TKey>` implementation | [Repositories](repositories.md#custom-repositories) |
 | `WithRepositoriesFromAssembly(assembly, lifetime)`, `WithRepositories(assembly, filter, lifetime)` | builder | Registers every `IRepository<,>` implementation found in an assembly | [Repositories](repositories.md#custom-repositories) |
-| `WithInterceptor<TInterceptor>(lifetime)` | builder | Registers the type in DI only; add it to the context yourself with `AddInterceptors` | — |
+| `WithInterceptor<TInterceptor>(lifetime = Scoped)` | builder | Registers the interceptor and attaches it to the context (see [Interceptor order](#interceptor-order)) | [below](#your-own-interceptors) |
 | `WithServices(Action<IServiceCollection>)` | builder | Runs your registrations inside the chain | — |
 | `When(bool, Action<IFSEntityFrameworkBuilder>)`, `When(Func<…, bool>, …)` | builder | Conditional configuration | — |
 | `ValidateConfiguration()` | builder | Throws if the context or `IUnitOfWork` is not registered | — |
-| `WithAutoTransactions(isolationLevel)`, `WithTransactionTimeout(timeout)` | builder | Store `TransactionOptions` in `IOptions<TransactionOptions>`; the library itself does not read them | — |
 | `Build()` | `IServiceCollection` | Wires everything into the context registration. Call it last | [below](#how-build-works) |
 
 Conditional configuration example:
@@ -80,7 +79,8 @@ services.AddFSEntityFramework<AppDbContext>()
    type activation (through a keyed inner registration, so `ValidateOnBuild` still checks the constructor), and
    additionally records which DI scope resolved each context instance.
 
-When EF Core saves, the bridge resolves `AuditInterceptor`, `DomainEventInterceptor` and `IdGenerationInterceptor`
+When EF Core saves, the bridge resolves `AuditInterceptor`, the soft delete interceptor (`WithSoftDelete()`),
+`DomainEventInterceptor`, `IdGenerationInterceptor` and your scoped/transient `WithInterceptor<T>()` interceptors
 **from the scope that resolved the context**, per call. Nothing scoped is captured in the shared options, so:
 
 - `AddDbContextPool` stays pooled; a leased instance uses the interceptors of the scope that leased it.
@@ -99,14 +99,41 @@ the generators registered by then) and does not wrap the registration twice.
 Within one save, interceptors run in this order:
 
 1. interceptors added in your `AddDbContext(o => o.AddInterceptors(...))` options action;
-2. the library bridge: `AuditInterceptor` → `DomainEventInterceptor` → `IdGenerationInterceptor` for
-   `SaveChangesAsync`; for the synchronous `SaveChanges()` the domain event check runs first
-   (see [Domain events](domain-events.md#synchronous-savechanges));
-3. interceptors added in `OnConfiguring`.
+2. the library bridge: `AuditInterceptor` → soft delete → `DomainEventInterceptor` → `IdGenerationInterceptor` for
+   `SaveChangesAsync` and the other members; for the synchronous `SaveChanges()` the domain event check runs first
+   (see [Domain events](domain-events.md#synchronous-savechanges)); then your scoped and transient
+   `WithInterceptor<T>()` interceptors, in registration order;
+3. your singleton `WithInterceptor<T>()` interceptors;
+4. interceptors added in `OnConfiguring`.
 
 Only `ISaveChangesInterceptor` members are forwarded to the library's interceptors. If you subclass one of them and
 also implement another interceptor interface (for example `IDbCommandInterceptor`), register that instance yourself
 with `AddInterceptors`.
+
+### Your own interceptors
+
+`WithInterceptor<TInterceptor>(lifetime)` registers `TInterceptor` as itself and attaches it to every context of the
+builder:
+
+- **Scoped (default) or transient:** save changes interceptors only (`ISaveChangesInterceptor`). EF Core options hold
+  shared instances, so the bridge resolves the interceptor per call from the scope that resolved the context (a new
+  instance per call for transient) and runs it after the library's interceptors. Any other interceptor kind, or a type
+  that is a save changes interceptor and another kind, throws `ArgumentException`: register it as a singleton.
+- **Singleton:** any interceptor kind (command, connection, transaction, materialization, save changes). One instance
+  is added to the context options after the bridge.
+- An interceptor whose type you also add in `AddDbContext` runs once: the library does not add a second one.
+- `WithInterceptor<AuditInterceptor>()`, `<DomainEventInterceptor>()` and `<IdGenerationInterceptor>()` only register
+  the service: the bridge already runs them.
+
+```csharp
+services.AddFSEntityFramework<AppDbContext>()
+    .WithAudit().UsingHttpContext()
+    .WithInterceptor<OutboxSaveChangesInterceptor>()                              // scoped, after audit
+    .WithInterceptor<SlowCommandLogger>(ServiceLifetime.Singleton)               // a DbCommandInterceptor
+    .Build();
+```
+
+In 10.x `WithInterceptor<T>()` only registered the service and the interceptor never ran.
 
 ### Contexts must use the container's options
 
