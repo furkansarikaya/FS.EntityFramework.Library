@@ -424,6 +424,10 @@ What to do: nothing when `IUnitOfWork` comes from DI. If you create a context wi
 `UnitOfWork` and `DomainUnitOfWork` also implement `IAsyncDisposable`: a scope disposed with `DisposeAsync` (ASP.NET
 Core requests) rolls an open transaction back asynchronously.
 
+`IUnitOfWork` and `IDomainUnitOfWork` now expose `IAsyncDisposable` as part of their contracts. If you provide a
+custom implementation of either interface, implement `DisposeAsync()` as well as `Dispose()`; built-in implementations
+already support both.
+
 ### Entity equality
 
 `BaseEntity<TKey>.Equals` and `==` return `false` when either entity's `Id` is `null` or the default value, unless

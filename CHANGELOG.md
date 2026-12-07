@@ -157,6 +157,9 @@ All four packages are released together as 11.0.0:
 
 ### Added
 
+- `ModelConfigurationBuilder.ComplexValueObjectsFromAssembly(assembly)` configures concrete, non-generic `ValueObject`
+  types in an assembly as EF Core complex types and maps their get-only auto-properties through the backing field. The
+  reflection-based scan is marked `[RequiresUnreferencedCode]`.
 - `FS.EntityFramework.Library.AspNetCore` package with `UsingHttpContext(claimType)`
   (`FrameworkReference Microsoft.AspNetCore.App`, no package dependencies).
 - `TimeProvider` everywhere: `AddFSEntityFramework<T>()`, `AddGenericUnitOfWork*` and `AddDomainEvents*` register
@@ -198,6 +201,8 @@ All four packages are released together as 11.0.0:
 
 ### Changed
 
+- **`IUnitOfWork` and `IDomainUnitOfWork` now extend `IAsyncDisposable`.** Custom implementations must add
+  `DisposeAsync()` in addition to `Dispose()`; built-in implementations already supported asynchronous disposal.
 - Built on EF Core 11.0.0; the core package references only `Microsoft.EntityFrameworkCore` (version range
   `[11.0.0, 12.0.0)`, because the soft delete cascade deferral uses an internal EF Core API) and stays database-provider
   agnostic. If an EF Core 11.x patch changes that API, the library falls back to EF Core's change tracker (`Immediate`

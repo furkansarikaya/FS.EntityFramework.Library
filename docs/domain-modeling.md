@@ -85,7 +85,36 @@ public sealed class Money : ValueObject
 }
 ```
 
-Equality, `==`/`!=` and `GetHashCode` use the components. Map value objects as EF Core owned or complex types.
+Equality, `==`/`!=` and `GetHashCode` use the components. Map value objects as EF Core owned or complex types. To
+map every concrete, closed `ValueObject` in an assembly as a complex type, add the convention in your context:
+
+```csharp
+using System.Reflection;
+using FS.EntityFramework.Library.Extensions;
+using Microsoft.EntityFrameworkCore;
+
+protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+{
+    configurationBuilder.ComplexValueObjectsFromAssembly(typeof(Money).Assembly);
+}
+```
+
+The scan skips abstract and generic value objects (map those with `ComplexProperties<T>()`), skips types that cannot be
+loaded, and is marked `[RequiresUnreferencedCode]`; preserve the value object types when publishing with trimming.
+The base `ValueObject` equality members are methods and operators, not mapped state.
+
+Rules for the mapped value objects:
+
+- Get-only auto-properties (`public string City { get; } = city;`) are mapped through their backing field, so EF binds
+  them to constructor parameters. Constructor parameter names must match mapped property names (case-insensitive).
+- A value object nested inside another is mapped as a nested complex property. EF cannot bind a constructor parameter to
+  a nested complex property, so the outer value object needs a parameterless (possibly private) constructor.
+- A nullable property (`Address? Optional`) is an optional complex type and round-trips `null`.
+- The get-only mapping is active only when `ComplexValueObjectsFromAssembly` is called; `ComplexProperties<T>()` alone
+  does not enable it. Get-only collections (including primitive collections) are not mapped: use a `private set`.
+- A collection of value objects is not a complex property; map it with `ToJson()`.
+- Explicit `OwnsOne`/`ComplexProperty` configuration on an entity wins over the convention. Owned types are not covered
+  by the get-only mapping: map their properties explicitly.
 
 ## Business rules and guards
 
