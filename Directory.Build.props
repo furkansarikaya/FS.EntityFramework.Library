@@ -27,9 +27,9 @@
         <EnableAotAnalyzer>true</EnableAotAnalyzer>
 
         <!-- Package information -->
-        <Authors>Furkan SARIKAYA</Authors>
-        <Company>Furkan SARIKAYA</Company>
-        <Copyright>Copyright © 2025-2026 Furkan SARIKAYA</Copyright>
+        <Authors>Furkan Sarıkaya</Authors>
+        <Company>Furkan Sarıkaya</Company>
+        <Copyright>Copyright © 2025-2026 Furkan Sarıkaya</Copyright>
         <PackageProjectUrl>https://github.com/furkansarikaya/FS.EntityFramework.Library</PackageProjectUrl>
         <RepositoryUrl>https://github.com/furkansarikaya/FS.EntityFramework.Library</RepositoryUrl>
         <RepositoryType>git</RepositoryType>

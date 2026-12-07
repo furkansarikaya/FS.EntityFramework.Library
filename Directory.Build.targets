@@ -1,0 +1,17 @@
+<Project>
+
+    <!-- Sibling packages (AspNetCore, UlidGenerator -> FS.EntityFramework.Library) depend on the same major version
+         only: [Version, NextMajor), e.g. [11.0.0, 12.0.0). A ProjectReference would otherwise become ">= 11.0.0",
+         which admits a 12.x core built for another target framework and EF Core major.
+         NuGet's pack reads the referenced project's version from _ProjectReferencesWithVersions (ProjectVersion);
+         this rewrites it to a range after NuGet has collected it. -->
+    <Target Name="FSPinSiblingRange" AfterTargets="_GetProjectReferenceVersions" Condition="'$(IsPackable)' != 'false'">
+        <PropertyGroup>
+            <_FSNextMajor>$([MSBuild]::Add($(Version.Split('.')[0]), 1)).0.0</_FSNextMajor>
+        </PropertyGroup>
+        <ItemGroup>
+            <_ProjectReferencesWithVersions Update="@(_ProjectReferencesWithVersions)" ProjectVersion="[$(Version), $(_FSNextMajor))" />
+        </ItemGroup>
+    </Target>
+
+</Project>
