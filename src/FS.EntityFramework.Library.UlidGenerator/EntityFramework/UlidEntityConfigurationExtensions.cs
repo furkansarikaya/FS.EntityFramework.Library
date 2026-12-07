@@ -47,7 +47,9 @@ public static class UlidEntityConfigurationExtensions
     /// left alone.
     /// </para>
     /// <para>
-    /// Single-property <see cref="Ulid"/> primary keys are then made required and indexed.
+    /// Single-property <see cref="Ulid"/> primary keys are then made required. No extra index is added: the primary key
+    /// is already indexed. The stored format (26-character string, <see cref="Ulid.ToString()"/>) is the same as
+    /// <see cref="ConfigureAsUlid{TEntity}(EntityTypeBuilder{TEntity}, Expression{Func{TEntity, Ulid}})"/>.
     /// </para>
     /// </remarks>
     public static void ConfigureUlidEntities(this ModelBuilder modelBuilder)
@@ -85,9 +87,6 @@ public static class UlidEntityConfigurationExtensions
             if (keyProperty.GetMaxLength() == null)
                 keyProperty.SetMaxLength(26);
             keyProperty.IsNullable = false;
-
-            if (entityType.FindIndex(keyProperty) == null)
-                entityType.AddIndex(keyProperty);
         }
     }
 

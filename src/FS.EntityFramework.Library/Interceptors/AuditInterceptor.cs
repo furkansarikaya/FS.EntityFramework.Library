@@ -74,6 +74,30 @@ public class AuditInterceptor : SaveChangesInterceptor
     }
 
     /// <summary>
+    /// After a successful save, ends a pending hard delete request (<c>HardDeleteAsync</c>): the next save soft
+    /// deletes again. The request is consumed only here, so a save that fails or is canceled keeps it and a retry
+    /// still hard deletes.
+    /// </summary>
+    public override int SavedChanges(SaveChangesCompletedEventData eventData, int result)
+    {
+        EndHardDeleteRequest(eventData.Context);
+        return base.SavedChanges(eventData, result);
+    }
+
+    /// <inheritdoc cref="SavedChanges(SaveChangesCompletedEventData, int)" />
+    public override ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+    {
+        EndHardDeleteRequest(eventData.Context);
+        return base.SavedChangesAsync(eventData, result, cancellationToken);
+    }
+
+    private static void EndHardDeleteRequest(DbContext? context)
+    {
+        if (context != null && context.IsBypassSoftDeleteEnabled())
+            context.DisableBypassSoftDelete();
+    }
+
+    /// <summary>
     /// Updates audit properties on entities in the given DbContext based on their state.
     /// </summary>
     /// <param name="context">The DbContext to process.</param>
@@ -140,11 +164,9 @@ public class AuditInterceptor : SaveChangesInterceptor
     /// <param name="currentUser">The current user identifier.</param>
     private static int SetSoftDeleteAuditProperties(DbContext context, DateTime now, string? currentUser)
     {
+        // Hard delete requested (HardDeleteAsync): keep the deletes; the request ends in SavedChanges
         if (context.IsBypassSoftDeleteEnabled())
-        {
-            context.DisableBypassSoftDelete();
             return 0;
-        }
 
         var softDeleteEntries = context.ChangeTracker.Entries<ISoftDelete>()
             .Where(e => e.State == EntityState.Deleted)

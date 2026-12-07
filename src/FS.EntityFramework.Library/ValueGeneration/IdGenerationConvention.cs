@@ -29,7 +29,7 @@ internal sealed class IdGenerationConventionSetPlugin(IDbContextOptions options)
 /// <summary>
 /// Model finalizing convention: for every root entity type deriving from <c>BaseEntity&lt;TKey&gt;</c> whose
 /// <c>TKey</c> has a registered <c>IIdGenerator&lt;TKey&gt;</c>, marks the <c>Id</c> key as generated on add and uses
-/// <see cref="IdGeneratorValueGenerator"/> for it.
+/// <see cref="IdGeneratorValueGeneratorFactory"/> for it.
 /// </summary>
 /// <remarks>
 /// Everything is set with convention priority, so explicit configuration wins: a key configured with
@@ -70,7 +70,7 @@ internal sealed class IdGenerationConvention(IReadOnlySet<Type> keyTypes) : IMod
             if (property.Builder.ValueGenerated(ValueGenerated.OnAdd) == null)
                 continue;
 
-            property.Builder.HasValueGenerator((_, _) => new IdGeneratorValueGenerator(keyType));
+            property.Builder.HasValueGeneratorFactory(typeof(IdGeneratorValueGeneratorFactory));
         }
     }
 

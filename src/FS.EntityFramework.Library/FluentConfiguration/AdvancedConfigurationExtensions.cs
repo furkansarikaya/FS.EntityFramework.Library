@@ -55,7 +55,7 @@ public static class AdvancedConfigurationExtensions
         });
 
         // Add a configuration service that will apply these settings
-        builder.Services.AddScoped<IDbContextLoggingConfiguration, DbContextLoggingConfiguration>();
+        builder.Services.AddSingleton<IDbContextLoggingConfiguration, DbContextLoggingConfiguration>();
         
         return builder;
     }

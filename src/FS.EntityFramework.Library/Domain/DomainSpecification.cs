@@ -85,16 +85,17 @@ public abstract class DomainSpecification<T> : ISpecification<T>
     public int? Limit { get; private set; }
 
     /// <summary>
-    /// Gets a value indicating whether soft-deleted entities are included, i.e. whether the
-    /// <see cref="FS.EntityFramework.Library.Common.SoftDeleteQueryFilter.Name"/> query filter is ignored.
-    /// Other named query filters (for example tenant filters) stay active.
+    /// Gets a value indicating whether the specification should ignore every global query filter
+    /// (soft delete, tenant and any other filter).
     /// </summary>
     public bool IgnoreQueryFilters { get; private set; }
 
     /// <summary>
-    /// Gets a value indicating whether every global query filter (soft delete, tenant and any other filter) is ignored.
+    /// Gets a value indicating whether soft-deleted entities are included by ignoring only the
+    /// <see cref="FS.EntityFramework.Library.Common.SoftDeleteQueryFilter.Name"/> query filter.
+    /// Every other query filter (for example a tenant filter) stays active.
     /// </summary>
-    public bool IgnoreAllQueryFilters { get; private set; }
+    public bool IgnoreSoftDeleteFilter { get; private set; }
 
     /// <summary>
     /// Gets a value indicating whether the query should be split into multiple queries.
@@ -564,15 +565,14 @@ public abstract class DomainSpecification<T> : ISpecification<T>
     // ===== QUERY FILTER CONTROL =====
 
     /// <summary>
-    /// Configures this specification to include soft-deleted entities by ignoring only the
-    /// <see cref="FS.EntityFramework.Library.Common.SoftDeleteQueryFilter.Name"/> query filter.
-    /// Every other named query filter (for example a tenant filter) stays active.
-    /// Use <see cref="ApplyIgnoreAllQueryFilters"/> to disable every filter.
+    /// Configures this specification to ignore every global query filter: the soft delete filter and all of the
+    /// application's own filters (for example tenant filters). Use <see cref="ApplyIgnoreSoftDeleteFilter"/> when you
+    /// only need soft-deleted rows and the other filters must stay active.
     /// </summary>
     /// <returns>The specification instance for method chaining</returns>
     /// <example>
     /// <code>
-    /// // Include soft-deleted entities
+    /// // Every row, across tenants, including soft-deleted ones
     /// ApplyIgnoreQueryFilters();
     /// </code>
     /// </example>
@@ -583,15 +583,20 @@ public abstract class DomainSpecification<T> : ISpecification<T>
     }
 
     /// <summary>
-    /// Configures this specification to ignore every global query filter: the soft delete filter and all of the
-    /// application's own filters (for example tenant filters). Prefer <see cref="ApplyIgnoreQueryFilters"/> when
-    /// you only need soft-deleted rows.
+    /// Configures this specification to include soft-deleted entities by ignoring only the
+    /// <see cref="FS.EntityFramework.Library.Common.SoftDeleteQueryFilter.Name"/> query filter. Every other query filter
+    /// (for example a tenant filter) stays active.
     /// </summary>
     /// <returns>The specification instance for method chaining</returns>
-    protected DomainSpecification<T> ApplyIgnoreAllQueryFilters()
+    /// <example>
+    /// <code>
+    /// // Soft-deleted rows of the current tenant
+    /// ApplyIgnoreSoftDeleteFilter();
+    /// </code>
+    /// </example>
+    protected DomainSpecification<T> ApplyIgnoreSoftDeleteFilter()
     {
-        IgnoreQueryFilters = true;
-        IgnoreAllQueryFilters = true;
+        IgnoreSoftDeleteFilter = true;
         return this;
     }
 
@@ -789,6 +794,16 @@ public abstract class DomainSpecification<T> : ISpecification<T>
     /// </summary>
     /// <param name="other">The other specification</param>
     /// <returns>A new specification representing the AND combination</returns>
+    /// <remarks>
+    /// Combination rule for <c>And</c>, <c>Or</c> and <c>Not</c>: the result is a filter. Its predicate is each
+    /// operand's <c>ToExpression()</c> combined with that operand's <c>AdditionalCriteria</c>. Query settings combine so
+    /// that the result can see every row and load every navigation either operand needs:
+    /// <c>IgnoreQueryFilters</c>, <c>IgnoreSoftDeleteFilter</c>, <c>AsSplitQuery</c> and <c>UseIdentityResolution</c>
+    /// are set when any operand sets them; the result is tracked when any operand is tracked (<c>DisableTracking</c>
+    /// only when all operands disable it); includes (expressions, include chains and strings) are the union of the
+    /// operands' in operand order. <c>Not</c> keeps its operand's settings. Ordering, paging, limit, selector,
+    /// distinct, grouping, search and query tag are not carried over: set them on the specification you query with.
+    /// </remarks>
     public ISpecification<T> And(ISpecification<T> other)
     {
         return new AndSpecification<T>(this, other);
@@ -799,6 +814,16 @@ public abstract class DomainSpecification<T> : ISpecification<T>
     /// </summary>
     /// <param name="other">The other specification</param>
     /// <returns>A new specification representing the OR combination</returns>
+    /// <remarks>
+    /// Combination rule for <c>And</c>, <c>Or</c> and <c>Not</c>: the result is a filter. Its predicate is each
+    /// operand's <c>ToExpression()</c> combined with that operand's <c>AdditionalCriteria</c>. Query settings combine so
+    /// that the result can see every row and load every navigation either operand needs:
+    /// <c>IgnoreQueryFilters</c>, <c>IgnoreSoftDeleteFilter</c>, <c>AsSplitQuery</c> and <c>UseIdentityResolution</c>
+    /// are set when any operand sets them; the result is tracked when any operand is tracked (<c>DisableTracking</c>
+    /// only when all operands disable it); includes (expressions, include chains and strings) are the union of the
+    /// operands' in operand order. <c>Not</c> keeps its operand's settings. Ordering, paging, limit, selector,
+    /// distinct, grouping, search and query tag are not carried over: set them on the specification you query with.
+    /// </remarks>
     public ISpecification<T> Or(ISpecification<T> other)
     {
         return new OrSpecification<T>(this, other);
@@ -808,9 +833,44 @@ public abstract class DomainSpecification<T> : ISpecification<T>
     /// Creates the logical negation of this specification
     /// </summary>
     /// <returns>A new specification representing the NOT of this specification</returns>
+    /// <remarks>
+    /// Combination rule for <c>And</c>, <c>Or</c> and <c>Not</c>: the result is a filter. Its predicate is each
+    /// operand's <c>ToExpression()</c> combined with that operand's <c>AdditionalCriteria</c>. Query settings combine so
+    /// that the result can see every row and load every navigation either operand needs:
+    /// <c>IgnoreQueryFilters</c>, <c>IgnoreSoftDeleteFilter</c>, <c>AsSplitQuery</c> and <c>UseIdentityResolution</c>
+    /// are set when any operand sets them; the result is tracked when any operand is tracked (<c>DisableTracking</c>
+    /// only when all operands disable it); includes (expressions, include chains and strings) are the union of the
+    /// operands' in operand order. <c>Not</c> keeps its operand's settings. Ordering, paging, limit, selector,
+    /// distinct, grouping, search and query tag are not carried over: set them on the specification you query with.
+    /// </remarks>
     public ISpecification<T> Not()
     {
         return new NotSpecification<T>(this);
+    }
+
+    /// <summary>
+    /// Copies the query settings of the operands of a composite specification (see the combination rule on
+    /// <see cref="And"/>).
+    /// </summary>
+    /// <param name="operands">The operands, in order.</param>
+    internal void CombineQuerySettings(params ISpecification<T>[] operands)
+    {
+        IgnoreQueryFilters = operands.Any(o => o.IgnoreQueryFilters);
+        IgnoreSoftDeleteFilter = operands.Any(o => o.IgnoreSoftDeleteFilter);
+        AsSplitQuery = operands.Any(o => o.AsSplitQuery);
+        UseIdentityResolution = operands.Any(o => o.UseIdentityResolution);
+        DisableTracking = operands.All(o => o.DisableTracking);
+
+        foreach (var operand in operands)
+        {
+            _includes.AddRange(operand.Includes);
+            _includeExpressions.AddRange(operand.IncludeExpressions);
+            foreach (var include in operand.IncludeStrings)
+            {
+                if (!_includeStrings.Contains(include))
+                    _includeStrings.Add(include);
+            }
+        }
     }
 
     /// <summary>
@@ -906,27 +966,72 @@ internal class IncludeBuilder<T, TProperty> : IIncludeBuilder<T, TProperty>
 }
 
 /// <summary>
+/// Helpers shared by the composite specifications.
+/// </summary>
+internal static class CompositeSpecification
+{
+    /// <summary>
+    /// Returns the full predicate of <paramref name="specification"/>: <c>ToExpression()</c> and every
+    /// <c>AdditionalCriteria</c>, as one lambda.
+    /// </summary>
+    public static Expression<Func<T, bool>> Predicate<T>(ISpecification<T> specification)
+    {
+        var expression = specification.ToExpression();
+        if (specification.AdditionalCriteria.Count == 0)
+            return expression;
+
+        var parameter = expression.Parameters[0];
+        var body = expression.Body;
+        foreach (var criteria in specification.AdditionalCriteria)
+            body = Expression.AndAlso(body, Rebind(criteria, parameter));
+
+        return Expression.Lambda<Func<T, bool>>(body, parameter);
+    }
+
+    /// <summary>
+    /// Returns the body of <paramref name="lambda"/> with its parameter replaced by <paramref name="parameter"/>.
+    /// </summary>
+    public static Expression Rebind<T>(Expression<Func<T, bool>> lambda, ParameterExpression parameter) =>
+        new ParameterReplacer(lambda.Parameters[0], parameter).Visit(lambda.Body);
+
+    /// <summary>
+    /// Evaluates the full predicate of <paramref name="specification"/> in memory.
+    /// </summary>
+    public static bool IsSatisfied<T>(ISpecification<T> specification, T candidate) =>
+        specification.IsSatisfiedBy(candidate)
+        && specification.AdditionalCriteria.All(c => c.Compile()(candidate));
+
+    private sealed class ParameterReplacer(ParameterExpression from, ParameterExpression to) : ExpressionVisitor
+    {
+        protected override Expression VisitParameter(ParameterExpression node) => node == from ? to : node;
+    }
+}
+
+/// <summary>
 /// Internal specification implementing logical AND operation
 /// </summary>
 /// <typeparam name="T">The type this specification applies to</typeparam>
-internal class AndSpecification<T>(ISpecification<T> left, ISpecification<T> right) : DomainSpecification<T>
+internal class AndSpecification<T> : DomainSpecification<T>
 {
-    public override bool IsSatisfiedBy(T candidate)
+    private readonly ISpecification<T> _left;
+    private readonly ISpecification<T> _right;
+
+    public AndSpecification(ISpecification<T> left, ISpecification<T> right)
     {
-        return left.IsSatisfiedBy(candidate) && right.IsSatisfiedBy(candidate);
+        _left = left;
+        _right = right;
+        CombineQuerySettings(left, right);
     }
+
+    public override bool IsSatisfiedBy(T candidate) =>
+        CompositeSpecification.IsSatisfied(_left, candidate) && CompositeSpecification.IsSatisfied(_right, candidate);
 
     public override Expression<Func<T, bool>> ToExpression()
     {
-        var leftExpr = left.ToExpression();
-        var rightExpr = right.ToExpression();
-
         var param = Expression.Parameter(typeof(T));
         var body = Expression.AndAlso(
-            Expression.Invoke(leftExpr, param),
-            Expression.Invoke(rightExpr, param)
-        );
-
+            CompositeSpecification.Rebind(CompositeSpecification.Predicate(_left), param),
+            CompositeSpecification.Rebind(CompositeSpecification.Predicate(_right), param));
         return Expression.Lambda<Func<T, bool>>(body, param);
     }
 }
@@ -935,24 +1040,27 @@ internal class AndSpecification<T>(ISpecification<T> left, ISpecification<T> rig
 /// Internal specification implementing logical OR operation
 /// </summary>
 /// <typeparam name="T">The type this specification applies to</typeparam>
-internal class OrSpecification<T>(ISpecification<T> left, ISpecification<T> right) : DomainSpecification<T>
+internal class OrSpecification<T> : DomainSpecification<T>
 {
-    public override bool IsSatisfiedBy(T candidate)
+    private readonly ISpecification<T> _left;
+    private readonly ISpecification<T> _right;
+
+    public OrSpecification(ISpecification<T> left, ISpecification<T> right)
     {
-        return left.IsSatisfiedBy(candidate) || right.IsSatisfiedBy(candidate);
+        _left = left;
+        _right = right;
+        CombineQuerySettings(left, right);
     }
+
+    public override bool IsSatisfiedBy(T candidate) =>
+        CompositeSpecification.IsSatisfied(_left, candidate) || CompositeSpecification.IsSatisfied(_right, candidate);
 
     public override Expression<Func<T, bool>> ToExpression()
     {
-        var leftExpr = left.ToExpression();
-        var rightExpr = right.ToExpression();
-
         var param = Expression.Parameter(typeof(T));
         var body = Expression.OrElse(
-            Expression.Invoke(leftExpr, param),
-            Expression.Invoke(rightExpr, param)
-        );
-
+            CompositeSpecification.Rebind(CompositeSpecification.Predicate(_left), param),
+            CompositeSpecification.Rebind(CompositeSpecification.Predicate(_right), param));
         return Expression.Lambda<Func<T, bool>>(body, param);
     }
 }
@@ -961,18 +1069,21 @@ internal class OrSpecification<T>(ISpecification<T> left, ISpecification<T> righ
 /// Internal specification implementing logical NOT operation
 /// </summary>
 /// <typeparam name="T">The type this specification applies to</typeparam>
-internal class NotSpecification<T>(ISpecification<T> specification) : DomainSpecification<T>
+internal class NotSpecification<T> : DomainSpecification<T>
 {
-    public override bool IsSatisfiedBy(T candidate)
+    private readonly ISpecification<T> _specification;
+
+    public NotSpecification(ISpecification<T> specification)
     {
-        return !specification.IsSatisfiedBy(candidate);
+        _specification = specification;
+        CombineQuerySettings(specification);
     }
+
+    public override bool IsSatisfiedBy(T candidate) => !CompositeSpecification.IsSatisfied(_specification, candidate);
 
     public override Expression<Func<T, bool>> ToExpression()
     {
-        var expr = specification.ToExpression();
-        var param = expr.Parameters[0];
-        var body = Expression.Not(expr.Body);
-        return Expression.Lambda<Func<T, bool>>(body, param);
+        var expr = CompositeSpecification.Predicate(_specification);
+        return Expression.Lambda<Func<T, bool>>(Expression.Not(expr.Body), expr.Parameters[0]);
     }
 }

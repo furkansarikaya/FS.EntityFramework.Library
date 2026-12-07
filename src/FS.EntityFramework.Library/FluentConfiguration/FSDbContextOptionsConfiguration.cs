@@ -1,0 +1,69 @@
+using FS.EntityFramework.Library.Infrastructure;
+using FS.EntityFramework.Library.Interceptors;
+using FS.EntityFramework.Library.ValueGeneration;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace FS.EntityFramework.Library.FluentConfiguration;
+
+/// <summary>
+/// Options configuration that <c>Build()</c> registers (once, as a singleton) for the configured context type.
+/// EF Core applies it whenever it builds the context options, for <c>AddDbContext</c>, <c>AddDbContextPool</c> and
+/// <c>AddDbContextFactory</c> alike, after the application's own options action and before <c>OnConfiguring</c>.
+/// </summary>
+/// <typeparam name="TContext">The context type.</typeparam>
+/// <param name="generatedKeyTypes">Key types with a registered <c>IIdGenerator&lt;TKey&gt;</c>.</param>
+/// <param name="loggingLifetime">
+/// Lifetime of the registered <see cref="IDbContextLoggingConfiguration"/> (<c>WithDetailedLogging()</c>), or
+/// <see langword="null"/> when none is registered.
+/// </param>
+/// <remarks>
+/// Everything it adds is stateless and safe to share across scopes (options may be singletons). It only adds to the
+/// options and never rebuilds the interceptor list, so the application's interceptors stay exactly as configured.
+/// </remarks>
+internal sealed class FSDbContextOptionsConfiguration<TContext>(IReadOnlySet<Type> generatedKeyTypes, ServiceLifetime? loggingLifetime)
+    : IDbContextOptionsConfiguration<TContext>
+    where TContext : DbContext
+{
+    private static readonly ScopedSaveChangesInterceptor SaveChangesInterceptor = new();
+
+    /// <summary>
+    /// Gets the key types with a registered generator.
+    /// </summary>
+    internal IReadOnlySet<Type> GeneratedKeyTypes { get; } = generatedKeyTypes;
+
+    /// <inheritdoc />
+    public void Configure(IServiceProvider serviceProvider, DbContextOptionsBuilder optionsBuilder)
+    {
+        var infrastructure = (IDbContextOptionsBuilderInfrastructure)optionsBuilder;
+
+        // The library's save interceptor bridge, exactly once (AddInterceptors appends)
+        var interceptors = optionsBuilder.Options.FindExtension<CoreOptionsExtension>()?.Interceptors;
+        if (interceptors == null || !interceptors.Any(i => i is ScopedSaveChangesInterceptor))
+            optionsBuilder.AddInterceptors(SaveChangesInterceptor);
+
+        // Per-context state reset for pooled contexts
+        if (optionsBuilder.Options.FindExtension<FSContextOptionsExtension>() == null)
+            infrastructure.AddOrUpdateExtension(new FSContextOptionsExtension());
+
+        // Keys generated on Add() by the registered IIdGenerator<TKey> (provider-agnostic model convention)
+        if (GeneratedKeyTypes.Count > 0)
+            infrastructure.AddOrUpdateExtension(new IdGenerationOptionsExtension(GeneratedKeyTypes));
+
+        // WithDetailedLogging(): resolved directly unless a scoped/transient implementation was registered, which
+        // then gets a short-lived scope (valid for singleton options under scope validation)
+        switch (loggingLifetime)
+        {
+            case null:
+                break;
+            case ServiceLifetime.Singleton:
+                serviceProvider.GetService<IDbContextLoggingConfiguration>()?.Configure(optionsBuilder);
+                break;
+            default:
+                using (var scope = serviceProvider.CreateScope())
+                    scope.ServiceProvider.GetService<IDbContextLoggingConfiguration>()?.Configure(optionsBuilder);
+                break;
+        }
+    }
+}
