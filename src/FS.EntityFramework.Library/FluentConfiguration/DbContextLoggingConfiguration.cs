@@ -33,6 +33,12 @@ public class DbContextLoggingConfiguration : IDbContextLoggingConfiguration
         _loggerFactory = loggerFactory;
     }
 
+    /// <summary>
+    /// Applies the <see cref="DbContextLoggerOptions"/> to <paramref name="optionsBuilder"/>: detailed errors, sensitive
+    /// data logging, then either console output (<see cref="DbContextLoggerOptions.LogToConsole"/>) or the
+    /// application's <see cref="ILoggerFactory"/> when one was supplied.
+    /// </summary>
+    /// <param name="optionsBuilder">The options builder to configure.</param>
     public void Configure(DbContextOptionsBuilder optionsBuilder)
     {
         if (_options.EnableDetailedErrors)

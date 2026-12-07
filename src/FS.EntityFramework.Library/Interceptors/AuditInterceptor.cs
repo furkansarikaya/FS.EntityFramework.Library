@@ -61,12 +61,27 @@ public class AuditInterceptor : SaveChangesInterceptor
         _metrics = metrics;
     }
 
+    /// <summary>
+    /// Before a synchronous save, sets the audit properties of added, modified and soft-deleted entities with the
+    /// current user and the clock's UTC time.
+    /// </summary>
+    /// <param name="eventData">The context event data; a <see langword="null"/> context is ignored.</param>
+    /// <param name="result">The interception result passed through unchanged.</param>
+    /// <returns>The result of the base interceptor.</returns>
     public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
     {
         UpdateAuditProperties(eventData.Context);
         return base.SavingChanges(eventData, result);
     }
 
+    /// <summary>
+    /// Before an asynchronous save, sets the audit properties exactly as <see cref="SavingChanges"/> does. The audit
+    /// work is synchronous, so the token is only passed on to the base interceptor.
+    /// </summary>
+    /// <param name="eventData">The context event data; a <see langword="null"/> context is ignored.</param>
+    /// <param name="result">The interception result passed through unchanged.</param>
+    /// <param name="cancellationToken">A token that is forwarded to the base interceptor.</param>
+    /// <returns>The result of the base interceptor.</returns>
     public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
     {
         UpdateAuditProperties(eventData.Context);

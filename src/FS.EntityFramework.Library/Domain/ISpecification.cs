@@ -33,6 +33,12 @@ public class IncludeExpressionInfo
     /// </summary>
     public bool IsCollection { get; }
 
+    /// <summary>Creates the description of one include in a chain.</summary>
+    /// <param name="expression">The include expression, for example <c>x =&gt; x.Orders</c>.</param>
+    /// <param name="entityType">The type the include starts from.</param>
+    /// <param name="propertyType">The type of the included navigation (the element type for a collection).</param>
+    /// <param name="previousInclude">The include this one follows (<c>ThenInclude</c>), or <see langword="null"/> for a first-level include.</param>
+    /// <param name="isCollection">Whether the navigation is a collection.</param>
     public IncludeExpressionInfo(
         LambdaExpression expression,
         Type entityType,

@@ -12,13 +12,14 @@
         <!-- Single source of truth for the version of every package -->
         <Version>11.0.0</Version>
 
-        <!-- Documentation. CS1591 (missing XML comment) is suppressed here, in one place. -->
-        <GenerateDocumentationFile>true</GenerateDocumentationFile>
-        <NoWarn>$(NoWarn);CS1591</NoWarn>
     </PropertyGroup>
 
     <!-- Package settings: only for projects under src/. Test projects (tests/Directory.Build.props) opt out. -->
     <PropertyGroup Condition="'$(IsPackable)' != 'false'">
+        <!-- Documentation: every public/protected member of a package must be documented.
+             CS1591 is no longer suppressed, so a missing comment fails CI (TreatWarningsAsErrors). Test projects do not generate it. -->
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+
         <!-- Package information -->
         <Authors>Furkan SARIKAYA</Authors>
         <Company>Furkan SARIKAYA</Company>

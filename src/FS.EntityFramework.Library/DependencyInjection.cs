@@ -124,7 +124,16 @@ public static class DependencyInjection
 /// <summary>
 /// Optional interface for user context - implement this if you prefer interface-based approach
 /// </summary>
+/// <remarks>
+/// Register an implementation and call <c>AddGenericUnitOfWorkWithAudit&lt;TContext, TUserContext&gt;()</c>. Core has no
+/// HTTP dependency: to read the user from the current request, use <c>UsingHttpContext()</c> from the
+/// <c>FS.EntityFramework.Library.AspNetCore</c> package.
+/// </remarks>
 public interface IUserContext
 {
+    /// <summary>
+    /// The identifier written to <c>CreatedBy</c>, <c>UpdatedBy</c> and <c>DeletedBy</c>, or <see langword="null"/>
+    /// when there is no current user (the audit fields are then left <see langword="null"/>).
+    /// </summary>
     string? CurrentUser { get; }
 }

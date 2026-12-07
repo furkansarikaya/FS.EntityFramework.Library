@@ -10,14 +10,18 @@ public class IdGeneratorFactory : IIdGeneratorFactory
 {
     private readonly IServiceProvider _serviceProvider;
 
+    /// <summary>Creates the factory.</summary>
+    /// <param name="serviceProvider">The provider the generators are resolved from on each call.</param>
     public IdGeneratorFactory(IServiceProvider serviceProvider)
     {
         _serviceProvider = serviceProvider;
     }
 
     /// <summary>
-    /// Type-safe generator resolution for compile-time usage
+    /// Resolves the registered <see cref="IIdGenerator{TKey}"/> from the service provider.
     /// </summary>
+    /// <typeparam name="TKey">The key type.</typeparam>
+    /// <returns>The registered generator, or <see langword="null"/> when none is registered for <typeparamref name="TKey"/>.</returns>
     public IIdGenerator<TKey>? GetGenerator<TKey>() where TKey : IEquatable<TKey>
     {
         // This is straightforward - constraints are enforced at compile time
@@ -25,9 +29,13 @@ public class IdGeneratorFactory : IIdGeneratorFactory
     }
 
     /// <summary>
-    /// Runtime generator resolution with constraint validation.
-    /// This method ensures that only types satisfying our constraints can get generators.
+    /// Resolves the generator for a key type known only at runtime.
     /// </summary>
+    /// <param name="keyType">The key type; it must implement <c>IEquatable&lt;keyType&gt;</c>.</param>
+    /// <returns>
+    /// The registered generator, or <see langword="null"/> when none is registered or <paramref name="keyType"/>
+    /// does not implement <c>IEquatable</c> of itself.
+    /// </returns>
     public IIdGenerator? GetGeneratorForType(Type keyType)
     {
         // First, validate that the type satisfies our constraints

@@ -14,13 +14,28 @@ public class Paginate<T> : IPaginate<T>
         Items = new T[0];
     }
 
+    /// <summary>The index of the first page (0 or 1). <c>ToPaginate</c> and the repositories use 0 by default.</summary>
     public int From { get; set; }
+
+    /// <summary>The index of the current page, counted from <see cref="From"/>.</summary>
     public int Index { get; set; }
+
+    /// <summary>The requested number of items per page; the last page can hold fewer.</summary>
     public int Size { get; set; }
+
+    /// <summary>The total number of items across all pages.</summary>
     public int Count { get; set; }
+
+    /// <summary>The total number of pages: <see cref="Count"/> divided by <see cref="Size"/>, rounded up.</summary>
     public int Pages { get; set; }
+
+    /// <summary>The items of the current page. Empty for a result created by <see cref="Paginate.Empty{T}"/>.</summary>
     public IList<T> Items { get; set; }
+
+    /// <summary><see langword="true"/> when the current page is after the first page (<c>Index - From &gt; 0</c>).</summary>
     public bool HasPrevious => Index - From > 0;
+
+    /// <summary><see langword="true"/> when pages remain after the current one (<c>Index - From + 1 &lt; Pages</c>).</summary>
     public bool HasNext => Index - From + 1 < Pages;
 }
 

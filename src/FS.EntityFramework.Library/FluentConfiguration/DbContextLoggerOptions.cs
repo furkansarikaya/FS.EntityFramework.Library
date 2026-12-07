@@ -7,8 +7,23 @@ namespace FS.EntityFramework.Library.FluentConfiguration;
 /// </summary>
 public class DbContextLoggerOptions
 {
+    /// <summary>
+    /// Calls <c>EnableDetailedErrors()</c> on the context options, which adds property details to EF Core's
+    /// data-reading exceptions at a small performance cost. Default <see langword="true"/>.
+    /// </summary>
     public bool EnableDetailedErrors { get; set; } = true;
+
+    /// <summary>
+    /// Calls <c>EnableSensitiveDataLogging()</c>, which includes parameter and key values in EF Core's log and
+    /// exception messages. Default <see langword="false"/>; enable it only in development, because it can write
+    /// personal data to the log.
+    /// </summary>
     public bool EnableSensitiveDataLogging { get; set; } = false;
+
+    /// <summary>
+    /// The minimum level of the console output. Used only when <see cref="LogToConsole"/> is
+    /// <see langword="true"/>. Default <see cref="LogLevel.Information"/>.
+    /// </summary>
     public LogLevel MinimumLevel { get; set; } = LogLevel.Information;
 
     /// <summary>

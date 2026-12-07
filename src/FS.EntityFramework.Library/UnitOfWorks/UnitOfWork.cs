@@ -734,6 +734,10 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
         }
     }
 
+    /// <summary>
+    /// Disposes the open transaction, the cached repositories and the <c>DbContext</c> this unit of work wraps.
+    /// Safe to call more than once; an exception during cleanup is swallowed (written to <c>Debug</c> output only).
+    /// </summary>
     public void Dispose()
     {
         Dispose(true);
