@@ -106,6 +106,51 @@ public abstract class SoftDeleteScenarios(DatabaseServer server) : ProviderTest(
         Assert.Equal(7, await fresh.Items.IgnoreQueryFilters().CountAsync(Ct)); // no row removed
         Assert.All(await fresh.Items.OnlyDeleted().Where(i => i.Id != 4).ToListAsync(Ct), i => Assert.Equal("alice", i.DeletedBy));
     }
+
+    [Fact]
+    public async Task Set_based_soft_delete_and_purge_work_on_provider_sql()
+    {
+        var host = AuditedHost();
+        var items = host.UnitOfWork.GetRepository<Item, int>();
+
+        Assert.Equal(2, await items.SoftDeleteWhereAsync(i => i.Id <= 2, Ct));
+        Assert.Equal(3, await items.PurgeDeletedAsync(cancellationToken: Ct)); // rows 1, 2 and the seeded deleted row 4
+
+        var remaining = host.FreshContext().Items.IgnoreQueryFilters();
+        Assert.False(await remaining.AnyAsync(i => i.Id == 1 || i.Id == 2, Ct));
+        Assert.False(await remaining.AnyAsync(i => i.Id == 4, Ct));
+        Assert.True(await remaining.AnyAsync(i => i.Id == 5, Ct)); // tenant filter remains active during purge
+    }
+    [Fact]
+    public async Task Purge_with_a_local_cutoff_converts_it_to_utc_and_keeps_the_boundary_row()
+    {
+        var host = AuditedHost();
+        var items = host.UnitOfWork.GetRepository<Item, int>();
+        var deletedAt = new DateTime(2030, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        await host.Db.Items.IgnoreQueryFilters().Where(i => i.Id == 4).ExecuteUpdateAsync(s => s.SetProperty(i => i.DeletedAt, deletedAt), Ct);
+
+        var boundary = deletedAt.ToLocalTime();
+        Assert.Equal(DateTimeKind.Local, boundary.Kind);
+        Assert.Equal(0, await items.PurgeDeletedAsync(boundary, Ct)); // exclusive
+        Assert.Equal(1, await items.PurgeDeletedAsync(boundary.AddTicks(10), Ct));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            items.PurgeDeletedAsync(DateTime.SpecifyKind(deletedAt, DateTimeKind.Unspecified), Ct));
+    }
+
+    [Fact]
+    public async Task Two_setters_for_one_property_fail_on_this_provider_so_stamp_audit_false_is_needed()
+    {
+        var host = AuditedHost();
+        var items = host.UnitOfWork.GetRepository<Item, int>();
+        var custom = new DateTime(2031, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => items.ExecuteUpdateWhereAsync(i => i.Id == 1,
+            s => s.SetProperty(i => i.UpdatedAt, custom), cancellationToken: Ct));
+
+        Assert.Equal(1, await items.ExecuteUpdateWhereAsync(i => i.Id == 1,
+            s => s.SetProperty(i => i.UpdatedAt, custom), stampAudit: false, cancellationToken: Ct));
+        Assert.Equal(custom, (await host.FreshContext().Items.AsNoTracking().SingleAsync(i => i.Id == 1, Ct)).UpdatedAt);
+    }
 }
 
 public sealed class PostgresSoftDeleteTests(DatabaseServers servers) : SoftDeleteScenarios(servers.Postgres);

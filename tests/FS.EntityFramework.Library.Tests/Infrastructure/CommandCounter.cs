@@ -69,4 +69,19 @@ public sealed class CommandCounter : DbCommandInterceptor
         Record(command);
         return ValueTask.FromResult(result);
     }
+
+    // Set-based operations (ExecuteUpdate/ExecuteDelete) run as non-queries
+    public override InterceptionResult<int> NonQueryExecuting(DbCommand command, CommandEventData eventData,
+        InterceptionResult<int> result)
+    {
+        Record(command);
+        return result;
+    }
+
+    public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+        CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+    {
+        Record(command);
+        return ValueTask.FromResult(result);
+    }
 }

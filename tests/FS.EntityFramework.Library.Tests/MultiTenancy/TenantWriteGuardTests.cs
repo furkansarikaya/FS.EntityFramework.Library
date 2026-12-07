@@ -330,8 +330,7 @@ public sealed class TenantWriteGuardTests
     public async Task A_stored_invalid_TenantId_does_not_block_other_changes_of_its_row_under_the_bypass()
     {
         using var host = Seeded();
-        host.Context(A).Invoices.IgnoreQueryFilters().Where(i => i.Number == "B-1")
-            .ExecuteUpdate(s => s.SetProperty(i => i.TenantId, " legacy")); // written before validation existed
+        host.Context(A).Database.ExecuteSqlRaw("UPDATE Invoices SET TenantId = ' legacy' WHERE Number = 'B-1'"); // written before validation existed
 
         var db = host.Context(A);
         var row = await db.Invoices.IgnoreTenantFilter().SingleAsync(i => i.Number == "B-1", Ct);

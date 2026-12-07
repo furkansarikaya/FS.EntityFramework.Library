@@ -298,14 +298,26 @@ public sealed class TenantHardeningTests
     }
 
     [Fact]
-    public async Task ExecuteUpdate_honors_the_filter_but_is_not_write_checked()
+    public async Task ExecuteUpdate_honors_the_filter_and_rejects_tenant_id_writes_without_bypass()
     {
         using var host = Seeded();
 
         Assert.Equal(2, await host.Context(A).Invoices.ExecuteUpdateAsync(s => s.SetProperty(i => i.Number, "upd"), Ct));
         Assert.Equal("B-1", StoredB(host).Number);
-        // documented: a set-based update can move the current tenant's rows away
-        await host.Context(A).Invoices.ExecuteUpdateAsync(s => s.SetProperty(i => i.TenantId, B), Ct);
+        // a set-based update that writes TenantId is always rejected, BypassTenantChecks() does not open it
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            host.Context(A).Invoices.ExecuteUpdateAsync(s => s.SetProperty(i => i.TenantId, B), Ct));
+        var mover = host.Context(A);
+        using (mover.BypassTenantChecks())
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                mover.Invoices.ExecuteUpdateAsync(s => s.SetProperty(i => i.TenantId, B), Ct));
+            // a deliberate move goes through tracked entities
+            foreach (var invoice in await mover.Invoices.ToListAsync(Ct))
+                invoice.TenantId = B;
+            await mover.SaveChangesAsync(Ct);
+        }
+
         Assert.Equal(3, host.All<Invoice>().Count(i => i.TenantId == B));
     }
 

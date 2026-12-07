@@ -105,3 +105,9 @@ public class PlainFsDbContext(DbContextOptions<PlainFsDbContext> options) : FSDb
 {
     public DbSet<TenantNote> Notes => Set<TenantNote>();
 }
+
+/// <summary>An ISoftDelete entity without the soft delete query filter.</summary>
+public class NoSoftDeleteFilterContext(DbContextOptions<NoSoftDeleteFilterContext> options) : DbContext(options)
+{
+    public DbSet<TenantNote> Notes => Set<TenantNote>();
+}

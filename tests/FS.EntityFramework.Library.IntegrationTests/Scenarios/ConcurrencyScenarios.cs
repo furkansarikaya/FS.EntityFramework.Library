@@ -77,6 +77,24 @@ public abstract class ConcurrencyScenarios(DatabaseServer server) : ProviderTest
         var stored = await db.Orders.SingleAsync(Ct);
         Assert.Equal(("V-2", 2L), (stored.Number, stored.Version));
     }
+
+    [Fact]
+    public async Task Set_based_update_increments_aggregate_version_so_stale_saves_conflict()
+    {
+        var id = Guid.Parse("0190d000-0000-7000-8000-00000000000f");
+        await SeedAsync(db => db.Orders.Add(new Order(id) { Number = "V-1" }));
+        var staleDb = Host(b => b.WithOptimisticConcurrency()).Db;
+        var stale = await staleDb.Orders.SingleAsync(Ct);
+
+        var repository = Host().UnitOfWork.GetRepository<Order, Guid>();
+        Assert.Equal(1, await repository.ExecuteUpdateWhereAsync(o => o.Id == id,
+            setters => setters.SetProperty(o => o.Number, "V-bulk"), cancellationToken: Ct));
+
+        stale.Number = "stale";
+        await Assert.ThrowsAsync<ConcurrencyConflictException>(() => staleDb.SaveChangesAsync(Ct));
+        await using var fresh = NewContext();
+        Assert.Equal(2L, (await fresh.Orders.SingleAsync(Ct)).Version);
+    }
 }
 
 public sealed class PostgresConcurrencyTests(DatabaseServers servers) : ConcurrencyScenarios(servers.Postgres);

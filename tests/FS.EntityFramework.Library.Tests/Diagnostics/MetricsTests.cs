@@ -78,6 +78,22 @@ public sealed class MetricsTests : IDisposable
     }
 
     [Fact]
+    public async Task Set_based_repository_operations_are_measured_individually()
+    {
+        Seed.Products(_host.Db);
+        var products = _host.UnitOfWork.GetRepository<Product, int>();
+        await products.SoftDeleteWhereAsync(p => p.Id == 1, Ct);
+        await products.RestoreWhereAsync(p => p.Id == 4, Ct);
+        await products.PurgeDeletedAsync(cancellationToken: Ct);
+        await products.ExecuteDeleteWhereAsync(p => p.Id == 2, Ct);
+        await products.ExecuteUpdateWhereAsync(p => p.Id == 3,
+            setters => setters.SetProperty(p => p.Stock, p => p.Stock + 1), cancellationToken: Ct);
+
+        foreach (var operation in new[] { "soft_delete_where", "restore_where", "purge_deleted", "execute_delete_where", "execute_update_where" })
+            Assert.Equal(1, _metrics.Sum("fs.efcore.repository.operations", ("fs.efcore.operation", operation)));
+    }
+
+    [Fact]
     public async Task Soft_delete_metric_does_not_count_entities_that_end_up_hard_deleted()
     {
         // Nit: a LineRemark (ISoftDelete) removed explicitly together with its plain OrderLine is converted in the

@@ -22,6 +22,10 @@ Packages:
 
 ### Added
 
+- **Set-based repository operations.** Added `SoftDeleteWhereAsync`, `RestoreWhereAsync`, `PurgeDeletedAsync`,
+  `ExecuteDeleteWhereAsync`, `HardDeleteWhereAsync` and `ExecuteUpdateWhereAsync` (`stampAudit` option; `Version` incremented for concurrency-token aggregates) using EF Core 11 set commands. They preserve named filters
+  (bypassing only `"FS.SoftDelete"` for restore/purge), use `TimeProvider`/`IAuditUserAccessor` for stamps, and are
+  measured as repository operations. See [soft delete](docs/configuration/soft-delete.md#set-based-repository-operations).
 - **Change history (audit trail).** `WithAudit().WithChangeHistory(options => ...)` records one `AuditTrailEntry` per
   changed aggregate root (added, modified, deleted, soft-deleted, restored) in the same `SaveChanges` (same
   transaction): entity type, key (deterministic JSON, composite keys too), action (`AuditTrailActions`), changes as
@@ -65,6 +69,12 @@ Packages:
 - Unit of Work repository caches use runtime `Type` keys, and repeated sort/include/string method reflection is resolved once and cached.
 
 ### Breaking changes
+
+- **`ExecuteUpdate` cannot write `TenantId`** with `WithMultiTenancy()`, regardless of `BlockCrossTenantWrites` and `BypassTenantChecks()`; it used to bypass the tenant write guard silently. Move rows with tracked updates inside `BypassTenantChecks()`
+  (see [soft delete](docs/configuration/soft-delete.md#set-based-repository-operations)).
+- **`IRepository<TEntity,TKey>` has new members** (`SoftDeleteWhereAsync`, `RestoreWhereAsync`, `PurgeDeletedAsync`,
+  `ExecuteDeleteWhereAsync`, `HardDeleteWhereAsync`, `ExecuteUpdateWhereAsync`). Custom implementations must add them or
+  inherit from `BaseRepository<TEntity,TKey>` (see [upgrade guide](docs/migration/upgrading.md#new-members-on-irepository)).
 
 - **Trimming annotations reach your code.** Calling the APIs listed under *Changed* from a project that runs the trim
   or AOT analyzers now reports IL2026/IL3050 (and IL2091 where a generic argument does not carry the annotations of the

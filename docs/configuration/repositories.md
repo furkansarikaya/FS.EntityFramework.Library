@@ -1,5 +1,12 @@
 # Repositories and unit of work
 
+## Set-based repository operations
+
+`IRepository<TEntity,TKey>` exposes `SoftDeleteWhereAsync`, `RestoreWhereAsync`, `PurgeDeletedAsync`,
+`ExecuteDeleteWhereAsync`, `HardDeleteWhereAsync` and `ExecuteUpdateWhereAsync`. They issue one database command and do not load matching
+entities. For the soft-delete filter behavior, audit stamps, concurrency-token guidance, and limitations of bypassing
+the change tracker, see [Set-based repository operations](soft-delete.md#set-based-repository-operations).
+
 ## Unit of work
 
 `AddFSEntityFramework<TContext>()` registers `IUnitOfWork` (scoped) over your context. It hands out repositories that

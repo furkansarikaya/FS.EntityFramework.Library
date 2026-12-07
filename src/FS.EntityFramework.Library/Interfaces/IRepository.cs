@@ -5,6 +5,7 @@ using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Models;
 using FS.EntityFramework.Library.Paging;
 using FS.EntityFramework.Library.Specifications;
+using Microsoft.EntityFrameworkCore.Query;
 
 namespace FS.EntityFramework.Library.Interfaces;
 
@@ -18,6 +19,59 @@ public interface IRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)
     where TEntity : IEntity<TKey>
     where TKey : IEquatable<TKey>
 {
+    #region Set-based operations
+
+    /// <summary>Soft-deletes matching <see cref="ISoftDelete"/> rows without loading them.</summary>
+    /// <param name="predicate">Rows to soft-delete.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of affected rows.</returns>
+    /// <remarks>Filters remain active. The change tracker, domain events and save interceptors are bypassed.</remarks>
+    Task<int> SoftDeleteWhereAsync(Expression<Func<TEntity, bool>> predicate, CancellationToken cancellationToken = default);
+
+    /// <summary>Restores matching soft-deleted rows without loading them.</summary>
+    /// <param name="predicate">Rows to restore.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of affected rows.</returns>
+    /// <remarks>Only the soft-delete filter is ignored; other filters remain active.</remarks>
+    Task<int> RestoreWhereAsync(Expression<Func<TEntity, bool>> predicate, CancellationToken cancellationToken = default);
+
+    /// <summary>Permanently deletes soft-deleted rows before an optional cutoff.</summary>
+    /// <param name="deletedBefore">
+    /// Exclusive cutoff; null includes every soft-deleted row. Local times are converted to UTC; an unspecified kind
+    /// throws <see cref="ArgumentException"/> because the delete is irreversible.
+    /// </param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of affected rows.</returns>
+    Task<int> PurgeDeletedAsync(DateTime? deletedBefore = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Deletes matching rows in one command; soft-deletable entities are soft-deleted by default.</summary>
+    /// <param name="predicate">Rows to delete.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of affected rows.</returns>
+    Task<int> ExecuteDeleteWhereAsync(Expression<Func<TEntity, bool>> predicate, CancellationToken cancellationToken = default);
+
+    /// <summary>Permanently deletes matching rows in one command, also for soft-deletable entities.</summary>
+    /// <param name="predicate">Rows to delete.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of affected rows.</returns>
+    Task<int> HardDeleteWhereAsync(Expression<Func<TEntity, bool>> predicate, CancellationToken cancellationToken = default);
+
+    /// <summary>Updates matching rows in one command.</summary>
+    /// <param name="predicate">Rows to update.</param>
+    /// <param name="setters">EF Core property setters.</param>
+    /// <param name="stampAudit">
+    /// Set <c>UpdatedAt</c>/<c>UpdatedBy</c> automatically (when audit is configured); pass false when your setters write
+    /// them. Do not set <c>UpdatedAt</c>, <c>UpdatedBy</c> or <c>Version</c> while true: two setters for one property fail on
+    /// PostgreSQL and SQL Server. A <c>TenantId</c> setter is always rejected (multi-tenancy).
+    /// </param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of affected rows.</returns>
+    /// <remarks>Automatic audit stamps apply to modification-auditable entities. Change tracking and save interceptors are bypassed.</remarks>
+    Task<int> ExecuteUpdateWhereAsync(Expression<Func<TEntity, bool>> predicate,
+        Action<UpdateSettersBuilder<TEntity>> setters, bool stampAudit = true, CancellationToken cancellationToken = default);
+
+    #endregion
+
     // Basic CRUD operations
 
     /// <summary>

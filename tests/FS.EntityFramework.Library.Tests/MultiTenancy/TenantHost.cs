@@ -94,6 +94,26 @@ public class FsTenantDbContext(DbContextOptions<FsTenantDbContext> options, ISer
     public DbSet<Invoice> Invoices => Set<Invoice>();
 }
 
+/// <summary>Tenant entity whose primary key contains TenantId.</summary>
+public class TenantLine : ITenantEntity
+{
+    public string TenantId { get; set; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
+    public int Qty { get; set; }
+}
+
+/// <summary>Composite key (TenantId, Code).</summary>
+public class CompositeTenantDbContext(DbContextOptions<CompositeTenantDbContext> options) : DbContext(options)
+{
+    public DbSet<TenantLine> Lines => Set<TenantLine>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<TenantLine>().HasKey(l => new { l.TenantId, l.Code });
+        modelBuilder.ApplyTenantQueryFilters(this);
+    }
+}
+
 // ===== tenant sources =====
 
 /// <summary>Scoped tenant source that a test sets per scope (like a tenant resolved by middleware).</summary>

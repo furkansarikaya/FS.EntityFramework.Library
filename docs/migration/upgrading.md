@@ -122,6 +122,14 @@ behavior that was wrong.
 
 ## Breaking and behavior changes
 
+### New members on `IRepository`
+
+`IRepository<TEntity,TKey>` gained the set-based members `SoftDeleteWhereAsync`, `RestoreWhereAsync`,
+`PurgeDeletedAsync`, `ExecuteDeleteWhereAsync`, `HardDeleteWhereAsync` and `ExecuteUpdateWhereAsync`. Custom repository
+implementations must add them or derive from `BaseRepository<TEntity,TKey>`. They run directly in the database and
+bypass the change tracker, save interceptors, domain events, audit-trail capture, aggregate-version interceptors and
+the tenant write guard; see [Set-based repository operations](../configuration/soft-delete.md#set-based-repository-operations).
+
 ### Soft delete bypasses keep your other filters
 
 | API | 10.x | 11.0 |

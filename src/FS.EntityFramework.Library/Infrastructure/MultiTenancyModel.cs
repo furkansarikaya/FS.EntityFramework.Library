@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
 using FS.EntityFramework.Library.Common;
@@ -175,7 +176,13 @@ internal static class TenantModelValidation
     }
 }
 
-/// <summary>Runs <see cref="TenantModelValidation"/> when a query is compiled (once per query shape).</summary>
+/// <summary>
+/// Runs <see cref="TenantModelValidation"/> when a query is compiled (once per query shape) and rejects set-based updates
+/// (<c>ExecuteUpdate</c>) that write <see cref="ITenantEntity.TenantId"/>, because those updates bypass the save-time
+/// <c>TenantWriteGuard</c>. The rule depends on neither <c>BypassTenantChecks()</c> nor any <see cref="TenantOptions"/>
+/// value: EF Core caches a compiled query by its shape, in a cache shared by every container of the process, so a
+/// decision taken at compile time cannot depend on per-call or per-container state.
+/// </summary>
 internal sealed class TenantModelValidationInterceptor : IQueryExpressionInterceptor
 {
     public static readonly TenantModelValidationInterceptor Instance = new();
@@ -183,8 +190,82 @@ internal sealed class TenantModelValidationInterceptor : IQueryExpressionInterce
     /// <inheritdoc />
     public Expression QueryCompilationStarting(Expression queryExpression, QueryExpressionEventData eventData)
     {
-        if (eventData.Context != null)
-            TenantModelValidation.Validate(eventData.Context.Model);
+        if (eventData.Context == null)
+            return queryExpression;
+
+        TenantModelValidation.Validate(eventData.Context.Model);
+        if (TenantUpdateDetector.WritesTenantId(queryExpression))
+            throw new InvalidOperationException(
+                "Set-based updates cannot change TenantId; update tracked entities inside BypassTenantChecks() " +
+                "(or set TenantOptions.BlockCrossTenantWrites to false) to move rows to another tenant.");
         return queryExpression;
+    }
+}
+
+/// <summary>Finds <c>ExecuteUpdate</c> setters that target <see cref="ITenantEntity.TenantId"/> in a query expression.</summary>
+internal sealed class TenantUpdateDetector : ExpressionVisitor
+{
+    private bool _found;
+
+    public static bool WritesTenantId(Expression expression)
+    {
+        var detector = new TenantUpdateDetector();
+        detector.Visit(expression);
+        return detector._found;
+    }
+
+    /// <inheritdoc />
+    protected override Expression VisitMethodCall(MethodCallExpression node)
+    {
+        if (node.Method.Name == "ExecuteUpdate" && node.Arguments.Count >= 2)
+            Inspect(node.Arguments[1]);
+        return base.VisitMethodCall(node);
+    }
+
+    private void Inspect(Expression setters)
+    {
+        // Setters are (selector, value) pairs, either as Tuple items or as SetProperty calls: only the selector counts
+        new SelectorVisitor(this).Visit(setters);
+    }
+
+    private sealed class SelectorVisitor(TenantUpdateDetector owner) : ExpressionVisitor
+    {
+        protected override Expression VisitNew(NewExpression node)
+        {
+            if (node.Type.IsGenericType && node.Type.GetGenericTypeDefinition() == typeof(Tuple<,>))
+            {
+                Check(node.Arguments[0]);
+                return node; // the value expression may read TenantId freely
+            }
+
+            return base.VisitNew(node);
+        }
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            if (node.Method.Name == "SetProperty" && node.Arguments.Count > 0)
+            {
+                Check(node.Arguments[0]);
+                return Visit(node.Object) ?? node; // the chained builder, not the arguments
+            }
+
+            return base.VisitMethodCall(node);
+        }
+
+        private void Check(Expression selector)
+        {
+            while (selector is UnaryExpression { NodeType: ExpressionType.Quote } quote)
+                selector = quote.Operand;
+            if (selector is not LambdaExpression { Parameters.Count: 1 } lambda
+                || !typeof(ITenantEntity).IsAssignableFrom(lambda.Parameters[0].Type))
+                return;
+
+            var body = lambda.Body;
+            while (body is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert)
+                body = convert.Operand;
+            if (body is MemberExpression { Member.Name: nameof(ITenantEntity.TenantId) }
+                || body is MethodCallExpression { Method.Name: "Property", Arguments: [_, ConstantExpression { Value: nameof(ITenantEntity.TenantId) }] })
+                owner._found = true;
+        }
     }
 }

@@ -113,7 +113,47 @@ await invoices.DeleteAsync(id, saveChanges: true);        // soft delete: IsDele
 await invoices.RestoreAsync(id, saveChanges: true);       // clears the three columns
 await invoices.HardDeleteAsync(id, saveChanges: true);    // DELETE, bypassing the conversion
 await invoices.BulkDeleteAsync(i => i.Number.StartsWith("TMP"), saveChanges: true);   // soft for ISoftDelete
+
+await invoices.SoftDeleteWhereAsync(i => i.Number.StartsWith("TMP"));
+await invoices.RestoreWhereAsync(i => i.Number == "TMP-42");
+await invoices.PurgeDeletedAsync(deletedBefore: timeProvider.GetUtcNow().UtcDateTime.AddDays(-90));
 ```
+
+### Set-based repository operations
+
+`SoftDeleteWhereAsync`, `RestoreWhereAsync`, `PurgeDeletedAsync`, `ExecuteDeleteWhereAsync`, `HardDeleteWhereAsync` and
+`ExecuteUpdateWhereAsync` use EF Core set-based commands (one SQL command each). They bypass the change tracker,
+`SaveChanges` interceptors, domain events, audit-trail capture and aggregate version interceptors, so none of their
+checks run. The tenant *query filter* still applies, so only the current tenant's rows are matched. With
+`WithMultiTenancy()`, an `ExecuteUpdate` that **writes `TenantId`** (also
+one made directly with `context.Set<T>().ExecuteUpdateAsync(...)`, not only through the repository) always throws
+`InvalidOperationException` when the query is compiled, on every provider. `BypassTenantChecks()` does **not** open it:
+EF Core caches a compiled query by its shape, in a cache shared by every container of the process, so the decision
+cannot depend on per-call or per-container state such as a bypass scope or `BlockCrossTenantWrites`. To
+move rows to another tenant deliberately, update tracked entities inside `BypassTenantChecks()` (the save guard
+supports it) or set `BlockCrossTenantWrites = false`, which only affects tracked saves. Reading `TenantId` inside a value expression is fine. The check runs when EF Core compiles the query
+(`IQueryExpressionInterceptor`); with precompiled queries (NativeAOT, `dotnet ef dbcontext optimize --precompile-queries`) that step does not run at
+run time, so neither this rule nor the model check is applied there: do not write `TenantId` in a set-based update. They do not cascade soft delete to
+dependents. Tracked entities that match remain stale; clear or reload them.
+
+- **Clock and user** come from the scope that resolved the context (`TimeProvider`, `IAuditUserAccessor`), also for
+  pooled contexts and factories. Timestamps are UTC.
+- **`UpdatedAt`/`UpdatedBy`** are written by `RestoreWhereAsync` and `ExecuteUpdateWhereAsync` only when audit is configured
+  (`WithAudit()`), like the save path, and only if those properties are mapped under those names. Pass
+  `stampAudit: false` to `ExecuteUpdateWhereAsync` when your own setters write them: while it is `true`, do not set
+  `UpdatedAt`, `UpdatedBy` or `Version`. A property with two setters fails on PostgreSQL and SQL Server (SQLite lets the
+  last one win, do not rely on it).
+- **`Version`** of aggregates whose `Version` is a concurrency token (`WithOptimisticConcurrency()`) is incremented by
+  `SoftDeleteWhereAsync`, `RestoreWhereAsync` and `ExecuteUpdateWhereAsync`, so later tracked saves of stale instances conflict.
+- **Filters.** All query filters stay active, the tenant filter included. Restore and purge ignore only
+  `SoftDeleteQueryFilter.Name`; every other named filter stays active.
+- **`ExecuteDeleteWhereAsync`** soft-deletes `ISoftDelete` entities; **`HardDeleteWhereAsync`** always deletes physically
+  (live rows only, since the soft-delete filter stays active; use `PurgeDeletedAsync` for soft-deleted rows).
+- **`PurgeDeletedAsync(deletedBefore)`** deletes for good. The cutoff is exclusive; a `Local` cutoff is converted to UTC and an
+  `Unspecified` one throws `ArgumentException` (the kind is not guessed). With a cutoff, soft-deleted rows whose `DeletedAt` is
+  null are kept; without one they are deleted too.
+- The entity must be a regular entity type of the model (no shared-type entities) and, for the soft-delete operations,
+  map `IsDeleted`, `DeletedAt` and `DeletedBy`; otherwise an `InvalidOperationException` names the problem.
 
 - A soft delete writes only the three soft delete columns. Other pending changes of the same entity are not written.
 - `HardDeleteAsync` without `saveChanges: true` records a hard delete request for **that entity instance** on the

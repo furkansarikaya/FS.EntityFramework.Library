@@ -29,7 +29,7 @@ namespace FS.EntityFramework.Library.Repositories;
 /// Whether repository operations create activities (<c>WithTracing()</c>). <see langword="null"/> (the default, also for
 /// repositories created by the container) detects it from the context's application service provider.
 /// </param>
-public class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity, TKey>(
+public partial class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity, TKey>(
     DbContext context,
     FSEntityFrameworkMetrics? metrics = null,
     TimeProvider? timeProvider = null,

@@ -67,6 +67,29 @@ public abstract class TenantScenarios(DatabaseServer server) : ProviderTest(serv
     }
 
     [Fact]
+    public async Task Set_based_update_never_changes_the_tenant_id_and_set_based_writes_stay_in_the_tenant()
+    {
+        var host = TenantHost();
+        var db = Context(host, Alpha);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            db.Accounts.ExecuteUpdateAsync(s => s.SetProperty(a => a.TenantId, Beta), Ct));
+        Assert.Equal(2, await db.Accounts.ExecuteUpdateAsync(s => s.SetProperty(a => a.Name, "renamed"), Ct)); // live alpha rows only
+
+        using (db.BypassTenantChecks())
+        {
+            // the bypass does not open set-based TenantId writes; a tracked move does
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                db.Accounts.Where(a => a.Id == 1).ExecuteUpdateAsync(s => s.SetProperty(a => a.TenantId, Beta), Ct));
+            (await db.Accounts.SingleAsync(a => a.Id == 1, Ct)).TenantId = Beta;
+            await db.SaveChangesAsync(Ct);
+        }
+
+        var rows = await host.FreshContext().Accounts.IgnoreQueryFilters().OrderBy(a => a.Id).Select(a => a.Name + ":" + a.TenantId).ToArrayAsync(Ct);
+        Assert.Equal(["renamed:" + Beta, "renamed:" + Alpha, "a3:" + Alpha, "b4:" + Beta], rows);
+    }
+
+    [Fact]
     public async Task Soft_delete_bypasses_keep_the_tenant_and_IgnoreTenantFilter_keeps_soft_delete()
     {
         var host = TenantHost();
