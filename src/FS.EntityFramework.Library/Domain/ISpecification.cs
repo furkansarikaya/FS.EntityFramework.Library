@@ -133,18 +133,17 @@ public interface ISpecification<T>
     int? Limit { get; }
 
     /// <summary>
-    /// Gets a value indicating whether soft-deleted entities should be included, i.e. whether the
-    /// <see cref="FS.EntityFramework.Library.Common.SoftDeleteQueryFilter.Name"/> query filter is ignored.
-    /// Other named query filters (for example tenant filters) stay active; use <see cref="IgnoreAllQueryFilters"/>
-    /// to disable every filter.
+    /// Gets a value indicating whether every global query filter (soft delete, tenant and any other filter)
+    /// should be ignored.
     /// </summary>
     bool IgnoreQueryFilters { get; }
 
     /// <summary>
-    /// Gets a value indicating whether every global query filter (soft delete, tenant and any other filter)
-    /// should be ignored. Defaults to <see langword="false"/>.
+    /// Gets a value indicating whether soft-deleted entities should be included by ignoring only the
+    /// <see cref="FS.EntityFramework.Library.Common.SoftDeleteQueryFilter.Name"/> query filter. Every other query
+    /// filter (for example a tenant filter) stays active. Defaults to <see langword="false"/>.
     /// </summary>
-    bool IgnoreAllQueryFilters => false;
+    bool IgnoreSoftDeleteFilter => false;
 
     /// <summary>
     /// Gets a value indicating whether split query should be used (relational providers only).

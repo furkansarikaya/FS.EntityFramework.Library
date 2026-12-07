@@ -396,16 +396,16 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
     }
 
     /// <summary>
-    /// Applies the specification's query filter settings: <see cref="Domain.ISpecification{T}.IgnoreAllQueryFilters"/>
-    /// disables every filter, <see cref="Domain.ISpecification{T}.IgnoreQueryFilters"/> disables only the
-    /// soft delete filter (<see cref="SoftDeleteQueryFilter.Name"/>) so application filters such as tenants stay active.
+    /// Applies the specification's query filter settings: <see cref="Domain.ISpecification{T}.IgnoreQueryFilters"/>
+    /// disables every filter; <see cref="Domain.ISpecification{T}.IgnoreSoftDeleteFilter"/> disables only the soft
+    /// delete filter (<see cref="SoftDeleteQueryFilter.Name"/>), so application filters such as tenants stay active.
     /// </summary>
     private static IQueryable<TAggregate> ApplyQueryFilterSettings(IQueryable<TAggregate> query, Domain.ISpecification<TAggregate> specification)
     {
-        if (specification.IgnoreAllQueryFilters)
+        if (specification.IgnoreQueryFilters)
             return query.IgnoreQueryFilters();
 
-        return specification.IgnoreQueryFilters
+        return specification.IgnoreSoftDeleteFilter
             ? query.IgnoreQueryFilters([SoftDeleteQueryFilter.Name])
             : query;
     }

@@ -16,6 +16,21 @@ public static class UlidConfigurationExtensions
     /// </summary>
     /// <param name="builder">The FS.EntityFramework builder</param>
     /// <returns>The builder for method chaining</returns>
+    /// <remarks>
+    /// <para>
+    /// After <c>Build()</c>, keys of entities deriving from <c>BaseEntity&lt;TKey&gt;</c> are generated when the entity
+    /// is added (<c>Add()</c>), through an EF Core value generator; keys the application sets itself are kept.
+    /// Keys configured with <c>ValueGeneratedNever()</c> are generated when the changes are saved instead.
+    /// Because such keys are "generated on add", EF Core's <c>Update()</c>/<c>Attach()</c> treat an entity whose key is
+    /// still the default as new (<c>Added</c>) and generate its key, as EF Core always did for <c>Guid</c> keys.
+    /// </para>
+    /// <para>
+    /// Not applied when the context uses <c>UseInternalServiceProvider(...)</c>: EF Core then does not apply the
+    /// library's options extension, so keys are generated only when the changes are saved (and EF Core's own random
+    /// <c>Guid</c> wins for <c>Guid</c> keys). Contexts created with <c>new</c> or with
+    /// <c>IDbContextFactory&lt;TContext&gt;</c> also generate keys only at save.
+    /// </para>
+    /// </remarks>
     public static IFSEntityFrameworkBuilder WithUlid(this IFSEntityFrameworkBuilder builder)
     {
         // Add ID generation support if not already added
