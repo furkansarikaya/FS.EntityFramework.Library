@@ -101,12 +101,36 @@ public sealed class FluentConfigurationTests
         Assert.False(defaults.EnableSensitiveDataLogging);
         Assert.Equal(LogLevel.Information, defaults.MinimumLevel);
 
+        Assert.False(defaults.LogToConsole);
+
         var off = new DbContextOptionsBuilder();
-        new DbContextLoggingConfiguration(Options.Create(new DbContextLoggerOptions { EnableDetailedErrors = false, MinimumLevel = LogLevel.None }))
+        new DbContextLoggingConfiguration(Options.Create(new DbContextLoggerOptions { EnableDetailedErrors = false }))
             .Configure(off);
-        var core = off.Options.FindExtension<CoreOptionsExtension>()!;
-        Assert.False(core.DetailedErrorsEnabled);
-        Assert.False(core.IsSensitiveDataLoggingEnabled);
+        var offCore = off.Options.FindExtension<CoreOptionsExtension>();
+        Assert.False(offCore?.DetailedErrorsEnabled ?? false);
+        Assert.Null(offCore?.DbContextLogger); // regression: the console logger used to be set unconditionally
+
+        // The application's logger factory is used, not the console
+        using var loggerFactory = LoggerFactory.Create(_ => { });
+        var app = new DbContextOptionsBuilder();
+        new DbContextLoggingConfiguration(Options.Create(new DbContextLoggerOptions()), loggerFactory).Configure(app);
+        Assert.Same(loggerFactory, app.Options.FindExtension<CoreOptionsExtension>()!.LoggerFactory);
+        Assert.Null(app.Options.FindExtension<CoreOptionsExtension>()!.DbContextLogger);
+
+        // The console only as an explicit opt-in
+        var console = new DbContextOptionsBuilder();
+        new DbContextLoggingConfiguration(Options.Create(new DbContextLoggerOptions { LogToConsole = true, MinimumLevel = LogLevel.None }), loggerFactory)
+            .Configure(console);
+        Assert.NotNull(console.Options.FindExtension<CoreOptionsExtension>()!.DbContextLogger);
+        Assert.Null(console.Options.FindExtension<CoreOptionsExtension>()!.LoggerFactory);
+
+        // Through the container: WithDetailedLogging() picks up the app's ILoggerFactory from AddLogging()
+        var services = new ServiceCollection().AddLogging();
+        services.AddFSEntityFramework<TestDbContext>().WithDetailedLogging();
+        using var provider = services.BuildServiceProvider();
+        var fromContainer = new DbContextOptionsBuilder();
+        provider.GetRequiredService<IDbContextLoggingConfiguration>().Configure(fromContainer);
+        Assert.Same(provider.GetRequiredService<ILoggerFactory>(), fromContainer.Options.FindExtension<CoreOptionsExtension>()!.LoggerFactory);
     }
 
     [Fact]
@@ -143,42 +167,75 @@ public sealed class FluentConfigurationTests
     }
 
     [Fact]
-    public async Task Factory_registered_contexts_are_returned_by_their_factory()
+    public async Task Factory_registered_contexts_built_from_container_options_are_audited()
     {
         using var connection = new SqliteConnection("DataSource=:memory:");
         connection.Open();
-        var options = new DbContextOptionsBuilder<TestDbContext>().UseSqlite(connection).Options;
         var services = new ServiceCollection();
-        services.AddScoped(_ => new TestDbContext(options) { CurrentTenant = 7 });
+        services.AddDbContext<TestDbContext>(o => o.UseSqlite(connection));
+        services.AddScoped(sp => new TestDbContext(sp.GetRequiredService<DbContextOptions<TestDbContext>>()) { CurrentTenant = 7 });
         services.AddFSEntityFramework<TestDbContext>().WithAudit().UsingStaticUser("f").Build();
-        await using var provider = services.BuildServiceProvider();
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
         using var scope = provider.CreateScope();
 
         var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+        db.Database.EnsureCreated();
+        db.Products.Add(new Product { Name = "x", Tenant = 7 });
+        await db.SaveChangesAsync(Ct);
 
         Assert.Equal(7, db.CurrentTenant);
-        Assert.NotNull(scope.ServiceProvider.GetRequiredService<IUnitOfWork>());
+        Assert.Equal("f", (await db.Products.IgnoreQueryFilters().SingleAsync(Ct)).CreatedBy);
     }
 
     [Fact]
-    public async Task Contexts_with_a_service_provider_constructor_are_created_directly()
+    public void Contexts_built_from_options_outside_the_container_fail_loudly_when_library_features_are_configured()
+    {
+        // Regression: the factory's own options bypass the library's options configuration, and audit silently did
+        // not run (CreatedBy stayed null). Resolution now fails with the fix in the message.
+        using var connection = new SqliteConnection("DataSource=:memory:");
+        var options = new DbContextOptionsBuilder<TestDbContext>().UseSqlite(connection).Options;
+        var services = new ServiceCollection();
+        services.AddScoped(_ => new TestDbContext(options));
+        services.AddFSEntityFramework<TestDbContext>().WithAudit().UsingStaticUser("f").Build();
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        var ex = Assert.Throws<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<TestDbContext>());
+
+        Assert.StartsWith("The TestDbContext instance was created with options that did not come from the service container", ex.Message);
+        Assert.Contains("sp.GetRequiredService<DbContextOptions<TestDbContext>>()", ex.Message);
+
+        // Without audit, domain events or ID generation there is nothing to miss, so the context resolves
+        var plain = new ServiceCollection();
+        plain.AddScoped(_ => new TestDbContext(options));
+        plain.AddFSEntityFramework<TestDbContext>().WithSoftDelete().Build();
+        using var plainProvider = plain.BuildServiceProvider();
+        using var plainScope = plainProvider.CreateScope();
+        Assert.NotNull(plainScope.ServiceProvider.GetRequiredService<TestDbContext>());
+    }
+
+    [Fact]
+    public void Contexts_configured_only_in_OnConfiguring_fail_loudly_when_library_features_are_configured()
     {
         using var connection = new SqliteConnection("DataSource=:memory:");
-        connection.Open();
         var services = new ServiceCollection().AddSingleton(connection);
         services.AddScoped<ServiceProviderContext>();
         services.AddFSEntityFramework<ServiceProviderContext>().WithAudit().UsingStaticUser("d").Build();
-        await using var provider = services.BuildServiceProvider();
+        using var provider = services.BuildServiceProvider();
         using var scope = provider.CreateScope();
 
-        var db = scope.ServiceProvider.GetRequiredService<ServiceProviderContext>();
-        db.Database.EnsureCreated();
+        Assert.Throws<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<ServiceProviderContext>());
 
-        Assert.Same(connection, db.Database.GetDbConnection());
+        var plain = new ServiceCollection().AddSingleton(connection);
+        plain.AddScoped<ServiceProviderContext>();
+        plain.AddFSEntityFramework<ServiceProviderContext>().Build();
+        using var plainProvider = plain.BuildServiceProvider();
+        using var plainScope = plainProvider.CreateScope();
+        Assert.Same(connection, plainScope.ServiceProvider.GetRequiredService<ServiceProviderContext>().Database.GetDbConnection());
     }
 
     [Fact]
-    public void Contexts_that_no_strategy_can_create_fail_with_guidance()
+    public void Contexts_the_container_cannot_create_fail_with_the_missing_dependency()
     {
         var services = new ServiceCollection();
         services.AddScoped<TestDbContext>(); // no options registered, no IServiceProvider constructor
@@ -188,8 +245,9 @@ public sealed class FluentConfigurationTests
 
         var ex = Assert.Throws<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<TestDbContext>());
 
-        Assert.StartsWith("Unable to configure interceptors for DbContext type TestDbContext.", ex.Message);
-        Assert.Contains("Implementation=TestDbContext, Lifetime=Scoped", ex.Message);
+        // Build() keeps container activation of the registered type, so the container reports the missing dependency
+        Assert.Contains("DbContextOptions", ex.Message);
+        Assert.Contains("TestDbContext", ex.Message);
     }
 
     [Fact]

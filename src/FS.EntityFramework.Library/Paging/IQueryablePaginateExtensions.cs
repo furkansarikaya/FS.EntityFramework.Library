@@ -12,7 +12,8 @@ public static class IQueryablePaginateExtensions
     /// </summary>
     /// <typeparam name="T">The type of items in the queryable</typeparam>
     /// <param name="source">The source queryable</param>
-    /// <param name="index">The page index</param>
+    /// <param name="index">The zero-based page index (the first page is 0, or <paramref name="from"/> when it is set).
+    /// Note that <c>QueryableExtensions.ApplyPaging</c> is one-based.</param>
     /// <param name="size">The page size</param>
     /// <param name="from">The starting index (default: 0)</param>
     /// <param name="cancellationToken">Cancellation token</param>
@@ -43,7 +44,8 @@ public static class IQueryablePaginateExtensions
     /// </summary>
     /// <typeparam name="T">The type of items in the queryable</typeparam>
     /// <param name="source">The source queryable</param>
-    /// <param name="index">The page index</param>
+    /// <param name="index">The zero-based page index (the first page is 0, or <paramref name="from"/> when it is set).
+    /// Note that <c>QueryableExtensions.ApplyPaging</c> is one-based.</param>
     /// <param name="size">The page size</param>
     /// <param name="from">The starting index (default: 0)</param>
     /// <returns>A paginated result</returns>

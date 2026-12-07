@@ -128,12 +128,40 @@ public sealed class DomainPrimitivesTests
     }
 
     [Fact]
+    public void Value_objects_without_components_hash_to_a_stable_value()
+    {
+        // Regression: GetHashCode aggregated the component hashes without a seed and threw InvalidOperationException
+        Assert.Equal(0, new NoComponents().GetHashCode());
+        Assert.Equal(new NoComponents(), new NoComponents());
+    }
+
+    [Fact]
+    public void Transient_entities_are_equal_only_by_reference()
+    {
+        // Regression: two new entities (default key) were Equal, so a HashSet or Distinct() kept only one of them
+        var first = new Category();
+        var second = new Category();
+        Assert.NotEqual(first, second);
+        Assert.False(first == second);
+        Assert.Equal(first, first);
+        Assert.Equal(2, new HashSet<Category> { first, second }.Count);
+        Assert.NotEqual(new Category { Id = 1 }, first);
+        Assert.NotEqual(first, new Category { Id = 1 });
+
+        // Null keys of reference-type keys are transient too (this threw NullReferenceException)
+        Assert.NotEqual(new Document(), new Document());
+        Assert.NotEqual(new Parcel(), new Parcel());
+        Assert.Equal(new Document { Id = "a" }, new Document { Id = "a" });
+    }
+
+    [Fact]
     public async Task ToPaginate_pages_queries_with_an_offset_index()
     {
         using var host = TestHost.Build();
         Seed.NumberedProducts(host.Db, 5);
         var query = host.Db.Products.OrderBy(p => p.Id).Select(p => p.Id);
 
+        // ToPaginate is zero-based: index 0 is the first page (QueryableExtensions.ApplyPaging is one-based)
         var first = query.ToPaginate(0, 2);
         var last = await query.ToPaginateAsync(2, 2, cancellationToken: Ct);
         var offset = query.ToPaginate(1, 2, from: 1);
@@ -145,6 +173,20 @@ public sealed class DomainPrimitivesTests
         Assert.Equal([1, 2], offset.Items);
         Assert.Throws<ArgumentException>(() => query.ToPaginate(0, 2, from: 1));
         await Assert.ThrowsAsync<ArgumentException>(() => query.ToPaginateAsync(0, 2, from: 1, cancellationToken: Ct));
+    }
+
+    [Fact]
+    public void Paginate_has_no_enumerable_constructors_left()
+    {
+        // The internal IEnumerable constructors were never called (ToPaginate builds pages itself) and were removed
+        static bool TakesEnumerable(Type type) => type
+            .GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
+            .Any(c => c.GetParameters().Any(p => p.ParameterType.IsGenericType &&
+                                                 p.ParameterType.GetGenericTypeDefinition() == typeof(IEnumerable<>)));
+
+        var converted = typeof(Paginate<>).Assembly.GetType("FS.EntityFramework.Library.Paging.Paginate`2", throwOnError: true)!;
+        Assert.False(TakesEnumerable(typeof(Paginate<int>)));
+        Assert.False(TakesEnumerable(converted.MakeGenericType(typeof(int), typeof(string))));
     }
 
     [Fact]
@@ -171,6 +213,11 @@ public sealed class DomainPrimitivesTests
             : base(message, inner, code, details)
         {
         }
+    }
+
+    private sealed class NoComponents : ValueObject
+    {
+        protected override IEnumerable<object> GetEqualityComponents() => [];
     }
 
     private sealed class Money(decimal? amount) : ValueObject

@@ -190,7 +190,7 @@ public interface IRepository<TEntity, in TKey>
     /// <summary>
     /// Gets a paginated list of entities
     /// </summary>
-    /// <param name="pageIndex">The page index (1-based)</param>
+    /// <param name="pageIndex">The zero-based page index (the first page is 0).</param>
     /// <param name="pageSize">The number of items per page</param>
     /// <param name="predicate">Filter predicate</param>
     /// <param name="orderBy">Ordering function</param>
@@ -213,7 +213,7 @@ public interface IRepository<TEntity, in TKey>
     /// Gets a paginated list of entities with dynamic filtering
     /// </summary>
     /// <param name="filter">The filter model for dynamic filtering</param>
-    /// <param name="pageIndex">The page index (1-based)</param>
+    /// <param name="pageIndex">The zero-based page index (the first page is 0).</param>
     /// <param name="pageSize">The number of items per page</param>
     /// <param name="orderBy">Ordering function</param>
     /// <param name="includes">Include expressions for related data</param>
@@ -463,8 +463,8 @@ public interface IRepository<TEntity, in TKey>
     /// </summary>
     /// <typeparam name="TCursor">The type of the cursor (usually the entity's ID type).</typeparam>
     /// <param name="pageSize">The number of items per page.</param>
-    /// <param name="afterCursor">Return items after this cursor value (for forward pagination).</param>
-    /// <param name="beforeCursor">Return items before this cursor value (for backward pagination).</param>
+    /// <param name="afterCursor">Return items after this cursor value (for forward pagination). With a value-type cursor (for example <c>int</c>) an omitted value is the default (0); it is ignored when a non-default <paramref name="beforeCursor"/> is given.</param>
+    /// <param name="beforeCursor">Return items before this cursor value (for backward pagination). Used when <paramref name="afterCursor"/> is <see langword="null"/> or, for value-type cursors, the default value; a default <paramref name="beforeCursor"/> is ignored.</param>
     /// <param name="cursorSelector">Expression to select the cursor value from the entity.</param>
     /// <param name="predicate">Optional filter predicate.</param>
     /// <param name="orderBy">Optional ordering function.</param>
@@ -490,8 +490,8 @@ public interface IRepository<TEntity, in TKey>
     /// <typeparam name="TCursor">The type of the cursor.</typeparam>
     /// <param name="selector">A projection expression defining the transformation.</param>
     /// <param name="pageSize">The number of items per page.</param>
-    /// <param name="afterCursor">Return items after this cursor value (for forward pagination).</param>
-    /// <param name="beforeCursor">Return items before this cursor value (for backward pagination).</param>
+    /// <param name="afterCursor">Return items after this cursor value (for forward pagination). With a value-type cursor (for example <c>int</c>) an omitted value is the default (0); it is ignored when a non-default <paramref name="beforeCursor"/> is given.</param>
+    /// <param name="beforeCursor">Return items before this cursor value (for backward pagination). Used when <paramref name="afterCursor"/> is <see langword="null"/> or, for value-type cursors, the default value; a default <paramref name="beforeCursor"/> is ignored.</param>
     /// <param name="cursorSelector">Expression to select the cursor value from the entity.</param>
     /// <param name="predicate">Optional filter predicate.</param>
     /// <param name="orderBy">Optional ordering function.</param>

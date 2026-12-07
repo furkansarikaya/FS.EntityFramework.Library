@@ -65,6 +65,6 @@ public sealed class CacheTests
         Assert.NotNull(firstState);
         Assert.Same(firstState, Cached(store, "Store", first));
         Assert.Null(Cached(store, "Store", second));
-        Assert.Equal(false, ((Dictionary<string, object>)firstState)["__BypassSoftDeleteInterceptor__"]);
+        Assert.Equal(false, firstState.GetType().GetField("BypassSoftDelete")!.GetValue(firstState)); // consumed by the save
     }
 }

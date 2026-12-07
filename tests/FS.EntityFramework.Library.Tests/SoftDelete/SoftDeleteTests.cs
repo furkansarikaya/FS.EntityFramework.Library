@@ -264,6 +264,38 @@ public sealed class SoftDeleteTests : IDisposable
     }
 
     [Fact]
+    public void FSDbContext_applies_the_soft_delete_configuration_once()
+    {
+        // Regression: OnModelCreating ran ISoftDeleteConfiguration directly and again through ISoftDeleteSetup
+        using var connection = new SqliteConnection("DataSource=:memory:");
+        var counting = new CountingSoftDeleteConfiguration();
+        var services = new ServiceCollection();
+        // no service provider caching: this test needs its own model build, not one cached by another test
+        services.AddDbContext<FsTestDbContext>(o => o.UseSqlite(connection).EnableServiceProviderCaching(false));
+        services.AddFSEntityFramework<FsTestDbContext>().WithSoftDelete().Build();
+        services.AddSingleton<ISoftDeleteConfiguration>(counting);
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        var model = scope.ServiceProvider.GetRequiredService<FsTestDbContext>().Model;
+
+        Assert.Equal(1, counting.Calls);
+        Assert.Equal([SoftDeleteQueryFilter.Name], model.FindEntityType(typeof(TenantNote))!.GetDeclaredQueryFilters().Select(f => f.Key));
+    }
+
+    private sealed class CountingSoftDeleteConfiguration : ISoftDeleteConfiguration
+    {
+        private readonly SoftDeleteConfiguration _inner = new();
+        public int Calls { get; private set; }
+
+        public void Configure(ModelBuilder modelBuilder)
+        {
+            Calls++;
+            _inner.Configure(modelBuilder);
+        }
+    }
+
+    [Fact]
     public void FSDbContext_without_a_service_provider_applies_no_library_configuration()
     {
         using var connection = new SqliteConnection("DataSource=:memory:");

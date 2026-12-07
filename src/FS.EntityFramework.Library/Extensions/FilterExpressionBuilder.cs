@@ -435,6 +435,15 @@ public static partial class FilterExpressionBuilder
                 return DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var isoResult) ? isoResult : DateTime.MinValue;
             }
 
+            if (underlyingType == typeof(DateTimeOffset))
+            {
+                // ISO 8601 and other invariant formats; a value without an offset is taken as UTC. Before, the value went
+                // to Convert.ChangeType, which cannot produce a DateTimeOffset, so every filter compared with MinValue.
+                return DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var offsetResult)
+                    ? offsetResult
+                    : DateTimeOffset.MinValue;
+            }
+
             if (underlyingType == typeof(DateOnly))
             {
                 return DateOnly.TryParse(value, CultureInfo.InvariantCulture, out var dateOnlyResult) ? dateOnlyResult : DateOnly.MinValue;

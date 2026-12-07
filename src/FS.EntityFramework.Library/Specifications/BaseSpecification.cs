@@ -61,8 +61,15 @@ public class BaseSpecification<T>
     /// Applies ascending ordering to the specification
     /// </summary>
     /// <param name="orderByExpression">The ordering expression</param>
+    /// <exception cref="InvalidOperationException">A descending sort key is already set.</exception>
     protected void ApplyOrderBy(Expression<Func<T, object>> orderByExpression)
     {
+        // Only one sort key is supported; a second one used to silently replace the first at query time
+        if (OrderByDescending != null)
+            throw new InvalidOperationException(
+                $"{GetType().Name} already orders by a descending key; a specification has a single sort key, so " +
+                "ApplyOrderBy cannot be combined with ApplyOrderByDescending. Use DomainSpecification<T> " +
+                "(AddOrderBy/AddOrderByDescending, which chain as ThenBy) for multi-column ordering.");
         OrderBy = orderByExpression;
     }
 
@@ -70,8 +77,14 @@ public class BaseSpecification<T>
     /// Applies descending ordering to the specification
     /// </summary>
     /// <param name="orderByDescendingExpression">The ordering expression</param>
+    /// <exception cref="InvalidOperationException">An ascending sort key is already set.</exception>
     protected void ApplyOrderByDescending(Expression<Func<T, object>> orderByDescendingExpression)
     {
+        if (OrderBy != null)
+            throw new InvalidOperationException(
+                $"{GetType().Name} already orders by an ascending key; a specification has a single sort key, so " +
+                "ApplyOrderByDescending cannot be combined with ApplyOrderBy. Use DomainSpecification<T> " +
+                "(AddOrderBy/AddOrderByDescending, which chain as ThenBy) for multi-column ordering.");
         OrderByDescending = orderByDescendingExpression;
     }
 

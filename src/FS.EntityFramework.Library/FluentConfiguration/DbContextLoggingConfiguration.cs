@@ -1,14 +1,37 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace FS.EntityFramework.Library.FluentConfiguration;
 
 /// <summary>
 /// Implementation of DbContext logging configuration
 /// </summary>
-public class DbContextLoggingConfiguration(Microsoft.Extensions.Options.IOptions<DbContextLoggerOptions> options)
-    : IDbContextLoggingConfiguration
+/// <remarks>
+/// EF Core's log goes to the application's <see cref="ILoggerFactory"/> when one is available. The console is used only
+/// when <see cref="DbContextLoggerOptions.LogToConsole"/> is set (before 11.0 it was always the console).
+/// </remarks>
+public class DbContextLoggingConfiguration : IDbContextLoggingConfiguration
 {
-    private readonly DbContextLoggerOptions _options = options.Value;
+    private readonly DbContextLoggerOptions _options;
+    private readonly ILoggerFactory? _loggerFactory;
+
+    /// <summary>Creates the configuration without a logger factory (console only when opted in).</summary>
+    /// <param name="options">The logging options.</param>
+    public DbContextLoggingConfiguration(IOptions<DbContextLoggerOptions> options)
+        : this(options, null)
+    {
+    }
+
+    /// <summary>Creates the configuration that logs to the application's <paramref name="loggerFactory"/>.</summary>
+    /// <param name="options">The logging options.</param>
+    /// <param name="loggerFactory">The application's logger factory, or <see langword="null"/>.</param>
+    public DbContextLoggingConfiguration(IOptions<DbContextLoggerOptions> options, ILoggerFactory? loggerFactory)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        _options = options.Value;
+        _loggerFactory = loggerFactory;
+    }
 
     public void Configure(DbContextOptionsBuilder optionsBuilder)
     {
@@ -22,6 +45,9 @@ public class DbContextLoggingConfiguration(Microsoft.Extensions.Options.IOptions
             optionsBuilder.EnableSensitiveDataLogging();
         }
 
-        optionsBuilder.LogTo(Console.WriteLine, _options.MinimumLevel);
+        if (_options.LogToConsole)
+            optionsBuilder.LogTo(Console.WriteLine, _options.MinimumLevel);
+        else if (_loggerFactory != null)
+            optionsBuilder.UseLoggerFactory(_loggerFactory);
     }
 }

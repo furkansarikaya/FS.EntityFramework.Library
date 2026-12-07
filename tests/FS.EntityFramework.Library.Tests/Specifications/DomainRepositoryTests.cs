@@ -79,10 +79,11 @@ public sealed class DomainRepositoryTests : IDisposable
         var everything = new TestSpec<Order>().IgnoreAllFilters().Asc(o => o.Number);
 
         Assert.False(byDefault.IgnoreQueryFilters);
-        Assert.True(withDeleted.IgnoreQueryFilters);
-        Assert.False(withDeleted.IgnoreAllQueryFilters);
+        Assert.False(byDefault.IgnoreSoftDeleteFilter);
+        Assert.True(withDeleted.IgnoreSoftDeleteFilter);
+        Assert.False(withDeleted.IgnoreQueryFilters);
         Assert.True(everything.IgnoreQueryFilters);
-        Assert.True(everything.IgnoreAllQueryFilters);
+        Assert.False(everything.IgnoreSoftDeleteFilter);
 
         Assert.Equal(["A-1", "A-3"], Numbers(await _orders.FindAsync(byDefault, Ct)));
         Assert.Equal(["A-1", "A-2", "A-3"], Numbers(await _orders.FindAsync(withDeleted, Ct))); // tenant filter kept
@@ -91,6 +92,7 @@ public sealed class DomainRepositoryTests : IDisposable
         Assert.Equal(2, await _orders.CountAsync(byDefault, Ct));
         Assert.Equal(3, await _orders.CountAsync(withDeleted, Ct));
         Assert.Equal(5, await _orders.CountAsync(everything, Ct));
+        Assert.Equal(5, await _orders.CountAsync(new TestSpec<Order>().IgnoreSoftDelete().IgnoreAllFilters(), Ct)); // all wins
 
         var deletedOnly = new TestSpec<Order>(o => o.IsDeleted);
         Assert.False(await _orders.AnyAsync(deletedOnly, Ct));

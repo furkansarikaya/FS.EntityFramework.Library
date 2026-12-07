@@ -7,43 +7,6 @@ namespace FS.EntityFramework.Library.Paging;
 public class Paginate<T> : IPaginate<T>
 {
     /// <summary>
-    /// Initializes a new instance of the Paginate class with source data
-    /// </summary>
-    /// <param name="source">The source enumerable</param>
-    /// <param name="index">The page index</param>
-    /// <param name="size">The page size</param>
-    /// <param name="from">The starting index</param>
-    internal Paginate(IEnumerable<T> source, int index, int size, int from)
-    {
-        var enumerable = source as T[] ?? source.ToArray();
-
-        if (from > index)
-            throw new ArgumentException($"indexFrom: {from} > pageIndex: {index}, must indexFrom <= pageIndex");
-
-        if (source is IQueryable<T> querable)
-        {
-            Index = index;
-            Size = size;
-            From = from;
-            Count = querable.Count();
-            Pages = (int)Math.Ceiling(Count / (double)Size);
-
-            Items = querable.Skip((Index - From) * Size).Take(Size).ToList();
-        }
-        else
-        {
-            Index = index;
-            Size = size;
-            From = from;
-
-            Count = enumerable.Count();
-            Pages = (int)Math.Ceiling(Count / (double)Size);
-
-            Items = enumerable.Skip((Index - From) * Size).Take(Size).ToList();
-        }
-    }
-
-    /// <summary>
     /// Initializes a new empty instance of the Paginate class
     /// </summary>
     internal Paginate()
@@ -63,40 +26,6 @@ public class Paginate<T> : IPaginate<T>
 
 internal class Paginate<TSource, TResult> : IPaginate<TResult>
 {
-    public Paginate(IEnumerable<TSource> source, Func<IEnumerable<TSource>, IEnumerable<TResult>> converter,
-                    int index, int size, int from)
-    {
-        var enumerable = source as TSource[] ?? source.ToArray();
-
-        if (from > index) throw new ArgumentException($"From: {from} > Index: {index}, must From <= Index");
-
-        if (source is IQueryable<TSource> queryable)
-        {
-            Index = index;
-            Size = size;
-            From = from;
-            Count = queryable.Count();
-            Pages = (int)Math.Ceiling(Count / (double)Size);
-
-            var items = queryable.Skip((Index - From) * Size).Take(Size).ToArray();
-
-            Items = new List<TResult>(converter(items));
-        }
-        else
-        {
-            Index = index;
-            Size = size;
-            From = from;
-            Count = enumerable.Count();
-            Pages = (int)Math.Ceiling(Count / (double)Size);
-
-            var items = enumerable.Skip((Index - From) * Size).Take(Size).ToArray();
-
-            Items = new List<TResult>(converter(items));
-        }
-    }
-
-
     public Paginate(IPaginate<TSource> source, Func<IEnumerable<TSource>, IEnumerable<TResult>> converter)
     {
         Index = source.Index;

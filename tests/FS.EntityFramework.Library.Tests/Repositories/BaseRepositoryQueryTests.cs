@@ -249,6 +249,22 @@ public sealed class BaseRepositoryQueryTests : IDisposable
         Assert.Equal(["Gamma", "Beta", "Alpha"], byOrder.Items);
     }
 
+    [Fact]
+    public void Specification_rejects_a_second_sort_key_instead_of_replacing_the_first()
+    {
+        // Regression: setting both directions was accepted and the query silently sorted by the descending key only
+        var asc = Assert.Throws<InvalidOperationException>(() => new BothOrdersSpec(ascendingFirst: true));
+        Assert.Equal(
+            "BothOrdersSpec already orders by an ascending key; a specification has a single sort key, so ApplyOrderByDescending " +
+            "cannot be combined with ApplyOrderBy. Use DomainSpecification<T> (AddOrderBy/AddOrderByDescending, which chain as ThenBy) " +
+            "for multi-column ordering.", asc.Message);
+        var desc = Assert.Throws<InvalidOperationException>(() => new BothOrdersSpec(ascendingFirst: false));
+        Assert.StartsWith("BothOrdersSpec already orders by a descending key;", desc.Message);
+
+        // Replacing a key with the same direction is still allowed
+        Assert.NotNull(new AllByStockSpec());
+    }
+
     // ===== specifications used above =====
 
     private sealed class ActiveToolsSpec : BaseSpecification<Product>
@@ -268,6 +284,23 @@ public sealed class BaseRepositoryQueryTests : IDisposable
         {
             AddInclude("Category");
             ApplyOrderBy(p => p.Stock);
+        }
+    }
+
+    private sealed class BothOrdersSpec : BaseSpecification<Product>
+    {
+        public BothOrdersSpec(bool ascendingFirst)
+        {
+            if (ascendingFirst)
+            {
+                ApplyOrderBy(p => p.Stock);
+                ApplyOrderByDescending(p => p.Name);
+            }
+            else
+            {
+                ApplyOrderByDescending(p => p.Name);
+                ApplyOrderBy(p => p.Stock);
+            }
         }
     }
 

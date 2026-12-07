@@ -76,6 +76,27 @@ public sealed class CursorPagingTests : IDisposable
     }
 
     [Fact]
+    public async Task Before_cursor_of_a_value_type_pages_backward()
+    {
+        // Regression: for int cursors afterCursor was never null, so a 0 after-cursor always won and backward paging
+        // returned the FIRST page (1, 2, 3) instead of the items before the cursor
+        var page = await _products.GetCursorPagedAsync<int>(3, 0, 7, p => p.Id, cancellationToken: Ct);
+
+        Assert.Equal([4, 5, 6], page.Items.Select(p => p.Id));
+        Assert.True(page.HasPrevious);
+        Assert.True(page.HasNext);
+
+        var projected = await _products.GetCursorPagedAsync<string, int>(p => p.Name, 2, 0, 3, p => p.Id, cancellationToken: Ct);
+        Assert.Equal(["P01", "P02"], projected.Items);
+        Assert.False(projected.HasPrevious);
+        Assert.True(projected.HasNext);
+
+        // A real after-cursor still wins over a before-cursor
+        var forward = await _products.GetCursorPagedAsync<int>(2, 4, 9, p => p.Id, cancellationToken: Ct);
+        Assert.Equal([5, 6], forward.Items.Select(p => p.Id));
+    }
+
+    [Fact]
     public async Task Before_cursor_on_the_first_page_has_no_previous()
     {
         var page = await _products.GetCursorPagedAsync<string>(3, null, "P03", p => p.Name, cancellationToken: Ct);

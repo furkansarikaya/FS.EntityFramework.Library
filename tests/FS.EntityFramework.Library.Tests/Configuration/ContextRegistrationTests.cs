@@ -1,0 +1,463 @@
+using FS.EntityFramework.Library.FluentConfiguration;
+using FS.EntityFramework.Library.GuidV7.Extensions;
+using FS.EntityFramework.Library.Interceptors;
+using FS.EntityFramework.Library.Repositories;
+using FS.EntityFramework.Library.ValueGeneration;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
+
+namespace FS.EntityFramework.Library.Tests.Configuration;
+
+/// <summary>
+/// How <c>Build()</c> hooks into the ways a context can be registered: pooling, factories, lifetimes, the library's
+/// save interceptor (added once, in a fixed place) and the per-context state that must not cross pool leases.
+/// </summary>
+public sealed class ContextRegistrationTests : IDisposable
+{
+    private static readonly ServiceProviderOptions Strict = new() { ValidateScopes = true, ValidateOnBuild = true };
+
+    private readonly SqliteConnection _connection = new("DataSource=:memory:");
+    private readonly FakeTimeProvider _time = new(TestHost.Start);
+
+    public ContextRegistrationTests() => _connection.Open();
+
+    public void Dispose() => _connection.Dispose();
+
+    private ServiceCollection Services()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(_time);
+        services.AddSingleton(new EventLog());
+        return services;
+    }
+
+    // ===== pooling =====
+
+    [Fact]
+    public async Task Pooled_contexts_stay_pooled_and_audit_with_the_user_of_the_leasing_scope()
+    {
+        var services = Services();
+        services.AddScoped<CurrentUser>();
+        services.AddDbContextPool<TestDbContext>(o => o.UseSqlite(_connection), poolSize: 1);
+        services.AddFSEntityFramework<TestDbContext>()
+            .WithAudit().UsingUserProvider(sp => sp.GetRequiredService<CurrentUser>().Name)
+            .Build();
+        await using var provider = services.BuildServiceProvider(Strict);
+
+        TestDbContext first;
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            scope.ServiceProvider.GetRequiredService<CurrentUser>().Name = "ann";
+            first = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            await first.Database.EnsureCreatedAsync(Ct);
+            first.Products.Add(new Product { Name = "a" });
+            await first.SaveChangesAsync(Ct);
+        }
+
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            scope.ServiceProvider.GetRequiredService<CurrentUser>().Name = "bob";
+            var second = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            Assert.Same(first, second); // the pool lease, not a new context
+            second.Products.Add(new Product { Name = "b" });
+            await second.SaveChangesAsync(Ct);
+        }
+
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            Assert.Equal(["a:ann", "b:bob"], await db.Products.OrderBy(p => p.Name).Select(p => p.Name + ":" + p.CreatedBy).ToListAsync(Ct));
+        }
+    }
+
+    [Fact]
+    public async Task A_hard_delete_request_does_not_survive_a_pool_lease()
+    {
+        // The data-loss scenario: request 1 asks for a hard delete and never saves; request 2 gets the same pooled
+        // context and soft deletes. Request 2's delete must stay soft.
+        var services = Services();
+        services.AddDbContextPool<TestDbContext>(o => o.UseSqlite(_connection), poolSize: 1);
+        services.AddFSEntityFramework<TestDbContext>().WithAudit().UsingStaticUser("u").Build();
+        await using var provider = services.BuildServiceProvider(Strict);
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            await db.Database.EnsureCreatedAsync(Ct);
+            Seed.NumberedProducts(db, 3);
+        }
+
+        TestDbContext leased;
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            leased = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            var products = new BaseRepository<Product, int>(leased);
+            await products.HardDeleteAsync(1, cancellationToken: Ct); // no save: the request is pending
+        }
+
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            Assert.Same(leased, db);
+            Assert.Empty(db.ChangeTracker.Entries()); // the pool reset dropped request 1's pending Remove
+            db.Products.Remove(await db.Products.SingleAsync(p => p.Id == 2, Ct));
+            await db.SaveChangesAsync(Ct);
+        }
+
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            var stored = await db.Products.IgnoreQueryFilters().OrderBy(p => p.Id).Select(p => new { p.Id, p.IsDeleted, p.DeletedBy }).ToListAsync(Ct);
+            Assert.Equal(3, stored.Count); // nothing was hard deleted
+            Assert.Equal((2, true, "u"), (stored[1].Id, stored[1].IsDeleted, stored[1].DeletedBy));
+            Assert.False(stored[0].IsDeleted);
+        }
+    }
+
+    [Fact]
+    public async Task A_hard_delete_request_does_not_survive_a_pooled_factory_lease()
+    {
+        var services = Services();
+        services.AddPooledDbContextFactory<TestDbContext>(o => o.UseSqlite(_connection), poolSize: 1);
+        services.AddFSEntityFramework<TestDbContext>().WithAudit().UsingStaticUser("u").Build();
+        await using var provider = services.BuildServiceProvider(Strict);
+        var factory = provider.GetRequiredService<IDbContextFactory<TestDbContext>>();
+        await using (var db = await factory.CreateDbContextAsync(Ct))
+        {
+            await db.Database.EnsureCreatedAsync(Ct);
+            Seed.NumberedProducts(db, 2);
+        }
+
+        TestDbContext leased;
+        await using (var db = await factory.CreateDbContextAsync(Ct))
+        {
+            leased = db;
+            await new BaseRepository<Product, int>(db).HardDeleteAsync(1, cancellationToken: Ct);
+        }
+
+        await using (var db = await factory.CreateDbContextAsync(Ct))
+        {
+            Assert.Same(leased, db);
+            db.Products.Remove(await db.Products.SingleAsync(p => p.Id == 2, Ct));
+            await db.SaveChangesAsync(Ct);
+            Assert.Equal(2, await db.Products.IgnoreQueryFilters().CountAsync(Ct));
+            Assert.True(await db.Products.IgnoreQueryFilters().Where(p => p.Id == 2).Select(p => p.IsDeleted).SingleAsync(Ct));
+        }
+    }
+
+    // ===== factories =====
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Factory_created_contexts_are_audited_and_get_library_keys(bool pooled)
+    {
+        var services = Services();
+        if (pooled)
+            services.AddPooledDbContextFactory<TestDbContext>(o => o.UseSqlite(_connection));
+        else
+            services.AddDbContextFactory<TestDbContext>(o => o.UseSqlite(_connection));
+        services.AddFSEntityFramework<TestDbContext>().WithAudit().UsingStaticUser("factory").WithGuidV7().Build();
+        await using var provider = services.BuildServiceProvider(Strict);
+
+        await using var db = await provider.GetRequiredService<IDbContextFactory<TestDbContext>>().CreateDbContextAsync(Ct);
+        await db.Database.EnsureCreatedAsync(Ct);
+        var shipment = new Shipment { Label = "f" };
+        db.Shipments.Add(shipment);
+        await db.SaveChangesAsync(Ct);
+
+        Assert.Equal(7, shipment.Id.Version);
+        Assert.Equal(TestHost.Start.ToUnixTimeMilliseconds(), IdGeneration.IdGenerationTests.V7Millis(shipment.Id));
+        Assert.Equal("factory", shipment.CreatedBy);
+        Assert.Equal(TestHost.Start.UtcDateTime, shipment.CreatedAt);
+    }
+
+    // ===== every registration style under ValidateScopes + ValidateOnBuild =====
+
+    public enum Style { Scoped, Transient, Singleton, Pool, Factory, PooledFactory, FactoryOverContainerOptions }
+
+    [Theory]
+    [InlineData(Style.Scoped)]
+    [InlineData(Style.Transient)]
+    [InlineData(Style.Singleton)]
+    [InlineData(Style.Pool)]
+    [InlineData(Style.Factory)]
+    [InlineData(Style.PooledFactory)]
+    [InlineData(Style.FactoryOverContainerOptions)]
+    public async Task Every_registration_style_validates_and_saves_with_library_behavior(Style style)
+    {
+        var services = Services();
+        Action<DbContextOptionsBuilder> options = o => o.UseSqlite(_connection);
+        switch (style)
+        {
+            case Style.Scoped: services.AddDbContext<TestDbContext>(options); break;
+            case Style.Transient: services.AddDbContext<TestDbContext>(options, ServiceLifetime.Transient); break;
+            case Style.Singleton: services.AddDbContext<TestDbContext>(options, ServiceLifetime.Singleton, ServiceLifetime.Singleton); break;
+            case Style.Pool: services.AddDbContextPool<TestDbContext>(options); break;
+            case Style.Factory: services.AddDbContextFactory<TestDbContext>(options); break;
+            case Style.PooledFactory: services.AddPooledDbContextFactory<TestDbContext>(options); break;
+            case Style.FactoryOverContainerOptions:
+                services.AddDbContext<TestDbContext>(options);
+                services.AddScoped(sp => new TestDbContext(sp.GetRequiredService<DbContextOptions<TestDbContext>>()));
+                break;
+        }
+
+        services.AddFSEntityFramework<TestDbContext>()
+            .WithAudit().UsingStaticUser("v")
+            .WithGuidV7()
+            .WithDomainEvents().UsingDefaultDispatcher().WithHandler<ShipmentShipped, ShipmentShippedHandler>().Complete()
+            .Build();
+        await using var provider = services.BuildServiceProvider(Strict); // ValidateOnBuild checks every registration
+
+        await using var scope = provider.CreateAsyncScope();
+        var db = style is Style.Factory or Style.PooledFactory
+            ? await scope.ServiceProvider.GetRequiredService<IDbContextFactory<TestDbContext>>().CreateDbContextAsync(Ct)
+            : scope.ServiceProvider.GetRequiredService<TestDbContext>();
+        try
+        {
+            await db.Database.EnsureCreatedAsync(Ct);
+            var shipment = new Shipment { Label = style.ToString() };
+            shipment.Ship();
+            db.Shipments.Add(shipment);
+            await db.SaveChangesAsync(Ct);
+
+            Assert.Equal("v", shipment.CreatedBy);
+            Assert.Equal(7, shipment.Id.Version);
+            Assert.Equal(["shipped"], provider.GetRequiredService<EventLog>().Entries);
+        }
+        finally
+        {
+            if (style is Style.Factory or Style.PooledFactory)
+                await db.DisposeAsync();
+        }
+    }
+
+    // ===== the library interceptor: added once, in a fixed place =====
+
+    [Fact]
+    public async Task Build_twice_adds_the_library_once_and_application_interceptors_run_once_per_save()
+    {
+        var counter = new CountingSaveInterceptor();
+        var services = Services();
+        services.AddDbContext<TestDbContext>(o => o.UseSqlite(_connection).AddInterceptors(counter));
+        var builder = services.AddFSEntityFramework<TestDbContext>().WithAudit().UsingStaticUser("twice");
+        builder.Build();
+        builder.Build();
+        await using var provider = services.BuildServiceProvider(Strict);
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+        await db.Database.EnsureCreatedAsync(Ct);
+
+        db.Products.Add(new Product { Name = "a" });
+        await db.SaveChangesAsync(Ct);
+        db.Products.Add(new Product { Name = "b" });
+        await db.SaveChangesAsync(Ct);
+
+        Assert.Equal(2, counter.Saving);
+        Assert.Equal(1, Interceptors(db).Count(i => i is ScopedSaveChangesInterceptor));
+        Assert.Equal(1, Interceptors(db).Count(i => ReferenceEquals(i, counter)));
+        Assert.Equal(1, services.Count(d => d.ServiceType == typeof(TestDbContext) && !d.IsKeyedService)); // the registration is wrapped once
+        Assert.Equal("twice", (await db.Products.FirstAsync(Ct)).CreatedBy);
+    }
+
+    [Fact]
+    public async Task Interceptor_order_is_options_action_then_library_then_OnConfiguring()
+    {
+        var calls = new List<string>();
+        var fromOptions = new CountingSaveInterceptor("options", calls);
+        var services = Services();
+        services.AddSingleton(calls);
+        services.AddDbContext<OrderedContext>(o => o.UseSqlite(_connection).AddInterceptors(fromOptions));
+        services.AddFSEntityFramework<OrderedContext>().WithAudit().UsingStaticUser("o").Build();
+        services.AddScoped<AuditInterceptor>(sp => new RecordingAudit(sp.GetRequiredService<List<string>>(), sp.GetRequiredService<TimeProvider>()));
+        await using var provider = services.BuildServiceProvider(Strict);
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrderedContext>();
+        await db.Database.EnsureCreatedAsync(Ct);
+
+        var list = Interceptors(db);
+        Assert.Equal(3, list.Count);
+        Assert.Same(fromOptions, list[0]);
+        Assert.IsType<ScopedSaveChangesInterceptor>(list[1]);
+        Assert.Equal("configuring", Assert.IsType<CountingSaveInterceptor>(list[2]).Name);
+
+        db.Categories.Add(new Category { Name = "c" });
+        await db.SaveChangesAsync(Ct);
+        Assert.Equal(["options:saving", "audit:saving", "configuring:saving"], calls);
+    }
+
+    // ===== the synchronous domain event guard =====
+
+    [Fact]
+    public async Task Sync_guard_refuses_before_audit_so_nothing_is_changed()
+    {
+        using var host = TestHost.Build(b =>
+        {
+            b.WithAudit().UsingStaticUser("guard");
+            b.WithDomainEvents().UsingDefaultDispatcher().WithHandler<OrderPlaced, OrderPlacedHandler>().Complete();
+        });
+        var product = new Product { Name = "p" };
+        var order = new Order { Number = "G-1" };
+        order.Place();
+        host.Db.Products.Add(product);
+        host.Db.Orders.Add(order);
+
+        Assert.Throws<InvalidOperationException>(() => host.Db.SaveChanges());
+
+        // audit did not run: no audit values were written into the entities, nothing reached the database
+        Assert.Equal(default, product.CreatedAt);
+        Assert.Null(product.CreatedBy);
+        Assert.Empty(host.Commands.Commands);
+        Assert.Single(order.DomainEvents);
+
+        await host.Db.SaveChangesAsync(Ct);
+        Assert.Equal("guard", product.CreatedBy);
+        Assert.Equal(["placed:G-1"], host.Events.Entries);
+    }
+
+    // ===== AuditInterceptor subclasses get every interceptor call =====
+
+    [Fact]
+    public async Task A_registered_AuditInterceptor_subclass_receives_SaveChangesFailed()
+    {
+        var calls = new List<string>();
+        using var host = TestHost.Build(b =>
+        {
+            b.WithAudit().UsingStaticUser("x");
+            b.Services.AddScoped<AuditInterceptor>(sp => new RecordingAudit(calls, sp.GetRequiredService<TimeProvider>()));
+        });
+        Seed.NumberedProducts(host.FreshContext(), 1);
+        calls.Clear(); // the seed's own save
+
+        var failingAsync = host.FreshContext();
+        failingAsync.Products.Add(new Product { Id = 1, Name = "duplicate" });
+        await Assert.ThrowsAsync<DbUpdateException>(() => failingAsync.SaveChangesAsync(Ct));
+
+        var failingSync = host.FreshContext();
+        failingSync.Products.Add(new Product { Id = 1, Name = "duplicate" });
+        Assert.Throws<DbUpdateException>(() => failingSync.SaveChanges());
+
+        Assert.Equal(["audit:saving", "audit:failed-async", "audit:saving-sync", "audit:failed"], calls);
+    }
+
+    // ===== And / Or / Not carry the operands' settings =====
+
+    [Fact]
+    public void Composite_specifications_combine_the_operands_query_settings()
+    {
+        var plain = new TestSpec<Order>(o => o.Priority > 0);
+        var softDeleted = new TestSpec<Order>(o => o.Number != "").IgnoreSoftDelete().Split().Inc(o => o.Lines).Where(o => o.Tenant == 1);
+        var everything = new TestSpec<Order>().IgnoreAllFilters().IdentityResolution().IncPath("Notes");
+        var tracked = new TestSpec<Order>().Tracking().Inc(o => o.Customer!);
+
+        var and = plain.And(softDeleted);
+        Assert.True(and.IgnoreSoftDeleteFilter);
+        Assert.False(and.IgnoreQueryFilters);
+        Assert.True(and.AsSplitQuery);
+        Assert.False(and.UseIdentityResolution);
+        Assert.True(and.DisableTracking);
+        Assert.Single(and.Includes);
+        Assert.False(and.ToExpression().Compile()(new Order { Priority = 1, Number = "x", Tenant = 2 })); // AdditionalCriteria kept
+        Assert.True(and.ToExpression().Compile()(new Order { Priority = 1, Number = "x", Tenant = 1 }));
+
+        var or = softDeleted.Or(everything);
+        Assert.True(or.IgnoreQueryFilters);
+        Assert.True(or.IgnoreSoftDeleteFilter);
+        Assert.True(or.UseIdentityResolution);
+        Assert.Equal(["Notes"], or.IncludeStrings);
+        Assert.Single(or.Includes);
+
+        var trackedAnd = plain.And(tracked).And(softDeleted);
+        Assert.False(trackedAnd.DisableTracking); // tracked when any operand is
+        Assert.Equal(2, trackedAnd.Includes.Count); // union, in operand order
+        Assert.True(trackedAnd.IgnoreSoftDeleteFilter);
+
+        var not = ((TestSpec<Order>)softDeleted).Not();
+        Assert.True(not.IgnoreSoftDeleteFilter);
+        Assert.True(not.AsSplitQuery);
+        Assert.False(not.IgnoreQueryFilters);
+        Assert.False(plain.Not().IgnoreSoftDeleteFilter);
+    }
+
+    // ===== compiled-model friendly value generation =====
+
+    [Fact]
+    public void Library_keys_use_the_public_value_generator_factory_set_by_the_convention()
+    {
+        using var host = TestHost.Build(b => b.WithGuidV7());
+        // the design-time model keeps the configuration (the runtime model drops the annotation, keeping the delegate)
+        var key = host.Db.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(Shipment))!.FindPrimaryKey()!.Properties.Single();
+
+        // A compiled model stores the factory as a type and creates it with its public parameterless constructor
+        Assert.Equal(typeof(IdGeneratorValueGeneratorFactory), key["ValueGeneratorFactoryType"]);
+        Assert.IsType<IdGeneratorValueGenerator>(key.GetValueGeneratorFactory()!(key, key.DeclaringType));
+        Assert.True(typeof(IdGeneratorValueGeneratorFactory).IsPublic);
+        var factory = (IdGeneratorValueGeneratorFactory)Activator.CreateInstance(typeof(IdGeneratorValueGeneratorFactory))!;
+        var generator = factory.Create(key, key.DeclaringType);
+        Assert.False(generator.GeneratesTemporaryValues);
+        Assert.Throws<ArgumentNullException>(() => { factory.Create(null!, key.DeclaringType); });
+    }
+
+    // GC-based leak checks (a pooled context or a disposed scope being collected) are not included: they depend on
+    // when the GC runs and on JIT liveness of locals, so they cannot be made deterministic without timing or retries.
+
+    private static IReadOnlyList<IInterceptor> Interceptors(DbContext db) =>
+        db.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()!.Interceptors?.ToList() ?? [];
+
+    // ===== helpers =====
+
+    public sealed class CurrentUser
+    {
+        public string? Name { get; set; }
+    }
+
+    public sealed class CountingSaveInterceptor(string name = "app", List<string>? calls = null) : SaveChangesInterceptor
+    {
+        public string Name { get; } = name;
+        public int Saving { get; private set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            Saving++;
+            calls?.Add($"{Name}:saving");
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    public sealed class RecordingAudit(List<string> calls, TimeProvider time) : AuditInterceptor(() => "recorded", timeProvider: time)
+    {
+        public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
+        {
+            calls.Add("audit:saving-sync");
+            return base.SavingChanges(eventData, result);
+        }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            calls.Add("audit:saving");
+            return base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
+
+        public override void SaveChangesFailed(DbContextErrorEventData eventData) => calls.Add("audit:failed");
+
+        public override Task SaveChangesFailedAsync(DbContextErrorEventData eventData, CancellationToken cancellationToken = default)
+        {
+            calls.Add("audit:failed-async");
+            return Task.CompletedTask;
+        }
+    }
+
+    public sealed class OrderedContext(DbContextOptions<OrderedContext> options, List<string> calls) : DbContext(options)
+    {
+        public DbSet<Category> Categories => Set<Category>();
+
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) =>
+            optionsBuilder.AddInterceptors(new CountingSaveInterceptor("configuring", calls));
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.Entity<Category>().Ignore(c => c.Products);
+    }
+}

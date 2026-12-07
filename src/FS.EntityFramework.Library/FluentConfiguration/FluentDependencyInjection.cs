@@ -172,6 +172,8 @@ public static class FluentDependencyInjection
             var context = create(serviceProvider);
             if (context is DbContext dbContext)
             {
+                EnsureLibraryOptionsApplied(dbContext, serviceProvider);
+
                 // A new lease or instance starts without library state (also covers UseInternalServiceProvider, where
                 // the pool reset service of the library is not registered)
                 Extensions.DbContextSoftDeleteExtensions.ClearState(dbContext);
@@ -195,6 +197,34 @@ public static class FluentDependencyInjection
     /// <summary>
     /// Returns the lifetime of the registered <see cref="IDbContextLoggingConfiguration"/>, or <see langword="null"/>.
     /// </summary>
+    /// <summary>
+    /// A registration factory that creates the context from options it built itself (not from the container's
+    /// <c>DbContextOptions&lt;TContext&gt;</c>) bypasses the options configuration, so audit, domain events and ID
+    /// generation would silently not run. That fails here, at resolution, when any of them is configured.
+    /// </summary>
+    private static void EnsureLibraryOptionsApplied(DbContext context, IServiceProvider serviceProvider)
+    {
+        var interceptors = context.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.Interceptors;
+        if (interceptors != null && interceptors.Any(i => i is ScopedSaveChangesInterceptor))
+            return;
+
+        var isServiceProviderIsService = serviceProvider.GetService<IServiceProviderIsService>();
+        var libraryFeatureConfigured = isServiceProviderIsService != null &&
+            (isServiceProviderIsService.IsService(typeof(AuditInterceptor)) ||
+             isServiceProviderIsService.IsService(typeof(DomainEventInterceptor)) ||
+             isServiceProviderIsService.IsService(typeof(IdGenerationInterceptor)));
+        if (!libraryFeatureConfigured)
+            return;
+
+        var contextType = context.GetType().Name;
+        throw new InvalidOperationException(
+            $"The {contextType} instance was created with options that did not come from the service container, so " +
+            "FS.EntityFramework.Library cannot apply audit, domain events or ID generation to it (they would silently " +
+            $"not run). In the registration factory, use the container's options, for example " +
+            $"sp => new {contextType}(sp.GetRequiredService<DbContextOptions<{contextType}>>()), or register the " +
+            "context with AddDbContext, AddDbContextPool or AddDbContextFactory.");
+    }
+
     private static ServiceLifetime? GetLoggingLifetime(IServiceCollection services) =>
         services.LastOrDefault(d => d.ServiceType == typeof(IDbContextLoggingConfiguration) && !d.IsKeyedService)?.Lifetime;
 

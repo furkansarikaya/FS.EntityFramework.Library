@@ -1,3 +1,4 @@
+using System.Globalization;
 using FS.EntityFramework.Library.Extensions;
 using FS.EntityFramework.Library.Models;
 
@@ -260,6 +261,45 @@ public sealed class FilterExpressionBuilderTests
         Assert.Equal(string.Empty, sort.Field);
         Assert.Equal(SortDirection.Ascending, sort.Direction);
         Assert.Equal(FilterLogic.And, new FilterGroup().Logic);
+    }
+
+    [Theory]
+    [InlineData("At", "eq", "2030-01-02T03:04:05+03:00", new[] { 2 })]   // ISO 8601 with an offset (same instant as 00:04:05Z)
+    [InlineData("At", "eq", "2030-01-02T00:04:05Z", new[] { 2 })]
+    [InlineData("At", "gt", "2030-01-02T00:04:05", new[] { 3 })]         // no offset: taken as UTC
+    [InlineData("At", "lt", "2030-01-02", new[] { 1 })]
+    [InlineData("Maybe", "eq", "2030-06-01T00:00:00+00:00", new[] { 3 })] // DateTimeOffset?
+    [InlineData("At", "gte", "not a date", new[] { 1, 2, 3 })]           // unparsable -> DateTimeOffset.MinValue
+    public void DateTimeOffset_values_are_parsed_invariantly_as_ISO_8601(string field, string op, string value, int[] expected)
+    {
+        // Regression: DateTimeOffset went to Convert.ChangeType, which cannot create one, so the value silently became
+        // DateTimeOffset.MinValue and every comparison was against year 1
+        var previous = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = new CultureInfo("tr-TR");
+        try
+        {
+            var filter = new FilterModel { Filters = [new FilterItem { Field = field, Operator = op, Value = value }] };
+            var predicate = FilterExpressionBuilder.BuildFilterExpression<Stamped>(filter).Compile();
+            Assert.Equal(expected, Stamps().Where(predicate).Select(s => s.Id));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    private static List<Stamped> Stamps() =>
+    [
+        new() { Id = 1, At = new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero) },
+        new() { Id = 2, At = new DateTimeOffset(2030, 1, 2, 0, 4, 5, TimeSpan.Zero) },
+        new() { Id = 3, At = new DateTimeOffset(2030, 1, 3, 0, 0, 0, TimeSpan.FromHours(2)), Maybe = new DateTimeOffset(2030, 6, 1, 0, 0, 0, TimeSpan.Zero) },
+    ];
+
+    private sealed class Stamped
+    {
+        public int Id { get; set; }
+        public DateTimeOffset At { get; set; }
+        public DateTimeOffset? Maybe { get; set; }
     }
 
     private sealed class NoStrings

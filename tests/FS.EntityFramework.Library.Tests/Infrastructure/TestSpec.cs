@@ -43,8 +43,8 @@ public sealed class TestSpec<T> : DomainSpecification<T>
     public TestSpec<T> IdentityResolution() => Chain(AsNoTrackingWithIdentityResolution());
 
     public TestSpec<T> Project<TResult>(Expression<Func<T, TResult>> selector) => Chain(ApplySelector(selector));
-    public TestSpec<T> IgnoreSoftDelete() => Chain(ApplyIgnoreQueryFilters());
-    public TestSpec<T> IgnoreAllFilters() => Chain(ApplyIgnoreAllQueryFilters());
+    public TestSpec<T> IgnoreSoftDelete() => Chain(ApplyIgnoreSoftDeleteFilter());
+    public TestSpec<T> IgnoreAllFilters() => Chain(ApplyIgnoreQueryFilters());
     public TestSpec<T> Split() => Chain(EnableSplitQuery());
     public TestSpec<T> Unique() => Chain(ApplyDistinct());
     public TestSpec<T> Group(Expression<Func<T, object>> key) => Chain(ApplyGroupBy(key));

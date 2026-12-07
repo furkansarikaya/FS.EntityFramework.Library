@@ -103,7 +103,8 @@ public sealed class MetricsTests : IDisposable
         Assert.Equal(SlowShipmentShippedHandler.Duration.TotalMilliseconds, add.Value);
         Assert.Equal(1, _metrics.Sum("events.dispatched", ("event_type", "ShipmentShipped")));
         Assert.Equal(7, shipment.Id.Version);
-        Assert.Empty(_metrics.Get("interceptor.idgeneration.generated")); // assigned at Add() by the value generator, not at save
+        // assigned at Add() by the value generator, which records the key once (the save interceptor then sees a key)
+        Assert.Equal(1, _metrics.Sum("interceptor.idgeneration.generated", ("key_type", "Guid")));
     }
 
     [Fact]

@@ -58,6 +58,10 @@ public abstract class BaseEntity<TKey> : IEntity<TKey>, IHasDomainEvents where T
     /// </summary>
     /// <param name="obj">The object to compare with the current entity</param>
     /// <returns>True if the specified object is equal to the current entity; otherwise, false</returns>
+    /// <remarks>
+    /// Entities of the same type are equal when their keys are equal. An entity whose key is still the default value
+    /// (transient, not saved yet) is equal only to itself.
+    /// </remarks>
     public override bool Equals(object? obj)
     {
         if (obj is not BaseEntity<TKey> other)
@@ -66,8 +70,16 @@ public abstract class BaseEntity<TKey> : IEntity<TKey>, IHasDomainEvents where T
         if (ReferenceEquals(this, other))
             return true;
 
+        // Transient entities (key not assigned yet) are equal only to themselves: two new entities are not the same
+        // entity just because both still have the default key (this also avoids a NullReferenceException for null keys)
+        if (IsTransient(this) || IsTransient(other))
+            return false;
+
         return GetType() == other.GetType() && Id.Equals(other.Id);
     }
+
+    private static bool IsTransient(BaseEntity<TKey> entity) =>
+        entity.Id is null || EqualityComparer<TKey>.Default.Equals(entity.Id, default!);
 
     /// <summary>
     /// Gets the hash code for the current entity

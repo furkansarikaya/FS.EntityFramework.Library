@@ -82,6 +82,20 @@ public sealed class UnitOfWorkTests
     }
 
     [Fact]
+    public void The_assembly_scan_for_the_not_registered_message_exists_only_in_debug_builds()
+    {
+        // Regression: Release builds scanned every type of every loaded assembly on a cache miss and then discarded
+        // the result (it is only printed under DEBUG). The scan is now compiled into DEBUG builds only.
+        var scan = typeof(FS.EntityFramework.Library.UnitOfWorks.UnitOfWork).GetMethod("GetRegisteredRepositoryServices",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+#if DEBUG
+        Assert.NotNull(scan);
+#else
+        Assert.Null(scan);
+#endif
+    }
+
+    [Fact]
     public async Task SaveChangesAsync_overloads_save_and_report_written_rows()
     {
         using var host = TestHost.Build();

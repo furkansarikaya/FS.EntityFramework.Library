@@ -505,8 +505,13 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
             if (repository == null)
             {
                 // Provide comprehensive error information for debugging
-                var registeredServices = GetRegisteredRepositoryServices();
-                var errorMessage = CreateRepositoryNotFoundErrorMessage(repositoryType, registeredServices);
+                // The registered-repository listing scans every loaded assembly; it is only part of the message in
+                // DEBUG builds, so Release builds no longer pay for a scan whose result was discarded
+#if DEBUG
+                var errorMessage = CreateRepositoryNotFoundErrorMessage(repositoryType, GetRegisteredRepositoryServices());
+#else
+                var errorMessage = CreateRepositoryNotFoundErrorMessage(repositoryType, null);
+#endif
                 throw new InvalidOperationException(errorMessage);
             }
 
@@ -524,9 +529,9 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     /// Includes information about registered services for better debugging experience.
     /// </summary>
     /// <param name="repositoryType">The repository type that failed to resolve</param>
-    /// <param name="registeredServices">List of registered repository services for reference</param>
+    /// <param name="registeredServices">Registered repository services to list (DEBUG builds only; <see langword="null"/> in Release)</param>
     /// <returns>A comprehensive error message with debugging guidance</returns>
-    private static string CreateRepositoryNotFoundErrorMessage(Type repositoryType, List<string> registeredServices)
+    private static string CreateRepositoryNotFoundErrorMessage(Type repositoryType, List<string>? registeredServices)
     {
         var errorMessage = $"Repository of type '{repositoryType.Name}' is not registered in the dependency injection container.\n\n";
 
@@ -537,7 +542,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
 
 #if DEBUG
         errorMessage += "\n";
-        if (registeredServices.Count != 0)
+        if (registeredServices is { Count: > 0 })
         {
             errorMessage += "Currently registered repository services:\n";
             errorMessage += string.Join("\n", registeredServices.Take(10));
@@ -556,6 +561,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
         return errorMessage;
     }
 
+#if DEBUG
     /// <summary>
     /// Gets a list of registered repository services for diagnostic purposes using generic reflection.
     /// This method discovers repositories dynamically without hardcoding specific domain types.
@@ -695,6 +701,8 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
         return typeName;
     }
 
+
+#endif
     /// <summary>
     /// Enhanced disposal implementation with proper resource cleanup.
     /// Ensures all cached repositories and transactions are properly disposed.

@@ -347,7 +347,7 @@ public class BaseRepository<TEntity, TKey>(
     /// <summary>
     /// Gets a paginated list of entities
     /// </summary>
-    /// <param name="pageIndex">The page index (1-based)</param>
+    /// <param name="pageIndex">The zero-based page index (the first page is 0).</param>
     /// <param name="pageSize">The number of items per page</param>
     /// <param name="predicate">Filter predicate</param>
     /// <param name="orderBy">Ordering function</param>
@@ -377,7 +377,7 @@ public class BaseRepository<TEntity, TKey>(
     /// Gets a paginated list of entities with dynamic filtering
     /// </summary>
     /// <param name="filter">The filter model for dynamic filtering</param>
-    /// <param name="pageIndex">The page index (1-based)</param>
+    /// <param name="pageIndex">The zero-based page index (the first page is 0).</param>
     /// <param name="pageSize">The number of items per page</param>
     /// <param name="orderBy">Ordering function</param>
     /// <param name="includes">Include expressions for related data</param>
@@ -715,6 +715,17 @@ public class BaseRepository<TEntity, TKey>(
     }
 
     /// <summary>
+    /// Backward paging is selected when <paramref name="beforeCursor"/> is given and <paramref name="afterCursor"/> is
+    /// not. For value-type cursors such as <see cref="int"/>, <c>TCursor?</c> is not nullable, so an omitted
+    /// <paramref name="afterCursor"/> arrives as the default value (0); before, it always counted as given and backward
+    /// paging could never be selected. A default <paramref name="beforeCursor"/> does not select backward paging, so a
+    /// default <paramref name="afterCursor"/> alone still means "after the default value", as before.
+    /// </summary>
+    private static bool IsBackward<TCursor>(TCursor? afterCursor, TCursor? beforeCursor) =>
+        beforeCursor != null && !EqualityComparer<TCursor>.Default.Equals(beforeCursor, default!) &&
+        (afterCursor == null || EqualityComparer<TCursor>.Default.Equals(afterCursor, default!));
+
+    /// <summary>
     /// Filters by the cursor and orders the query. With only a <paramref name="beforeCursor"/> (backward paging) the
     /// order is reversed so the page nearest to the cursor is read first; the caller flips the items back.
     /// </summary>
@@ -729,16 +740,16 @@ public class BaseRepository<TEntity, TKey>(
         var parameter = cursorSelector.Parameters[0];
         backward = false;
 
-        if (afterCursor != null)
+        if (IsBackward(afterCursor, beforeCursor))
+        {
+            var beforeComparison = CompareCursor(cursorSelector.Body, beforeCursor!, ExpressionType.LessThan);
+            query = query.Where(Expression.Lambda<Func<TEntity, bool>>(beforeComparison, parameter));
+            backward = true;
+        }
+        else if (afterCursor != null)
         {
             var afterComparison = CompareCursor(cursorSelector.Body, afterCursor, ExpressionType.GreaterThan);
             query = query.Where(Expression.Lambda<Func<TEntity, bool>>(afterComparison, parameter));
-        }
-        else if (beforeCursor != null)
-        {
-            var beforeComparison = CompareCursor(cursorSelector.Body, beforeCursor, ExpressionType.LessThan);
-            query = query.Where(Expression.Lambda<Func<TEntity, bool>>(beforeComparison, parameter));
-            backward = true;
         }
 
         // Apply ordering or default to cursor ascending

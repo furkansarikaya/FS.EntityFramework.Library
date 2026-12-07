@@ -72,11 +72,15 @@ public static class QueryableExtensions
     }
 
     /// <summary>
-    /// Applies pagination to the query (skip and take)
+    /// Applies pagination to the query (skip and take).
     /// </summary>
+    /// <remarks>
+    /// <b>The page index is one-based here</b>: the first page is 1 (0 would give a negative offset). This differs from <c>ToPaginate</c>/<c>ToPaginateAsync</c>, the repositories'
+    /// <c>GetPaged*</c> methods and specification paging, which are all zero-based.
+    /// </remarks>
     /// <typeparam name="T">The entity type</typeparam>
     /// <param name="query">The query to apply pagination to</param>
-    /// <param name="pageIndex">The page index (1-based)</param>
+    /// <param name="pageIndex">The one-based page index (the first page is 1).</param>
     /// <param name="pageSize">The number of items per page</param>
     /// <returns>The query with pagination applied</returns>
     public static IQueryable<T> ApplyPaging<T>(this IQueryable<T> query, int pageIndex, int pageSize)

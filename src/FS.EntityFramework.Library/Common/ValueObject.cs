@@ -62,7 +62,7 @@ public abstract class ValueObject
     {
         return GetEqualityComponents()
             .Select(x => x != null ? x.GetHashCode() : 0)
-            .Aggregate((x, y) => x ^ y);
+            .Aggregate(0, (x, y) => x ^ y); // seeded: a value object without components hashes to 0 instead of throwing
     }
     
     /// <summary>
