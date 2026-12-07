@@ -125,6 +125,20 @@ Packages:
   `<generated>` key in the trail. The change history keeps one pending state per save in progress, so a save nested in
   another's completion does not drop the outer one's.
   Failures are isolated. See [Domain events](docs/configuration/domain-events.md#post-save-handlers).
+- **Domain validation** (`WithDomainDrivenDesign().WithDomainValidation()` or `services.AddDomainValidation()`; both
+  did nothing in 10.x). Every save checks the Added and Modified entities, owned ones included, that implement
+  `IValidatableEntity` (`GetInvariants()`) or have an `IDomainValidator<TEntity>` registered for their CLR type or a
+  base class (resolved from the context's scope; `ValidateAsync` for `SaveChangesAsync()`, `Validate` for
+  `SaveChanges()`), and throws `DomainValidationException` (a `BusinessRuleValidationException` with all
+  `BrokenRules`, `EntityType`, `EntityKey`) before anything is written. It runs after the domain event handlers, so
+  what they added or changed is checked too. Deleted and soft-deleted entities, the change history and outbox rows are
+  not checked. `AddDomainValidatorsFromAssembly(assembly, lifetime)` registers validators by scanning.
+  `BusinessRuleValidationException` is no longer sealed. See
+  [Domain modeling](docs/domain-modeling.md#domain-validation).
+- **Handler order.** `[DomainEventHandler(Order = n)]` is read by the default dispatcher (it was ignored): the handlers
+  of an event run in groups of equal `Order`, lowest first, each group after the previous one finished; inside a group
+  the dispatch options apply as before. With `OnHandlerError = Propagate` a failing group stops the later ones. Applies
+  to post-save handlers too. Without the attribute (or with equal values) nothing changes.
 - `DomainEventDispatcher` isolates a handler that cannot be resolved (its constructor or a dependency throws) like a
   handler that throws (`OnHandlerError = Isolate`, the default; `Propagate` fails the save): logged, counted in `fs.efcore.domain_event.handler.errors`, the save goes on; the
   container resolves an event's handlers together, so that event's handlers are skipped for that dispatch.
@@ -259,8 +273,8 @@ Packages:
   mapped is no longer filled. The per-entity-type lookup is cached by the model's entity type.
 - In-memory checks of `And`/`Or`/`Not` specifications compile each operand's `AdditionalCriteria` once (before: once
   per candidate); the compiled delegates are discarded when the criteria change.
-- Resolving a context throws `InvalidOperationException` when audit, soft delete, domain events, ID generation, the
-  outbox, optimistic concurrency or multi-tenancy is configured but the context's options lack the library
+- Resolving a context throws `InvalidOperationException` when audit, soft delete, domain events, domain validation, ID
+  generation, the outbox, optimistic concurrency or multi-tenancy is configured but the context's options lack the library
   configuration: options built outside the container (see Breaking changes) or, for `AddDbContext`,
   `AddDbContextPool` and `AddDbContextFactory`, a container `DbContextOptions<TContext>` without it, for example after
   `RemoveDbContext<TContext>(removeConfigurationOnly: true)` (EF Core 11) following `Build()`. Before, the features
@@ -553,6 +567,8 @@ SQL Server) and covered by a regression test:
   ignored (fails closed; see the filtering docs).
 - `gt`/`lt` on an enum, string or bool threw an exception naming the types.
 - `WithAudit().WithInterceptor<AuditInterceptor>()` replaced the audit registration and broke every save.
+- `ApplyFSEntityFrameworkConfigurations()`, `ApplyFSEntityFrameworkLogging()` and `FluentConfigurationApplier` created
+  service scopes they never disposed (scoped disposable services leaked); the scopes are disposed after use.
 - A singleton `WithInterceptor<T>()` registered for a base context type did not apply to derived contexts (scoped
   ones did).
 - XML docs: `GetPagedAsync` `pageIndex` was documented as one-based; it is, and always was, zero-based.

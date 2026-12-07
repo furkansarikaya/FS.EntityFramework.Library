@@ -81,19 +81,20 @@ Merge into `main` before tagging: README.md and the package release notes link t
 - pooling: `FSContextStateResetter` (`IResettableService`) clears the library's per-lease state when a context
   returns to the pool, including pending hard deletes, audit-trail key fix-up and the recorded DI scope;
 - `EnsureLibraryOptionsApplied` throws when a context was built from options that did not come from the container
-  while audit/soft delete/events/ID generation/outbox/concurrency/multi-tenancy are configured (otherwise the
+  while audit/soft delete/events/validation/ID generation/outbox/concurrency/multi-tenancy are configured (otherwise the
   library would silently do nothing). When every constructor takes `DbContextOptions` and the options were built by EF Core it reads the
   container's `DbContextOptions<T>` instead (no context initialization), which catches
   `RemoveDbContext<T>(removeConfigurationOnly: true)` after `Build()`.
 
 **Interceptors (`Interceptors/`).** One bridge, `ScopedSaveChangesInterceptor`, is added to the options and calls the
-scoped audit, tenant guard, soft delete, domain-event, outbox, aggregate-version, ID-generation and audit-trail logic,
+scoped audit, tenant guard, soft delete, domain-event, domain-validation, outbox, aggregate-version, ID-generation and
+audit-trail logic,
 then the scoped/transient `WithInterceptor<T>()` save interceptors. Order: interceptors from the options action → the
 bridge → singleton `WithInterceptor<T>()` interceptors → `ConcurrencyTranslationInterceptor` (`WithOptimisticConcurrency()`) →
 interceptors added in `OnConfiguring`. Inside the bridge, async is audit → tenant guard → soft delete → outbox capture
-→ events → audit + soft delete again for what the handlers added/changed/removed (`HandlerChangesStep`) → outbox write
+→ events → audit + soft delete again for what the handlers added/changed/removed (`HandlerChangesStep`) → domain validation → outbox write
 → versions → ids → tenant guard → audit trail → app; sync is outbox prepare (serializes only) → the events guard (it
-throws for pending events with handlers before anything is modified) → audit → tenant guard → soft delete → outbox
+throws for pending events with handlers before anything is modified) → audit → tenant guard → soft delete → domain validation → outbox
 write → versions → ids → tenant guard → audit trail → app (no second audit pass: no handlers ran). The tenant guard
 (`WithMultiTenancy()`) runs twice so entities added by event handlers are stamped and checked, and before the trail so
 a rejected save produces no trail rows. Both audit passes share the save's `SaveStamp` (entered per bridge
@@ -205,12 +206,20 @@ stay (restore/purge bypass only `"FS.SoftDelete"`); stamps from the context's sc
 **Domain events.** `DomainEventInterceptor` dispatches in `SavingChanges` (inside the save's transaction, before the
 rows are written). `DomainEventDispatchOptions` (defaults = 10.x behavior): handlers of one event in parallel,
 `OnHandlerError` `Isolate` (`fs.efcore.domain_event.handler.errors`) or `Propagate`, optional type-name order,
-`MaxDispatchPasses` (events raised by handlers; a cycle fails the save). Sync `SaveChanges()` throws before anything
+`[DomainEventHandler(Order)]` groups (ascending, one group after the other, options apply inside a group; Propagate
+stops later groups; also post-save; CWT per handler type), `MaxDispatchPasses` (events raised by handlers; a cycle fails the save). Sync `SaveChanges()` throws before anything
 changes if a pending event has a handler. `IDomainEventPostSaveHandler<T>` runs after `SavedChanges`
 (`Events/PostSaveDomainEvents.cs`, per-context CWT): inside a transaction the save did not start, events are held per
 transaction id (EF Core `TransactionId` or ambient `LocalIdentifier`) and run only on that commit (unit of work commit,
 or `DispatchPostSaveDomainEventsAsync(transaction)`); never after a rollback; stale groups are discarded with a warning;
 failures always isolated.
+
+**Domain validation (`Interceptors/DomainValidationStep.cs`).** Opt-in `WithDomainValidation()`/`AddDomainValidation()`
+(marker `DomainValidationEnabled`, read by the bridge per save). Added/Modified entries (owned included; not Deleted,
+`ISoftDelete.IsDeleted`, `AuditTrailEntry`, `OutboxMessage`; the trail fix-up save runs only the trail):
+`IValidatableEntity.GetInvariants()` then `IDomainValidator<T>` for the CLR type and its base classes (from the
+context's scope; CWT per type), async `ValidateAsync`/sync `Validate`; first entity with broken rules throws
+`DomainValidationException` (all rules).
 
 **Metrics (`Diagnostics/FSEntityFrameworkMetrics.cs`).** Meter `FS.EntityFramework.Library`, opt-in via
 `WithMetrics()`; durations use `TimeProvider`. Tracing: opt-in `WithTracing()`, static `FSEntityFrameworkTracing.ActivitySource`;

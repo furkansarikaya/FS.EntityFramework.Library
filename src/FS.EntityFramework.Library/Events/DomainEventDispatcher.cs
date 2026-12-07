@@ -7,7 +7,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Runtime.CompilerServices;
+using System.Reflection;
 using System.Runtime.ExceptionServices;
+using FS.EntityFramework.Library.Attributes;
 
 namespace FS.EntityFramework.Library.Events;
 
@@ -30,6 +32,9 @@ public class DomainEventDispatcher : IDomainEventDispatcher
 
     /// <summary>The same for <see cref="IDomainEventPostSaveHandler{TDomainEvent}"/>.</summary>
     private static readonly ConditionalWeakTable<Type, Invoker> PostSaveInvokers = new();
+
+    /// <summary>The <see cref="DomainEventHandlerAttribute.Order"/> of each handler type (0 without the attribute).</summary>
+    private static readonly ConditionalWeakTable<Type, StrongBox<int>> HandlerOrders = new();
     private readonly bool _tracingEnabled;
 
     /// <summary>
@@ -106,9 +111,11 @@ public class DomainEventDispatcher : IDomainEventDispatcher
     }
 
     /// <summary>
-    /// Runs the handlers of <paramref name="domainEvent"/> (in parallel or one after the other, in registration or
-    /// type-name order). Isolated failures are logged and counted; otherwise the first failure is counted and thrown
-    /// after the handlers that already started have finished.
+    /// Runs the handlers of <paramref name="domainEvent"/> in groups of equal
+    /// <see cref="DomainEventHandlerAttribute.Order"/>, lowest first; a group starts when the previous one has finished.
+    /// Inside a group the handlers run in parallel or one after the other, in registration or type-name order. Isolated
+    /// failures are logged and counted; otherwise the first failure is counted and thrown after the handlers of its
+    /// group that already started have finished, and the later groups do not run.
     /// </summary>
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The handler type is built from the run-time type of an event instance and the handlers are resolved from the container, which keeps their constructors. EF Core (DbContext) is itself not trim or AOT compatible, so applications using this library already accept run-time generic instantiation.")]
     private async Task<int> RunHandlersAsync(Invoker invoker, IDomainEvent domainEvent, string eventTypeName,
@@ -135,6 +142,46 @@ public class DomainEventDispatcher : IDomainEventDispatcher
             return 0;
         }
 
+        if (handlers.Count == 0)
+            return 0;
+
+        var orders = new int[handlers.Count];
+        var grouped = false;
+        for (var i = 0; i < handlers.Count; i++)
+        {
+            orders[i] = HandlerOrders.GetValue(handlers[i].GetType(), static type =>
+                new StrongBox<int>(type.GetCustomAttribute<DomainEventHandlerAttribute>(inherit: true)?.Order ?? 0)).Value;
+            grouped |= orders[i] != orders[0];
+        }
+
+        if (!grouped)
+        {
+            await RunGroupAsync(handlers, invoker, domainEvent, eventTypeName, activity, isolate, cancellationToken);
+            return handlers.Count;
+        }
+
+        // Stable: the handlers of one group keep their registration order
+        var ordered = handlers.Select((handler, index) => (Handler: handler, Order: orders[index]))
+            .OrderBy(static h => h.Order).ToList();
+        for (var start = 0; start < ordered.Count;)
+        {
+            var end = start;
+            var group = new List<object>();
+            while (end < ordered.Count && ordered[end].Order == ordered[start].Order)
+                group.Add(ordered[end++].Handler);
+            await RunGroupAsync(group, invoker, domainEvent, eventTypeName, activity, isolate, cancellationToken);
+            start = end;
+        }
+
+        return handlers.Count;
+    }
+
+    /// <summary>
+    /// Runs the handlers of one group (see <see cref="RunHandlersAsync"/>); throws the first failure when not isolated.
+    /// </summary>
+    private async Task RunGroupAsync(List<object> handlers, Invoker invoker, IDomainEvent domainEvent, string eventTypeName,
+        Activity? activity, bool isolate, CancellationToken cancellationToken)
+    {
         if (_options.OrderHandlersByTypeName)
             handlers.Sort(static (x, y) => string.CompareOrdinal(x.GetType().FullName, y.GetType().FullName));
 
@@ -189,7 +236,6 @@ public class DomainEventDispatcher : IDomainEventDispatcher
         }
 
         failure?.Throw();
-        return handlers.Count;
     }
 
     /// <summary>

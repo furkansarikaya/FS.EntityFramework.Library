@@ -1,6 +1,7 @@
 using FS.EntityFramework.Library.FluentConfiguration;
 using FS.EntityFramework.Library.Infrastructure;
 using FS.EntityFramework.Library.Outbox;
+using FS.EntityFramework.Library.Domain;
 using FS.EntityFramework.Library.ValueGeneration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -12,7 +13,8 @@ namespace FS.EntityFramework.Library.Interceptors;
 /// <summary>
 /// Stateless bridge that <c>Build()</c> adds once to the context options. On every call it resolves the library's
 /// interceptors (<see cref="AuditInterceptor"/>, <see cref="SoftDeleteInterceptor"/>,
-/// <see cref="DomainEventInterceptor"/>, <see cref="IdGenerationInterceptor"/>, including registered subclasses), the
+/// <see cref="DomainEventInterceptor"/>, <see cref="IdGenerationInterceptor"/>, including registered subclasses), domain
+/// validation (<c>WithDomainValidation()</c>), the
 /// outbox writer (<c>WithOutbox()</c>) and
 /// the scoped or transient interceptors registered with <c>WithInterceptor&lt;T&gt;()</c>, and forwards every
 /// <see cref="ISaveChangesInterceptor"/> member to them. One instance can therefore live in pooled or singleton
@@ -29,11 +31,12 @@ namespace FS.EntityFramework.Library.Interceptors;
 /// Order of <c>SavingChangesAsync</c>: audit, tenant write guard (<c>WithMultiTenancy()</c>,
 /// <see cref="TenantWriteGuard"/>), soft delete, outbox capture, domain events, the second audit and soft delete pass
 /// for what the handlers added, changed or removed (<see cref="HandlerChangesStep"/>, same <see cref="SaveStamp"/>:
-/// one timestamp, no entity twice), outbox write, aggregate versions (<c>WithOptimisticConcurrency()</c>), ID
-/// generation, tenant write guard again (entities of the handlers are stamped and checked too), change history. The
-/// synchronous <c>SaveChanges()</c> runs the outbox capture (serialize only) and the domain event interceptor first, so
-/// when synchronous dispatch is refused the library has changed nothing; then audit, tenant guard, soft delete, outbox
-/// write, versions, IDs, tenant guard, change history (no handlers ran, so no second pass). The outbox captures the
+/// one timestamp, no entity twice), domain validation (<see cref="DomainValidationStep"/>, so what the handlers changed
+/// is checked too), outbox write, aggregate versions (<c>WithOptimisticConcurrency()</c>), ID generation, tenant write
+/// guard again (entities of the handlers are stamped and checked too), change history. The synchronous
+/// <c>SaveChanges()</c> runs the outbox capture (serialize only) and the domain event interceptor first, so when
+/// synchronous dispatch is refused the library has changed nothing; then audit, tenant guard, soft delete, domain
+/// validation, outbox write, versions, IDs, tenant guard, change history (no handlers ran, so no second pass). The outbox captures the
 /// pending integration events before the domain events clear them. Versions come after soft delete (a soft delete is a
 /// write) and after event handlers (aggregates they change are written too). The change history comes after the second
 /// tenant check, so a rejected save records no trail rows.
@@ -93,6 +96,7 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
         var events = services.Get<DomainEventInterceptor>();
         var outbox = services.Get<OutboxWriter>() is { } writer ? new OutboxSaveSteps(writer, synchronousSaving) : null;
         var ids = services.Get<IdGenerationInterceptor>();
+        var validation = services.Get<DomainValidationEnabled>() != null ? new DomainValidationStep(services.Services) : null;
         var versions = FindConcurrency(context) is { IncrementVersionOnModify: true } ? AggregateVersionInterceptor.Instance : null;
         var tenant = services.Get<TenantOptions>() != null ? new TenantWriteGuard(services.Services) : null;
 
@@ -111,6 +115,7 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
             if (stamp != null && (audit != null || softDelete != null))
                 list.Add(new HandlerChangesStep(audit, softDelete, stamp));
         }
+        if (validation != null && stage != Stage.Completing) list.Add(validation);
         if (outbox != null && stage != Stage.Completing) list.Add(outbox.Write);
         if (versions != null) list.Add(versions);
         if (ids != null) list.Add(ids);

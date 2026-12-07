@@ -546,6 +546,12 @@ first page; pass `page - 1`.
 - `DomainEvent.EventId` is a GUID v7 whose timestamp equals `OccurredOn`.
 - `Complete()` no longer logs "Domain events configured with dispatcher: X" (it built a second service provider to do
   it). Read `IDomainEventsConfigurationInfo` instead.
+- `[DomainEventHandler(Order = n)]` takes effect: handlers with different `Order` values no longer run together but in
+  groups, lowest `Order` first (also for post-save handlers). Handlers without the attribute are in group 0. Remove
+  the property if your handlers must keep running in parallel.
+- `WithDomainValidation()` and `AddDomainValidation()` validate on save (they registered nothing in 10.x). Entities are
+  checked only if they implement the new `IValidatableEntity` or have an `IDomainValidator<TEntity>`, so existing code
+  behaves the same until you add either. See [Domain validation](../domain-modeling.md#domain-validation).
 
 ### Interceptor subclasses
 
@@ -743,7 +749,8 @@ Behavior changes in the same area:
 | Nested filter paths, `FilterOptions` (`SearchableProperties`, `DateTimeKind`), `WithNestedFilterPaths()`, `WithFilterOptions()` | [Filtering](../configuration/filtering.md) |
 | Cursor paging with nullable value-type cursors | [Paging](../configuration/paging.md) |
 | Composite keyset paging, streaming, `GetByIdsAsync`, `MaxByAsync`/`MinByAsync` | [Paging](../configuration/paging.md#composite-keyset-paging), [Repositories](../configuration/repositories.md#batch-reads) |
-| Domain event dispatch options, dispatch passes, post-save handlers | [Domain events](../configuration/domain-events.md#dispatch-options) |
+| Domain event dispatch options, dispatch passes, post-save handlers, handler order groups | [Domain events](../configuration/domain-events.md#dispatch-options) |
+| Save-time domain validation (`IValidatableEntity`, `IDomainValidator<TEntity>`) | [Domain modeling](../domain-modeling.md#domain-validation) |
 | Multi-tenancy: named tenant filter, write checks, ASP.NET Core tenant sources | [Multi-tenancy](../configuration/multi-tenancy.md) |
 | Transactional outbox for integration events | [Transactional outbox](../configuration/outbox.md) |
 | Change history (`WithChangeHistory()`), `IAuditUserAccessor` | [Audit](../configuration/audit.md#change-history) |

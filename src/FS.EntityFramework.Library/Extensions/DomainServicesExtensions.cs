@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace FS.EntityFramework.Library.Extensions;
 
@@ -137,14 +138,47 @@ public static class DomainServicesExtensions
     }
 
     /// <summary>
-    /// Adds enhanced domain validation services
+    /// Enables save-time domain validation, as <c>WithDomainDrivenDesign().WithDomainValidation()</c> does: every save
+    /// checks the Added and Modified entities that implement <see cref="Domain.IValidatableEntity"/> or have a registered
+    /// <see cref="Domain.IDomainValidator{TEntity}"/>, and throws <see cref="Domain.DomainValidationException"/> before
+    /// anything is written. Takes effect for contexts configured through <c>AddFSEntityFramework&lt;TContext&gt;()…Build()</c>
+    /// (the step runs in the library's save bridge); it may be called before or after <c>Build()</c>.
     /// </summary>
     /// <param name="services">The service collection</param>
     /// <returns>The service collection for method chaining</returns>
     public static IServiceCollection AddDomainValidation(this IServiceCollection services)
     {
-        // Domain validation services can be added here
-        // For example: custom validation services, rule engines, etc.
+        ArgumentNullException.ThrowIfNull(services);
+        services.TryAddSingleton<Domain.DomainValidationEnabled>();
+        return services;
+    }
+
+    /// <summary>
+    /// Registers every non-abstract, non-generic class of <paramref name="assembly"/> that implements
+    /// <see cref="Domain.IDomainValidator{TEntity}"/>, once for each entity type it validates. A validator already
+    /// registered for the same service type is not added again.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="assembly">The assembly to scan.</param>
+    /// <param name="serviceLifetime">The lifetime of the validators (default: Scoped, resolved from the context's scope).</param>
+    /// <returns>The service collection for method chaining.</returns>
+    [RequiresUnreferencedCode("Discovering domain validators by scanning an assembly requires the validator types to be preserved.")]
+    public static IServiceCollection AddDomainValidatorsFromAssembly(this IServiceCollection services,
+        System.Reflection.Assembly assembly, ServiceLifetime serviceLifetime = ServiceLifetime.Scoped)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(assembly);
+        foreach (var implementation in assembly.GetTypes())
+        {
+            if (!implementation.IsClass || implementation.IsAbstract || implementation.ContainsGenericParameters)
+                continue;
+            foreach (var contract in implementation.GetInterfaces())
+            {
+                if (contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(Domain.IDomainValidator<>))
+                    services.TryAddEnumerable(new ServiceDescriptor(contract, implementation, serviceLifetime));
+            }
+        }
+
         return services;
     }
 

@@ -29,6 +29,7 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
     public DbSet<Warehouse> Warehouses => Set<Warehouse>();
     public DbSet<ProductReview> ProductReviews => Set<ProductReview>();
     public DbSet<TrailRecord> TrailRecords => Set<TrailRecord>();
+    public DbSet<LedgerAccount> LedgerAccounts => Set<LedgerAccount>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -94,6 +95,9 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
             b.Property(nameof(TrailRecord.Hidden)).ExcludeFromAuditTrail(); // non-generic builder
             b.Property(r => r.Code).HasConversion(c => c.Value, v => new TrailCode(v));
         });
+
+        modelBuilder.Entity<LedgerAccount>().OwnsOne(a => a.Limit);
+        modelBuilder.Entity<SavingsLedgerAccount>();
 
         // Library model conventions under test
         modelBuilder.ConfigureUlidEntities();

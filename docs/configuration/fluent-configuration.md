@@ -47,6 +47,7 @@ Every feature is optional. `AddFSEntityFramework<TContext>()` alone registers `I
 | `WithUlid()` | builder | ULID for `Ulid` keys (package `…UlidGenerator`) | [ID generation](id-generation.md) |
 | `WithDomainEvents()` | `IDomainEventsConfigurationBuilder` | Dispatcher and handler registration; must end with `.Complete()` | [Domain events](domain-events.md) |
 | `WithDomainDrivenDesign()` | `IDomainConfigurationBuilder` | `IDomainUnitOfWork` and domain repositories; ends with `.Complete()` | [Domain modeling](../domain-modeling.md#domain-repositories) |
+| `WithDomainValidation()` | `IDomainConfigurationBuilder` | Checks `IValidatableEntity` invariants and `IDomainValidator<T>`s on every save | [Domain modeling](../domain-modeling.md#domain-validation) |
 | `WithNestedFilterPaths(maxDepth = 2)` | builder | Allows dotted filter/sort fields through mapped navigations (container-wide `FilterOptions`) | [Filtering](filtering.md#nested-paths) |
 | `WithFilterOptions(options)` | builder | Sets the container-wide `FilterOptions`: nested paths, searchable properties, `DateTime` kind | [Filtering](filtering.md#searchable-properties) |
 | `WithMetrics()` | builder | Registers `FSEntityFrameworkMetrics` (meter `FS.EntityFramework.Library`, through `IMeterFactory` when registered) | [Metrics, tracing and logging](metrics.md) |

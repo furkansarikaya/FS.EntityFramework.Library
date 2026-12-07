@@ -396,7 +396,7 @@ public static class FluentDependencyInjection
         var contextType = context.GetType().Name;
         throw new InvalidOperationException(
             $"The options of {contextType} in the service container do not contain the FS.EntityFramework.Library " +
-            "configuration, so audit, soft delete (deletes would be physical), domain events, the outbox, ID generation, optimistic " +
+            "configuration, so audit, soft delete (deletes would be physical), domain events, domain validation, the outbox, ID generation, optimistic " +
             "concurrency or the tenant write checks would silently not run. " +
             "It was probably removed after Build(), for example by RemoveDbContext<" + contextType +
             ">(removeConfigurationOnly: true). Register the context again and call AddFSEntityFramework<" + contextType +
@@ -413,6 +413,7 @@ public static class FluentDependencyInjection
                (isService.IsService(typeof(AuditInterceptor)) ||
                 isService.IsService(typeof(SoftDeleteInterceptor)) ||
                 isService.IsService(typeof(DomainEventInterceptor)) ||
+                isService.IsService(typeof(Domain.DomainValidationEnabled)) ||
                 isService.IsService(typeof(IdGenerationInterceptor)) ||
                 isService.IsService(typeof(Outbox.OutboxWriter)) ||
                 isService.IsService(typeof(ConcurrencyOptions)) ||

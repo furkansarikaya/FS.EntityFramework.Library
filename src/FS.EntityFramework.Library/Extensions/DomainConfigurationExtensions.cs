@@ -71,7 +71,10 @@ public interface IDomainConfigurationBuilder
         where TRepository : class, Domain.IDomainRepository<TAggregate, TKey>;
 
     /// <summary>
-    /// Enables domain validation services
+    /// Enables save-time domain validation: every save checks the Added and Modified entities that implement
+    /// <see cref="Domain.IValidatableEntity"/> or have a registered <see cref="Domain.IDomainValidator{TEntity}"/> and
+    /// throws <see cref="Domain.DomainValidationException"/> before anything is written. Same as
+    /// <c>services.AddDomainValidation()</c>.
     /// </summary>
     /// <returns>The domain configuration builder for further configuration</returns>
     IDomainConfigurationBuilder WithDomainValidation();
@@ -164,7 +167,10 @@ internal class DomainConfigurationBuilder : IDomainConfigurationBuilder
     }
 
     /// <summary>
-    /// Enables domain validation services
+    /// Enables save-time domain validation: every save checks the Added and Modified entities that implement
+    /// <see cref="Domain.IValidatableEntity"/> or have a registered <see cref="Domain.IDomainValidator{TEntity}"/> and
+    /// throws <see cref="Domain.DomainValidationException"/> before anything is written. Same as
+    /// <c>services.AddDomainValidation()</c>.
     /// </summary>
     /// <returns>The domain configuration builder for further configuration</returns>
     public IDomainConfigurationBuilder WithDomainValidation()

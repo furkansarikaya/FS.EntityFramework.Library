@@ -269,6 +269,28 @@ services.AddFSEntityFramework<ShopContext>()
     .Build();
 ```
 
+`[DomainEventHandler(Order = n)]` runs the handlers of an event in groups, lowest `Order` first.
+
+### Domain validation
+
+```csharp
+public class Order : AggregateRoot<Guid>, IValidatableEntity
+{
+    public IEnumerable<IBusinessRule> GetInvariants() => [new OrderLineLimitRule(Lines.Count)];
+}
+
+public sealed class CreditLimitValidator(ICreditService credit) : IDomainValidator<Order>   // rules that need services
+{
+    public IEnumerable<IBusinessRule> Validate(Order order) => [new CreditLimitRule(credit.LimitOf(order.CustomerId), order.Total)];
+}
+
+services.AddFSEntityFramework<ShopContext>()
+    .WithDomainDrivenDesign().WithDomainValidation().Complete()   // every save checks Added/Modified entities
+    .Build();
+services.AddScoped<IDomainValidator<Order>, CreditLimitValidator>();
+// a broken rule fails the save with DomainValidationException (all broken rules); nothing is written
+```
+
 ### Transactional outbox
 
 ```csharp

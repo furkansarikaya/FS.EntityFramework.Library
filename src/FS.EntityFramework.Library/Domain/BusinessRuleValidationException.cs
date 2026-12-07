@@ -4,7 +4,7 @@ namespace FS.EntityFramework.Library.Domain;
 /// Exception thrown when business rules are violated within the domain
 /// Provides structured error handling for domain rule violations
 /// </summary>
-public sealed class BusinessRuleValidationException : Exception
+public class BusinessRuleValidationException : Exception
 {
     /// <summary>
     /// Gets the business rule that was broken
@@ -20,8 +20,16 @@ public sealed class BusinessRuleValidationException : Exception
     /// Initializes a new instance of the BusinessRuleValidationException class
     /// </summary>
     /// <param name="brokenRule">The business rule that was broken</param>
-    public BusinessRuleValidationException(IBusinessRule brokenRule) 
-        : base(brokenRule.Message)
+    public BusinessRuleValidationException(IBusinessRule brokenRule)
+        : this(brokenRule.Message, brokenRule)
+    {
+    }
+
+    /// <summary>Initializes a derived validation exception with a custom message.</summary>
+    /// <param name="message">The exception message.</param>
+    /// <param name="brokenRule">The first broken rule.</param>
+    protected BusinessRuleValidationException(string message, IBusinessRule brokenRule)
+        : base(message)
     {
         BrokenRule = brokenRule;
         ErrorCode = brokenRule.ErrorCode;

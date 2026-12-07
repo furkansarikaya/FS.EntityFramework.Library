@@ -73,7 +73,7 @@ A dispatcher must be chosen first; the other methods and `Complete()` throw `Inv
 | `WithAutoHandlerDiscovery()` | every `IDomainEventHandler<T>` and `IDomainEventPostSaveHandler<T>` in the assembly that calls it |
 | `WithAutoHandlerDiscovery(assembly)` / `(params Assembly[])` | handlers in the given assemblies |
 | `WithAutoHandlerDiscoveryFromTypes(params Type[])` | handlers in the assemblies containing the types |
-| `WithAttributeBasedDiscovery(assembly)` | `IDomainEventHandler<T>`s marked `[DomainEventHandler]`; not post-save handlers. `ServiceLifetime` (default `Scoped`) and `IsEnabled` (default `true`) are honored; `Order` is not read, handler order comes from the [dispatch options](#dispatch-options) |
+| `WithAttributeBasedDiscovery(assembly)` | `IDomainEventHandler<T>`s marked `[DomainEventHandler]`; not post-save handlers. `ServiceLifetime` (default `Scoped`) and `IsEnabled` (default `true`) are honored. `Order` is read by the dispatcher, see [handler order](#handler-order). |
 | `WithCustomHandlerDiscovery(assembly, filter, lifetime)` | handlers matching your filter |
 | `WithHandler<TEvent, THandler>()` | one handler |
 | `WithPostSaveHandler<TEvent, THandler>()` | one [post-save handler](#post-save-handlers) |
@@ -144,6 +144,22 @@ services.AddFSEntityFramework<AppDbContext>()
 
 The defaults are the 10.x behavior. The options are a container-wide singleton; the first three apply to the default
 dispatcher only (a custom dispatcher decides itself). Events of one save are always dispatched one after another.
+
+### Handler order
+
+`[DomainEventHandler(Order = n)]` puts a handler into a group (a handler without the attribute is in group 0). The
+default dispatcher runs the handlers of one event group by group, lowest `Order` first, and starts a group only when
+the previous one has finished. Inside a group the options above apply: parallel or one after the other, registration
+or type-name order (`OrderHandlersByTypeName` sorts within a group only). With `OnHandlerError = Propagate` a failing
+group stops the later groups and fails the save; with `Isolate` the later groups run. The attribute is read from the
+type of the resolved handler however it was registered (`WithHandler<,>()` included; with
+`AddDomainEventHandlersWithDecorator` that is the decorator), and post-save handlers are grouped the same way. With
+equal or no `Order` values the dispatch is unchanged.
+
+```csharp
+[DomainEventHandler(Order = 0)] public sealed class ReserveStock : IDomainEventHandler<OrderPlaced> { /* ... */ }
+[DomainEventHandler(Order = 1)] public sealed class SendConfirmation : IDomainEventHandler<OrderPlaced> { /* ... */ }
+```
 
 ### Dispatch passes
 

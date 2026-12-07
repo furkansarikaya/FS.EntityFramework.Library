@@ -362,3 +362,44 @@ public class TripLeg
     public int Id { get; set; }
     public string From { get; set; } = string.Empty;
 }
+
+/// <summary>
+/// Domain validation: invariants (name required, balance not negative), soft-deletable, an owned limit with its own
+/// invariant, and a derived type (TPH) for validators registered for the base class.
+/// </summary>
+public class LedgerAccount : BaseEntity<int>, ISoftDelete, IValidatableEntity
+{
+    public string Name { get; set; } = string.Empty;
+    public int Balance { get; set; }
+    public AccountLimit Limit { get; set; } = new();
+
+    public bool IsDeleted { get; set; }
+    public DateTime? DeletedAt { get; set; }
+    public string? DeletedBy { get; set; }
+
+    public IEnumerable<IBusinessRule> GetInvariants() =>
+    [
+        new TestRule(Name.Length == 0, "account.name", "The name is required."),
+        new TestRule(Balance < 0, "account.balance", "The balance cannot be negative.")
+    ];
+}
+
+public class SavingsLedgerAccount : LedgerAccount
+{
+    public int Rate { get; set; }
+}
+
+/// <summary>Owned by <see cref="LedgerAccount"/>; validated on its own entry.</summary>
+public class AccountLimit : IValidatableEntity
+{
+    public int Max { get; set; } = 100;
+
+    public IEnumerable<IBusinessRule> GetInvariants() => [new TestRule(Max < 0, "limit.max", "The limit cannot be negative.")];
+}
+
+public sealed class TestRule(bool broken, string errorCode, string message) : IBusinessRule
+{
+    public bool IsBroken() => broken;
+    public string Message => message;
+    public string ErrorCode => errorCode;
+}

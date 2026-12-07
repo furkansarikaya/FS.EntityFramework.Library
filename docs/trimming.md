@@ -18,7 +18,7 @@ IL3050):
 
 | Area | APIs |
 |---|---|
-| Assembly scanning | `WithAutoRepositoryDiscovery`, `WithAutoHandlerDiscovery…`, `WithAttributeBasedDiscovery`, `WithCustomHandlerDiscovery`, `AddDomainEventHandlersFrom…`, `AddDomainEventHandlers(assembly, filter, lifetime)`, `AddDomainEventHandlersWithDecorator`, `AddDomainRepositoriesFrom…`, `AddAttributedDomainEventHandlers`, `WithRepositoriesFromAssembly`, `WithRepositories`, `ComplexValueObjectsFromAssembly`, `ConfigureUlidEntities` |
+| Assembly scanning | `WithAutoRepositoryDiscovery`, `WithAutoHandlerDiscovery…`, `WithAttributeBasedDiscovery`, `WithCustomHandlerDiscovery`, `AddDomainEventHandlersFrom…`, `AddDomainEventHandlers(assembly, filter, lifetime)`, `AddDomainEventHandlersWithDecorator`, `AddDomainRepositoriesFrom…`, `AddDomainValidatorsFromAssembly`, `AddAttributedDomainEventHandlers`, `WithRepositoriesFromAssembly`, `WithRepositories`, `ComplexValueObjectsFromAssembly`, `ConfigureUlidEntities` |
 | Dynamic filtering | `ApplyFilter`, `ApplySort`, `FilterExpressionBuilder.BuildFilterExpression`, `GetPagedWithFilterAsync` |
 | Keyset paging | `GetKeysetPagedAsync`, `GetKeysetPagedWithFilterAsync`, `FindKeysetPagedAsync` |
 | Serialization | `WithChangeHistory()` (values through System.Text.Json reflection), `WithOutbox()` (event payloads) |

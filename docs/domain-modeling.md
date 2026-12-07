@@ -179,13 +179,13 @@ public sealed class PlaceOrderHandler(IDomainRepository<Order, Guid> orders, IDo
 }
 ```
 
-`WithDomainDrivenDesign()` always registers `IDomainUnitOfWork`. `WithDomainValidation()` is accepted for
-compatibility and registers nothing at the moment.
+`WithDomainDrivenDesign()` always registers `IDomainUnitOfWork`.
 
 Without the fluent API, the namespace `FS.EntityFramework.Library.Extensions` has the same registrations on
 `IServiceCollection`: `AddDomainServices()` (`IDomainUnitOfWork`), `AddDomainRepository<TAggregate, TKey>(lifetime)`,
 `AddCustomDomainRepository<TAggregate, TKey, TRepository>(lifetime)`, `AddDomainRepositoriesFromAssembly(assembly,
-lifetime)`, `AddDomainRepositoriesFromCallingAssembly(lifetime)` and `AddDomainValidation()` (no-op, as above).
+lifetime)`, `AddDomainRepositoriesFromCallingAssembly(lifetime)` and `AddDomainValidation()` (see
+[Domain validation](#domain-validation)).
 
 The generated domain repositories resolve the non-generic `DbContext` from DI, so register your context under that
 service type as shown. A custom repository derives from `DomainRepository<TAggregate, TKey>` (constructor
@@ -194,3 +194,60 @@ service type as shown. A custom repository derives from `DomainRepository<TAggre
 `IDomainUnitOfWork` (`SaveChangesAsync`, `BeginTransactionAsync`, `CommitTransactionAsync`,
 `RollbackTransactionAsync`) wraps the scoped `IUnitOfWork`. Disposing it does not dispose the `IUnitOfWork` or the
 context; the DI scope owns both.
+
+## Domain validation
+
+`CheckRule` protects a single method call. Domain validation checks rules every time an entity is saved, whatever
+changed it. Turn it on with `WithDomainDrivenDesign().WithDomainValidation().Complete()` or, without the fluent
+builder, `services.AddDomainValidation()` (before or after `Build()`; the check runs in the save interceptor that
+`Build()` installs).
+
+Rules that need only the entity's state go into the entity, through `IValidatableEntity`:
+
+```csharp
+public class Order : AggregateRoot<Guid>, IValidatableEntity
+{
+    public IEnumerable<IBusinessRule> GetInvariants() =>
+    [
+        new OrderLineLimitRule(Lines.Count),
+        new OrderMustHaveCustomerRule(CustomerId),
+    ];
+}
+```
+
+Rules that need services go into an `IDomainValidator<TEntity>`, resolved from the context's DI scope, so scoped
+dependencies are those of the current request:
+
+```csharp
+public sealed class CreditLimitValidator(ICreditService credit) : IDomainValidator<Order>
+{
+    public IEnumerable<IBusinessRule> Validate(Order order) => [new CreditLimitRule(credit.LimitOf(order.CustomerId), order.Total)];
+
+    // Optional: SaveChangesAsync() calls this one; the default calls Validate
+    public async ValueTask<IEnumerable<IBusinessRule>> ValidateAsync(Order order, CancellationToken ct) =>
+        [new CreditLimitRule(await credit.LimitOfAsync(order.CustomerId, ct), order.Total)];
+}
+
+services.AddScoped<IDomainValidator<Order>, CreditLimitValidator>();
+// or: services.AddDomainValidatorsFromAssembly(typeof(CreditLimitValidator).Assembly);   // Scoped by default
+```
+
+What a save checks:
+
+- every Added or Modified entry, including owned entities (an owned type can implement `IValidatableEntity`; it is
+  checked when its own entry changed);
+- the entity's `GetInvariants()`, then the validators registered for its CLR type, then those registered for each base
+  class (`IDomainValidator<Order>` applies to a `SpecialOrder` too; validators for interfaces are not looked up);
+- only the rules whose `IsBroken()` is `true`. The first entity with a broken rule fails the save with
+  `DomainValidationException`: `BrokenRules` holds all of its broken rules, `BrokenRule`/`ErrorCode` the first,
+  `EntityType` and `EntityKey` (`null` while a store-generated key is not known) the entity. Nothing is written.
+
+Not checked: Deleted entries, entities whose `ISoftDelete.IsDeleted` is `true` (also after a delete was converted to a
+soft delete), the library's own change history and outbox rows, and the key fix-up save of the change history.
+
+`SaveChangesAsync()` runs the check after the domain event handlers, so entities they added or changed are checked too.
+The handlers have already run when a rule fails; what they changed in the context is not written, but their other side
+effects are not undone. `SaveChanges()` has no handlers to run (see
+[Domain events](configuration/domain-events.md)) and checks after audit and soft delete. A validator may query the
+context; it should not change tracked entities. Without `WithDomainValidation()`/`AddDomainValidation()` nothing is
+checked and nothing is resolved.
