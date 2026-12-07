@@ -42,7 +42,7 @@ Every feature is optional. `AddFSEntityFramework<TContext>()` alone registers `I
 | `.UsingStaticUser(string)` | builder | A fixed user (jobs, tests) | [Audit](audit.md) |
 | `WithSoftDelete()` | builder | Converts deletes of `ISoftDelete` entities into soft deletes (with or without audit) and registers the soft delete model configuration used by `FSDbContext` | [Soft delete](soft-delete.md) |
 | `WithIdGeneration()` | `IIdGenerationConfigurationBuilder` | Key generation; `.WithGenerator<TKey, TGenerator>()`, `.WithGenerator<TKey>(instance)`, `.WithGenerator<TKey>(factory)`, `.Complete()` | [ID generation](id-generation.md) |
-| `WithGuidV7()` | builder | GUID v7 for `Guid` keys (package `…GuidV7`) | [ID generation](id-generation.md) |
+| `WithGuidV7()` | builder | GUID v7 for `Guid` keys (core package) | [ID generation](id-generation.md) |
 | `WithUlid()` | builder | ULID for `Ulid` keys (package `…UlidGenerator`) | [ID generation](id-generation.md) |
 | `WithDomainEvents()` | `IDomainEventsConfigurationBuilder` | Dispatcher and handler registration; must end with `.Complete()` | [Domain events](domain-events.md) |
 | `WithDomainDrivenDesign()` | `IDomainConfigurationBuilder` | `IDomainUnitOfWork` and domain repositories; ends with `.Complete()` | [Domain modeling](../domain-modeling.md#domain-repositories) |

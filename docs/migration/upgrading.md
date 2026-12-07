@@ -24,7 +24,9 @@ All packages of one release share the same version. Pick the line that matches y
 
 ## Upgrading from 10.x to 11.0
 
-Most applications compile unchanged after steps 1–4. Read the rest of this page anyway: several changes alter
+Most applications compile unchanged after steps 1–4 (applications that use `WithGuidV7`/`WithUlid` with a `Func`
+timestamp, `TimestampedGuidV7Generator` or `TimestampedUlidGenerator` need the change in
+[GUID v7 package merge](#guid-v7-package-merge-and-removed-timestamp-overloads)). Read the rest of this page anyway: several changes alter
 behavior at model-building time or at runtime, not at compile time. The full list is in the
 [changelog](../../CHANGELOG.md).
 
@@ -41,9 +43,12 @@ FS.EntityFramework.Library 11.x targets `net11.0` only; on .NET 10, stay on 10.x
 
 ```bash
 dotnet add package FS.EntityFramework.Library --version 11.0.0
-dotnet add package FS.EntityFramework.Library.GuidV7 --version 11.0.0          # if used
 dotnet add package FS.EntityFramework.Library.UlidGenerator --version 11.0.0   # if used
+dotnet remove package FS.EntityFramework.Library.GuidV7                       # merged into core
 ```
+
+Keeping the old `FS.EntityFramework.Library.GuidV7` 10.x package next to core 11 fails with CS0433 (the same types in
+two assemblies). Remove it before building.
 
 ### 3. Web apps: add the AspNetCore package for `UsingHttpContext()`
 
@@ -507,15 +512,16 @@ Audit timestamps, generated GUID v7/ULID timestamps, metric durations and
 (`TimeProvider.System` is registered with `TryAddSingleton`, so yours wins if registered first; a later `AddSingleton`
 also wins). Audit timestamps are always `DateTimeKind.Utc`.
 
-The `Func`-based time hooks still work but are obsolete (CS0618):
+The `Func`-based audit and unit-of-work time hooks still work but are obsolete (CS0618). The GUID v7 and ULID `Func`
+overloads and timestamped generators were removed in 11.0.0 (see [GUID v7 package merge](#guid-v7-package-merge-and-removed-timestamp-overloads)):
 
 ```csharp
-// 10.x (obsolete in 11.0)
+// 10.x (obsolete in 11.0; the WithGuidV7/WithUlid(Func) overloads and Timestamped*Generator classes are removed)
 .WithAudit().UsingUserProvider(sp => CurrentUser(sp), sp => sp.GetRequiredService<IClock>().UtcNow)
 .WithGuidV7(() => clock.UtcNow)
 .WithUlid(sp => sp.GetRequiredService<IClock>().UtcNow)
 services.AddGenericUnitOfWorkWithAudit<AppDbContext>(sp => CurrentUser(sp), sp => clock.UtcNow)
-new TimestampedGuidV7Generator(() => clock.UtcNow) / new TimestampedUlidGenerator(...)   // obsolete classes
+new TimestampedGuidV7Generator(() => clock.UtcNow) / new TimestampedUlidGenerator(...)   // removed in 11.0
 
 // 11.0
 services.AddSingleton<TimeProvider>(myTimeProvider);   // or FakeTimeProvider in tests
@@ -537,6 +543,29 @@ parameter of `AuditInterceptor` still wins over `timeProvider` when both are pas
 `SaveChangesAsync()` still hard deletes. The request is cleared when a pooled context returns to the pool and whenever
 the container hands out a context, so it can never turn a `Remove()` of a later request into a hard delete.
 
+### GUID v7 package merge and removed timestamp overloads
+
+| API | 10.x | 11.0 |
+|---|---|---|
+| Package | `FS.EntityFramework.Library.GuidV7` | merged into `FS.EntityFramework.Library`; namespaces unchanged |
+| `WithGuidV7(Func<DateTimeOffset>)`, `WithGuidV7(Func<IServiceProvider, DateTimeOffset>)`, `TimestampedGuidV7Generator` | available | removed |
+| `WithUlid(Func<DateTimeOffset>)`, `WithUlid(Func<IServiceProvider, DateTimeOffset>)`, `TimestampedUlidGenerator` | available | removed |
+| Generator lifetime | scoped | singleton (a scoped `TimeProvider` is unsupported) |
+| `WithGuidV7(GuidV7Options)` | - | new; `new GuidV7Options { Monotonic = true }` |
+
+Migration: `dotnet remove package FS.EntityFramework.Library.GuidV7`, register a singleton `TimeProvider`
+(`services.AddSingleton<TimeProvider>(...)`, a `FakeTimeProvider` in tests) and call `WithGuidV7()` / `WithUlid()`.
+The old `Func` overloads were not obsolete in 10.x, so there is no deprecation period: a call like
+`.WithGuidV7(() => clock.UtcNow)` or `.WithUlid(sp => clock.UtcNow)` no longer compiles. `WithGuidV7` deliberately takes
+an options object rather than an `Action<GuidV7Options>`, so an old `Func` lambda cannot silently bind to it.
+
+Monotonic mode (`WithGuidV7(new GuidV7Options { Monotonic = true })`) keeps ids strictly increasing within one
+generator instance (one per container, not across processes or containers), also when the clock stands still or moves
+backwards. The counter (RFC 9562 method 1) is seeded randomly per millisecond, so at least 2048 ids per millisecond are
+guaranteed; beyond that the embedded timestamp moves ahead of the clock without waiting. On SQL Server,
+`uniqueidentifier` does not sort by GUID byte order, so the sequential benefit of v7 keys is limited there (see
+[providers](../providers.md#guid-ordering)).
+
 ### Smaller changes
 
 - `WithDetailedLogging()` registers `IDbContextLoggingConfiguration` as a singleton (was scoped).
@@ -545,8 +574,7 @@ the container hands out a context, so it can never turn a `Remove()` of a later 
 - `BaseRepository` include and paged queries honor `disableTracking: false`.
 - `UnitOfWork.ExecuteInTransactionAsync` surfaces the real commit failure.
 - `UnitOfWork.GetRepository<TRepository>()` scans for repository types (for the error message) only in DEBUG builds of the library.
-- `DomainEventDispatcher(null)`, the obsolete timestamped generators and the obsolete `WithGuidV7`/`WithUlid(Func...)`
-  overloads throw `ArgumentNullException` for `null` instead of failing later.
+- `DomainEventDispatcher(null)` throws `ArgumentNullException` for `null` instead of failing later.
 
 ## New in 11.0
 
@@ -567,3 +595,4 @@ the container hands out a context, so it can never turn a `Remove()` of a later 
 projections and metrics. Move the project to .NET 10 and update the packages. There are no detailed migration notes for
 this step; if something does not compile, please
 [open an issue](https://github.com/furkansarikaya/FS.EntityFramework.Library/issues).
+

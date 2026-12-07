@@ -11,6 +11,10 @@ public static class GuidV7EntityConfigurationExtensions
     /// <summary>
     /// Configures GUID V7 property for optimal sequential performance
     /// </summary>
+    /// <param name="builder">The entity type builder.</param>
+    /// <param name="propertyExpression">The GUID property to configure.</param>
+    /// <typeparam name="TEntity">The entity type.</typeparam>
+    /// <returns>The configured property builder.</returns>
     public static PropertyBuilder<Guid> ConfigureAsGuidV7<TEntity>(
         this EntityTypeBuilder<TEntity> builder,
         Expression<Func<TEntity, Guid>> propertyExpression) where TEntity : class
@@ -22,6 +26,10 @@ public static class GuidV7EntityConfigurationExtensions
     /// <summary>
     /// Configures nullable GUID V7 property
     /// </summary>
+    /// <param name="builder">The entity type builder.</param>
+    /// <param name="propertyExpression">The nullable GUID property to configure.</param>
+    /// <typeparam name="TEntity">The entity type.</typeparam>
+    /// <returns>The configured property builder.</returns>
     public static PropertyBuilder<Guid?> ConfigureAsGuidV7<TEntity>(
         this EntityTypeBuilder<TEntity> builder,
         Expression<Func<TEntity, Guid?>> propertyExpression) where TEntity : class

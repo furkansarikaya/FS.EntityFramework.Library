@@ -12,7 +12,6 @@ body:
       label: Package
       options:
         - FS.EntityFramework.Library
-        - FS.EntityFramework.Library.GuidV7
         - FS.EntityFramework.Library.UlidGenerator
         - FS.EntityFramework.Library.AspNetCore
     validations:

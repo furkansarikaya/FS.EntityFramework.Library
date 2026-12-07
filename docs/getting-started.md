@@ -23,7 +23,6 @@ dotnet add package Npgsql.EntityFrameworkCore.PostgreSQL     # or your provider
 |---|---|
 | `FS.EntityFramework.Library` | Always: repositories, unit of work, specifications, filtering, paging, audit, soft delete, domain events, metrics |
 | `FS.EntityFramework.Library.AspNetCore` | The audit user comes from `HttpContext.User` (`UsingHttpContext()`) |
-| `FS.EntityFramework.Library.GuidV7` | `Guid` keys should be time-ordered GUID v7 (`WithGuidV7()`) |
 | `FS.EntityFramework.Library.UlidGenerator` | Keys are ULIDs (`WithUlid()`, `ConfigureUlidEntities()`) |
 
 ## 2. Define an entity

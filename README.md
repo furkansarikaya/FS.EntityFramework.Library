@@ -19,9 +19,8 @@ configured with one fluent call.
 
 | Package | Purpose | Install |
 |---|---|---|
-| [FS.EntityFramework.Library](https://www.nuget.org/packages/FS.EntityFramework.Library/) | Core: repositories, unit of work, specifications, filtering, paging, audit, soft delete, domain events, metrics | `dotnet add package FS.EntityFramework.Library` |
+| [FS.EntityFramework.Library](https://www.nuget.org/packages/FS.EntityFramework.Library/) | Core: repositories, unit of work, specifications, filtering, paging, audit, soft delete, domain events, GUID v7 generation, metrics | `dotnet add package FS.EntityFramework.Library` |
 | [FS.EntityFramework.Library.AspNetCore](https://www.nuget.org/packages/FS.EntityFramework.Library.AspNetCore/) | `UsingHttpContext()`: audit user from the request's claims | `dotnet add package FS.EntityFramework.Library.AspNetCore` |
-| [FS.EntityFramework.Library.GuidV7](https://www.nuget.org/packages/FS.EntityFramework.Library.GuidV7/) | GUID v7 keys (`WithGuidV7()`) | `dotnet add package FS.EntityFramework.Library.GuidV7` |
 | [FS.EntityFramework.Library.UlidGenerator](https://www.nuget.org/packages/FS.EntityFramework.Library.UlidGenerator/) | ULID keys (`WithUlid()`) | `dotnet add package FS.EntityFramework.Library.UlidGenerator` |
 
 ## Quick start
