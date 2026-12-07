@@ -411,3 +411,13 @@ CHANGELOG-DRAFT.md
 # Local secrets
 .env
 .env.*
+
+# Operating system files
+.DS_Store
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Local scratch output of audit and proof runs
+.temp_files/
