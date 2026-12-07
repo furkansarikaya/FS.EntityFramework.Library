@@ -159,4 +159,13 @@ then already cascaded at `Remove()`, and the library repairs what the cascade di
 
 It cannot tell an explicit change to those dependents from the cascade, so such changes are discarded in that mode.
 
+The deferral on new instances uses an internal EF Core API (a replacement `IChangeTrackerFactory`, EF1001), so the
+core package accepts EF Core `[11.0.0, 12.0.0)` only. If an EF Core 11.x patch changes that API, contexts do not
+fail: the library creates EF Core's own change tracker (`Immediate` timing, so the repair mode above applies; pooled
+leases still get the deferral per lease) and logs one warning per process through your `ILoggerFactory` (category
+`FS.EntityFramework.Library.SoftDelete`). Update the library when you see it.
+
+Whether an `ISoftDelete` entity's principal is really deleted is decided by comparing key values with each key
+property's EF Core key comparer (full `DateTime` precision, value converters and composite keys included).
+
 Hard delete cascades as configured.

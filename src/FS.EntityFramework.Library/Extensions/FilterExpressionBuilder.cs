@@ -94,10 +94,18 @@ public static partial class FilterExpressionBuilder
     /// A field that is invalid, not allowed by <paramref name="options"/> or unknown never throws: its condition is
     /// <see langword="false"/>. An invalid operator throws <see cref="ArgumentException"/>.
     /// </remarks>
-    public static Expression<Func<T, bool>> BuildFilterExpression<T>(FilterModel filter, FilterOptions? options, IModel? model)
+    public static Expression<Func<T, bool>> BuildFilterExpression<T>(FilterModel filter, FilterOptions? options, IModel? model) =>
+        BuildFilterExpression<T>(filter, options, model, projectionMembers: null);
+
+    /// <summary>
+    /// <see cref="BuildFilterExpression{T}(FilterModel, FilterOptions?, IModel?)"/> with the members a projection
+    /// assigns (from the query, see <c>FilterPathResolver.FindProjectionMembers</c>).
+    /// </summary>
+    internal static Expression<Func<T, bool>> BuildFilterExpression<T>(FilterModel filter, FilterOptions? options, IModel? model,
+        IReadOnlySet<string>? projectionMembers)
     {
         ArgumentNullException.ThrowIfNull(filter);
-        var paths = new PathContext(options ?? FilterOptions.Default, model);
+        var paths = new PathContext(options ?? FilterOptions.Default, model, projectionMembers);
 
         // Parametre ifadesi oluştur (x => ...)
         var parameter = Expression.Parameter(typeof(T), "x");
@@ -166,7 +174,7 @@ public static partial class FilterExpressionBuilder
         var candidates = paths.Options.SearchableProperties
                          ?? typeof(T).GetProperties().Where(p => p.PropertyType == typeof(string)).Select(p => p.Name).ToList();
         var stringProperties = candidates
-            .Select(name => FilterPathResolver.Resolve(parameter, name, paths.Options, paths.Model))
+            .Select(name => FilterPathResolver.Resolve(parameter, name, paths.Options, paths.Model, paths.ProjectionMembers))
             .Where(access => access != null && access.Type == typeof(string))
             .DistinctBy(access => access!.ToString())
             .ToList();
@@ -247,7 +255,7 @@ public static partial class FilterExpressionBuilder
         }
 
         // Find the property: validated and resolved under the field-path policy (FilterOptions); never throws
-        var propertyExpression = FilterPathResolver.Resolve(parameter, filterItem.Field, paths.Options, paths.Model);
+        var propertyExpression = FilterPathResolver.Resolve(parameter, filterItem.Field, paths.Options, paths.Model, paths.ProjectionMembers);
 
         if (propertyExpression == null)
             return Expression.Constant(false); // Unknown property returns false (safe default)
@@ -321,7 +329,7 @@ public static partial class FilterExpressionBuilder
         (type.IsPrimitive && type != typeof(bool) && type != typeof(char) && type != typeof(IntPtr) && type != typeof(UIntPtr)) ||
         type.GetMethod("op_GreaterThan", BindingFlags.Public | BindingFlags.Static, [type, type]) != null;
 
-    private readonly record struct PathContext(FilterOptions Options, IModel? Model);
+    private readonly record struct PathContext(FilterOptions Options, IModel? Model, IReadOnlySet<string>? ProjectionMembers);
 
     /// <summary>
     /// A filter value as a captured variable (a field of a closure-like object) instead of a constant, so that EF Core

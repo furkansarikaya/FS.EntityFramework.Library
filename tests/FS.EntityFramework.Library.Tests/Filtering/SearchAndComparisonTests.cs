@@ -93,6 +93,32 @@ public sealed class SearchAndComparisonTests : IDisposable
         Assert.Equal(["Bob"], await anonymous.ApplyFilter(Where("Name", "eq", "Bob")).Select(r => r.Name).ToListAsync(Ct));
     }
 
+    public sealed record CustomerRecord(string Name, string? Email)
+    {
+        public string? Tag { get; init; }
+    }
+
+    [Fact]
+    public async Task Constructor_projections_use_only_the_members_the_projection_assigns()
+    {
+        // Regression (minor 3): EF Core cannot translate a member of a type built through its constructor
+        // (new CustomerRecord(c.Name, c.Email).Name), so search and filters threw with type names
+        var positional = _host.FreshContext().Customers.Select(c => new CustomerRecord(c.Name, c.Email));
+        var mixed = _host.FreshContext().Customers.Select(c => new CustomerRecord(c.Name, c.Email) { Tag = c.Name })
+            .Where(r => r.Tag != null).OrderBy(r => r.Tag);
+
+        // Constructor arguments are unknown fields: the search has nothing to search (term does not filter), a filter
+        // matches nothing, a sort is skipped
+        Assert.Equal(2, (await positional.ApplyFilter(new FilterModel { SearchTerm = "Ann" }).ToListAsync(Ct)).Count);
+        Assert.Empty(await positional.ApplyFilter(Where("Name", "eq", "Ann")).ToListAsync(Ct));
+        Assert.Equal(2, (await positional.ApplySort(new FilterModel { Sorts = [new SortItem("Name", SortDirection.Descending)] }).ToListAsync(Ct)).Count);
+
+        // A member set in the object initializer works, through Where/OrderBy after the Select
+        Assert.Equal(["Bob"], await mixed.ApplyFilter(new FilterModel { SearchTerm = "Bo" }).Select(r => r.Tag).ToListAsync(Ct));
+        Assert.Equal(["Ann"], await mixed.ApplyFilter(Where("Tag", "eq", "Ann")).Select(r => r.Tag).ToListAsync(Ct));
+        Assert.Empty(await mixed.ApplyFilter(Where("Email", "isnull", null)).ToListAsync(Ct));
+    }
+
     [Fact]
     public async Task The_search_term_is_one_parameter_for_every_property()
     {

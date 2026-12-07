@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore.ChangeTracking.Internal;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using FS.EntityFramework.Library.Tests.Specifications;
 using Microsoft.Extensions.Time.Testing;
 
@@ -212,20 +213,71 @@ public sealed class SoftDeleteCascadeTimingTests : IDisposable
         // FSChangeTrackerFactory replaces EF Core's internal IChangeTrackerFactory and calls an internal ChangeTracker
         // constructor. If an EF Core 11.x patch changes either, this fails with the reason (instead of a
         // MissingMethodException at the first ChangeTracker access in an application).
+        const string whatToDo =
+            "The EF Core version in use changed an internal API FS.EntityFramework.Library relies on (EF1001). Applications " +
+            "keep working: FSChangeTrackerFactory falls back to EF Core's change tracker (immediate cascade timing) and logs " +
+            "one warning. To fix: update FSChangeTrackerFactory.CreateDeferring (src/FS.EntityFramework.Library/" +
+            "Infrastructure/DbContextServiceScopes.cs) to the new constructor, adjust this test, and release a library patch; " +
+            "until then, pin Microsoft.EntityFrameworkCore to the last version that passes.";
         Type[] parameters = [typeof(DbContext), typeof(IStateManager), typeof(IChangeDetector), typeof(IModel), typeof(IEntityEntryGraphIterator)];
-        Assert.NotNull(typeof(ChangeTracker).GetConstructor(BindingFlags.Public | BindingFlags.Instance, parameters));
-        Assert.Equal([typeof(ICurrentDbContext), typeof(IStateManager), typeof(IChangeDetector), typeof(IModel), typeof(IEntityEntryGraphIterator)],
-            typeof(ChangeTrackerFactory).GetConstructors().Single().GetParameters().Select(p => p.ParameterType));
+        Assert.True(typeof(ChangeTracker).GetConstructor(BindingFlags.Public | BindingFlags.Instance, parameters) != null,
+            $"ChangeTracker no longer has the constructor ({string.Join(", ", parameters.Select(t => t.Name))}). {whatToDo}");
+        var factoryParameters = typeof(ChangeTrackerFactory).GetConstructors().Single().GetParameters().Select(p => p.ParameterType).ToArray();
+        Assert.True(factoryParameters.SequenceEqual([typeof(ICurrentDbContext), typeof(IStateManager), typeof(IChangeDetector), typeof(IModel), typeof(IEntityEntryGraphIterator)]),
+            $"EF Core's ChangeTrackerFactory now takes ({string.Join(", ", factoryParameters.Select(t => t.Name))}): the ChangeTracker " +
+            $"construction it mirrors probably changed. {whatToDo}");
 
         using var provider = Provider(s => s.AddDbContext<TestDbContext>(o => o.UseSqlite(_connection)));
         using var scope = provider.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
-        Assert.IsType<FSChangeTrackerFactory>(db.GetService<IChangeTrackerFactory>());
-        Assert.Equal(Deferred, Timing(db));
+        Assert.True(db.GetService<IChangeTrackerFactory>() is FSChangeTrackerFactory,
+            "EF Core no longer resolves the library's IChangeTrackerFactory replacement (registered in " +
+            $"FSContextOptionsExtension.ApplyServices). {whatToDo}");
+        Assert.True(Timing(db) == Deferred, $"The context's change tracker does not have the deferred cascade timing. {whatToDo}");
         // The tracker the library built works on the context's own state manager
         db.Products.Attach(new Product { Id = 42, Name = "p" });
         Assert.Equal(1, db.GetService<IStateManager>().Count);
         Assert.Single(db.ChangeTracker.Entries());
+    }
+
+    private sealed class WarningLog : ILoggerFactory, ILogger
+    {
+        public List<(LogLevel Level, string Message, Exception? Exception)> Entries { get; } = [];
+        public ILogger CreateLogger(string categoryName) => this;
+        public void AddProvider(ILoggerProvider provider) { }
+        public void Dispose() { }
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception), exception));
+    }
+
+    [Fact]
+    public void A_failing_internal_change_tracker_construction_falls_back_to_EF_Cores_tracker_with_one_warning()
+    {
+        // Nit: a changed internal EF Core constructor (an EF Core patch) made every context fail with
+        // MissingMethodException; the factory now falls back to EF Core's own tracker and warns once
+        using var provider = Provider(s => s.AddDbContext<TestDbContext>(o => o.UseSqlite(_connection)));
+        var log = new WarningLog();
+        var warned = new System.Runtime.CompilerServices.StrongBox<int>();
+        var trackers = new List<ChangeTracker>();
+        foreach (var _ in new[] { 1, 2 })
+        {
+            using var scope = provider.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            var factory = new FSChangeTrackerFactory(db.GetInfrastructure(), db.GetService<ICurrentDbContext>(), log,
+                _ => throw new MissingMethodException("ChangeTracker", ".ctor"), warned);
+            var tracker = factory.Create();
+            trackers.Add(tracker);
+            Assert.Equal((CascadeTiming.Immediate, CascadeTiming.Immediate), (tracker.CascadeDeleteTiming, tracker.DeleteOrphansTiming));
+            Assert.Same(db, tracker.Context);
+        }
+
+        var warning = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Warning, warning.Level);
+        Assert.IsType<MissingMethodException>(warning.Exception);
+        Assert.Contains("immediate cascade timing", warning.Message);
+        Assert.Contains(nameof(TestDbContext), warning.Message);
     }
 
     [Fact]

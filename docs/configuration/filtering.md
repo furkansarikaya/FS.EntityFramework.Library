@@ -35,10 +35,15 @@ SearchTerm  AND  Filters[0] AND Filters[1] ...  AND  (Group 1)  AND  (Group 2) .
   them with `FilterOptions.SearchableProperties` (see [Searchable properties](#searchable-properties)). If the
   allow-list names none of the entity's string properties, the search matches no rows (fails closed); without an
   allow-list, an entity with no string property is not filtered by the term.
-- Projections (`query.Select(x => new Dto { ... })`, anonymous types) in an EF Core query: only members the
-  projection assigns are used for search, filters and sorts (public setters, anonymous type members); computed
-  getters and `[NotMapped]` members match nothing. EF Core cannot translate members of a positional record built
-  with its constructor (`new Dto(x.A, x.B)`); project into an object initializer instead.
+- Projections in an EF Core query: the fields are the members the query's last `Select` assigns, read from that
+  `Select` (later `Where`/`OrderBy`/`Skip`/`Take` keep them): object initializer members (`new Dto { A = x.A }`) and
+  anonymous type members. Members passed only to a constructor (`new Dto(x.A, x.B)`, positional records) are unknown
+  fields, because EF Core cannot translate them back: a filter on one matches nothing, a sort on one is skipped and
+  the search does not use it (a search with no searchable member does not filter, as for an entity without string
+  properties). Computed getters and `[NotMapped]` members match nothing. Nothing throws. To filter a positional
+  record, set the members in an object initializer (`new Dto(x.A, x.B) { C = x.C }` uses `C`) or filter before the
+  `Select`. When the element type does not come from a `Select` in the query, members with a public setter (or of an
+  anonymous type) are used.
 - `Filters`: combined with AND.
 - `FilterGroups`: each group combines its filters with its `Logic` (`FilterLogic.And` / `FilterLogic.Or`); groups are
   ANDed with the rest.

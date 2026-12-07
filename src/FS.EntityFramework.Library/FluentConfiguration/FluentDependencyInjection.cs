@@ -118,10 +118,15 @@ public static class FluentDependencyInjection
                 "Register it with AddDbContext<T>() or AddDbContextPool<T>() before calling AddFSEntityFramework<T>().Build().");
         }
 
+        // The context type whose options EF Core builds: TContext itself, or the implementation type of
+        // AddDbContext<TContext, TImplementation>() / AddDbContextPool<TContext, TImplementation>() (EF Core then builds
+        // DbContextOptions<TImplementation> and applies only IDbContextOptionsConfiguration<TImplementation>)
+        var optionsContextType = FindOptionsContextType(services, dbContextType);
+
         // Options: interceptor bridge + state reset + ID generation, applied by EF Core for every way the options are
         // built. A second Build() replaces the library's configuration in place instead of adding another one.
-        var configurationType = typeof(FSDbContextOptionsConfiguration<>).MakeGenericType(dbContextType);
-        var optionsConfigurationType = typeof(IDbContextOptionsConfiguration<>).MakeGenericType(dbContextType);
+        var configurationType = typeof(FSDbContextOptionsConfiguration<>).MakeGenericType(optionsContextType);
+        var optionsConfigurationType = typeof(IDbContextOptionsConfiguration<>).MakeGenericType(optionsContextType);
         var configuration = new ServiceDescriptor(
             optionsConfigurationType,
             Activator.CreateInstance(configurationType, GetGeneratedKeyTypes(services), GetLoggingLifetime(services),
@@ -136,12 +141,57 @@ public static class FluentDependencyInjection
         services.TryAddTransient<DbContextScopeTracker>();
 
         // Pooled registrations restore EF Core's snapshot of the cascade timing on every lease: the deferral is set
-        // again per lease (the registration wrapper below and the pooled IDbContextFactory)
-        var deferPerLease = ConvertsSoftDeletes(services) && IsPooled(services, dbContextType);
+        // again per lease (the registration wrappers below and the pooled IDbContextFactory)
+        var deferPerLease = ConvertsSoftDeletes(services) && IsPooled(services, optionsContextType);
         if (deferPerLease)
-            DecoratePooledFactory(services, dbContextType);
+            DecoratePooledFactory(services, optionsContextType);
 
-        // Context: same registration (lifetime, pooling, activation), plus the scope that resolved it. Wrapped once.
+        // Context: same registration (lifetime, pooling, activation), plus the scope that resolved it. With a separate
+        // implementation type its own registration (EF Core adds one) is wrapped too, so resolving either type works.
+        WrapContextRegistration(services, existingRegistration, optionsContextType, deferPerLease);
+        if (optionsContextType != dbContextType &&
+            services.LastOrDefault(x => x.ServiceType == optionsContextType && !x.IsKeyedService) is { } implementationRegistration)
+            WrapContextRegistration(services, implementationRegistration, optionsContextType, deferPerLease);
+    }
+
+    /// <summary>
+    /// The context type of the <c>DbContextOptions&lt;T&gt;</c> the container builds for <paramref name="contextType"/>:
+    /// the type itself when its options are registered, otherwise the one registered subtype (the implementation type
+    /// of <c>AddDbContext&lt;TContext, TImplementation&gt;()</c> or <c>AddDbContextPool&lt;TContext, TImplementation&gt;()</c>).
+    /// Without registered options (a context created by an application factory) the type itself; resolving it is then
+    /// verified (<see cref="EnsureLibraryOptionsApplied"/>).
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Several subtypes have registered options.</exception>
+    private static Type FindOptionsContextType(IServiceCollection services, Type contextType)
+    {
+        bool IsOptionsOf(ServiceDescriptor d, Type t) => !d.IsKeyedService && d.ServiceType.IsGenericType &&
+            d.ServiceType.GetGenericTypeDefinition() == typeof(DbContextOptions<>) && d.ServiceType.GenericTypeArguments[0] == t;
+
+        if (services.Any(d => IsOptionsOf(d, contextType)))
+            return contextType;
+
+        var candidates = services
+            .Where(d => !d.IsKeyedService && d.ServiceType.IsGenericType && d.ServiceType.GetGenericTypeDefinition() == typeof(DbContextOptions<>))
+            .Select(d => d.ServiceType.GenericTypeArguments[0])
+            .Where(t => t != contextType && contextType.IsAssignableFrom(t))
+            .Distinct()
+            .ToList();
+
+        return candidates.Count switch
+        {
+            0 => contextType,
+            1 => candidates[0],
+            _ => throw new InvalidOperationException(
+                $"{contextType.Name} has several registered implementation types ({string.Join(", ", candidates.Select(t => t.Name))}), " +
+                $"so FS.EntityFramework.Library cannot tell whose options to configure. Call AddFSEntityFramework<T>() for the " +
+                "implementation type you resolve, or register the context with a single type argument.")
+        };
+    }
+
+    /// <summary>Wraps one context registration with <see cref="ContextRegistrationWrapper"/>. Idempotent.</summary>
+    private static void WrapContextRegistration(IServiceCollection services, ServiceDescriptor existingRegistration, Type optionsContextType, bool deferPerLease)
+    {
+        var contextType = existingRegistration.ServiceType;
         if (existingRegistration.ImplementationFactory?.Target is ContextRegistrationWrapper registered)
         {
             registered.DeferCascades = deferPerLease;
@@ -153,14 +203,15 @@ public static class FluentDependencyInjection
         if (existingRegistration.ImplementationType != null)
         {
             // Keep the container's own activation (and ValidateOnBuild) through a keyed inner registration
-            services.Add(new ServiceDescriptor(dbContextType, InnerRegistrationKey, existingRegistration.ImplementationType, existingRegistration.Lifetime));
-            wrapper = new ContextRegistrationWrapper(sp => sp.GetRequiredKeyedService(dbContextType, InnerRegistrationKey), existingRegistration.Lifetime,
+            services.Add(new ServiceDescriptor(contextType, InnerRegistrationKey, existingRegistration.ImplementationType, existingRegistration.Lifetime));
+            wrapper = new ContextRegistrationWrapper(sp => sp.GetRequiredKeyedService(contextType, InnerRegistrationKey), existingRegistration.Lifetime,
                 verifyOptions: !AlwaysReceivesContainerOptions(existingRegistration.ImplementationType) ||
-                               !ContainerOptionsAreBuiltByEfCore(services, dbContextType));
+                               !ContainerOptionsAreBuiltByEfCore(services, optionsContextType));
         }
         else if (existingRegistration.ImplementationFactory != null)
         {
-            // EF Core's own factories (pool lease, IDbContextFactory) use the container's options
+            // EF Core's own factories (pool lease, IDbContextFactory, the implementation type's alias) use the
+            // container's options
             var factory = existingRegistration.ImplementationFactory;
             wrapper = new ContextRegistrationWrapper(factory, existingRegistration.Lifetime,
                 verifyOptions: factory.Method.DeclaringType?.Assembly != typeof(DbContext).Assembly);
@@ -172,7 +223,7 @@ public static class FluentDependencyInjection
         }
 
         wrapper.DeferCascades = deferPerLease;
-        services[index] = new ServiceDescriptor(dbContextType, wrapper.Create, existingRegistration.Lifetime);
+        services[index] = new ServiceDescriptor(contextType, wrapper.Create, existingRegistration.Lifetime);
     }
 
     /// <summary>

@@ -98,7 +98,10 @@ registration wrapper and a decorated pooled `IDbContextFactory<T>` set the timin
 The conversion runs in `SavingChanges` before EF Core cascades, then calls `CascadeChanges()` for real deletes; each
 entry is converted at most once, and an `ISoftDelete` entry whose principal is really deleted stays Deleted (else the
 loop never ends). Nothing below a soft-deleted entity changes. With `Immediate` timing a fallback repairs cascades.
-`SoftDeleteCascadeTimingTests` guards the internal EF Core API (constructor canary) and the loop (`Timeout`). `WithInterceptor<T>()` rejects
+`SoftDeleteCascadeTimingTests` guards the internal EF Core API (constructor canary) and the loop (`Timeout`); if the
+internal construction fails at runtime, `FSChangeTrackerFactory` falls back to EF Core's factory (`Immediate`) and warns
+once. The EF Core reference is `[11.0.0, 12.0.0)`. Principal keys are compared with `GetKeyValueComparer()`. `Build()`
+configures the implementation type's options for `AddDbContext<TContext, TImplementation>()`/`AddDbContextPool<,>()`. `WithInterceptor<T>()` rejects
 library types.
 
 **Key generation (`ValueGeneration/`).** `IdGenerationConvention` marks single-column, non-integer `BaseEntity<TKey>`

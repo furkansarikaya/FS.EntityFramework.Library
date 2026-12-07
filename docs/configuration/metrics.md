@@ -23,7 +23,7 @@ services.AddOpenTelemetry()
 | `unitofwork.savechanges` | counter | | `status` (`success`/`failure`) | `UnitOfWork` |
 | `unitofwork.transactions` | counter | | `type` (`begin`/`commit`/`rollback`) | `UnitOfWork` (also the rollback on `Dispose()` of an open transaction) |
 | `unitofwork.cache.hits` / `unitofwork.cache.misses` | counter | | | `UnitOfWork.GetRepository` |
-| `interceptor.audit.entities` | counter | | `state` (`added`/`modified`/`deleted`) | audit interceptor |
+| `interceptor.audit.entities` | counter | | `state` (`added`/`modified`/`deleted`) | audit interceptor (`deleted`: entities soft-deleted by the save; an `ISoftDelete` entity that ends up hard-deleted with its principal is not counted) |
 | `interceptor.idgeneration.generated` | counter | | `key_type` | key generation (on `Add()` and at save) |
 | `events.dispatched` | counter | | `event_type` | `DomainEventDispatcher` |
 | `events.handler.errors` | counter | | `event_type`, `handler_type` | `DomainEventDispatcher` |

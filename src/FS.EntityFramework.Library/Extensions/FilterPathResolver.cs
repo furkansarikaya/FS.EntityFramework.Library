@@ -24,7 +24,16 @@ internal static partial class FilterPathResolver
     [GeneratedRegex(@"^(?<segment>[\p{L}_][\p{L}\p{Nd}_]*)(?:\.(?<segment>[\p{L}_][\p{L}\p{Nd}_]*))*$", RegexOptions.CultureInvariant)]
     private static partial Regex FieldPathRegex();
 
-    internal static MemberExpression? Resolve(Expression instance, string? path, FilterOptions options, IModel? model)
+    /// <param name="instance">The parameter or member the path starts from.</param>
+    /// <param name="path">The field path.</param>
+    /// <param name="options">The field-path policy.</param>
+    /// <param name="model">The EF Core model of the query, or <see langword="null"/> (in-memory).</param>
+    /// <param name="projectionMembers">
+    /// For an EF Core query over a projection (an element type that is not mapped), the members its last <c>Select</c>
+    /// assigns (<see cref="FindProjectionMembers"/>); <see langword="null"/> when unknown.
+    /// </param>
+    internal static MemberExpression? Resolve(Expression instance, string? path, FilterOptions options, IModel? model,
+        IReadOnlySet<string>? projectionMembers = null)
     {
         if (string.IsNullOrEmpty(path) || path.Length > MaxPathLength)
             return null;
@@ -51,7 +60,8 @@ internal static partial class FilterPathResolver
             // An EF Core query over a type that is not mapped (a DTO projection): only members a projection assigns
             // (a public setter in an object initializer, or an anonymous type's members) translate; a computed getter or
             // a [NotMapped] member would make EF Core throw with type names
-            if (model != null && mapped == null && !IsProjectionMember(property))
+            if (model != null && mapped == null &&
+                (projectionMembers != null ? !projectionMembers.Contains(property.Name) || IsNotMapped(property) : !IsProjectionMember(property)))
                 return null;
 
             if (mapped != null)
@@ -97,8 +107,48 @@ internal static partial class FilterPathResolver
         return property is { CanRead: true } && property.GetIndexParameters().Length == 0 ? property : null;
     }
 
+    private static bool IsNotMapped(PropertyInfo property) =>
+        property.GetCustomAttribute<System.ComponentModel.DataAnnotations.Schema.NotMappedAttribute>() != null;
+
+    /// <summary>
+    /// The members the last <c>Select</c> of <paramref name="query"/> assigns, when its element type is a projection:
+    /// object initializer bindings (<c>new Dto { A = ... }</c>) and anonymous type members. A type built only through
+    /// its constructor (<c>new Dto(a, b)</c>, positional records) assigns no member EF Core can translate back: empty.
+    /// <see langword="null"/> when the query has no such <c>Select</c> (the element type comes from elsewhere).
+    /// </summary>
+    internal static IReadOnlySet<string>? FindProjectionMembers(IQueryable query)
+    {
+        var current = query.Expression;
+        while (current is MethodCallExpression call && call.Method.DeclaringType == typeof(Queryable) && call.Arguments.Count > 0)
+        {
+            if (call.Method.Name == nameof(Queryable.Select) && call.Arguments.Count == 2 &&
+                StripQuotes(call.Arguments[1]) is LambdaExpression { Parameters.Count: 1 } selector &&
+                selector.ReturnType == query.ElementType)
+            {
+                return selector.Body switch
+                {
+                    MemberInitExpression init => init.Bindings.OfType<MemberAssignment>().Select(b => b.Member.Name)
+                        .Concat(init.NewExpression.Members?.Select(m => m.Name) ?? [])
+                        .ToHashSet(StringComparer.Ordinal),
+                    NewExpression created => (created.Members?.Select(m => m.Name) ?? []).ToHashSet(StringComparer.Ordinal),
+                    _ => null
+                };
+            }
+
+            // Operators that keep the element type (Where, OrderBy, Skip, Take, Distinct, ...)
+            if (!call.Type.IsGenericType || call.Type.GenericTypeArguments[0] != query.ElementType)
+                return null;
+            current = call.Arguments[0];
+        }
+
+        return null;
+    }
+
+    private static Expression StripQuotes(Expression expression) =>
+        expression is UnaryExpression { NodeType: ExpressionType.Quote } quote ? quote.Operand : expression;
+
     private static bool IsProjectionMember(PropertyInfo property) =>
-        property.GetCustomAttribute<System.ComponentModel.DataAnnotations.Schema.NotMappedAttribute>() == null &&
+        !IsNotMapped(property) &&
         (property.SetMethod is { IsPublic: true } || IsAnonymousType(property.DeclaringType!));
 
     private static bool IsAnonymousType(Type type) =>

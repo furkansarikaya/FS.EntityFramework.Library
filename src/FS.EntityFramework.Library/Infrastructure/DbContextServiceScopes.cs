@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.ChangeTracking.Internal;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 
 namespace FS.EntityFramework.Library.Infrastructure;
 
@@ -306,16 +307,71 @@ internal sealed class CascadeDeferringDbContextFactory<TContext>(IDbContextFacto
     }
 }
 
-internal sealed class FSChangeTrackerFactory(
-    ICurrentDbContext currentContext,
-    IStateManager stateManager,
-    IChangeDetector changeDetector,
-    Microsoft.EntityFrameworkCore.Metadata.IModel model,
-    IEntityEntryGraphIterator graphIterator) : IChangeTrackerFactory
+internal sealed class FSChangeTrackerFactory : IChangeTrackerFactory
 {
+    private static readonly StrongBox<int> ProcessWarning = new();
+
+    private readonly IServiceProvider _services;
+    private readonly ICurrentDbContext _currentContext;
+    private readonly ILoggerFactory _loggerFactory;
+    private readonly Func<IServiceProvider, ChangeTracker> _createDeferring;
+    private readonly StrongBox<int> _warned;
+
+    /// <summary>Created by EF Core's internal service provider (scoped).</summary>
+    public FSChangeTrackerFactory(IServiceProvider services, ICurrentDbContext currentContext, ILoggerFactory loggerFactory)
+        : this(services, currentContext, loggerFactory, CreateDeferring, ProcessWarning)
+    {
+    }
+
+    /// <summary>For tests: the deferring construction and the warn-once flag are given.</summary>
+    internal FSChangeTrackerFactory(IServiceProvider services, ICurrentDbContext currentContext, ILoggerFactory loggerFactory,
+        Func<IServiceProvider, ChangeTracker> createDeferring, StrongBox<int> warned)
+    {
+        _services = services;
+        _currentContext = currentContext;
+        _loggerFactory = loggerFactory;
+        _createDeferring = createDeferring;
+        _warned = warned;
+    }
+
     /// <inheritdoc />
-    public ChangeTracker Create() =>
-        new(currentContext.Context, stateManager, changeDetector, model, graphIterator)
+    /// <remarks>
+    /// When the internal <see cref="ChangeTracker"/> construction fails (an EF Core patch changed it, for example a
+    /// <see cref="MissingMethodException"/>), EF Core's own factory creates the tracker (Immediate cascade timing: the
+    /// library's fallback path) and one warning is logged per process instead of failing every context.
+    /// </remarks>
+    public ChangeTracker Create()
+    {
+        try
+        {
+            return _createDeferring(_services);
+        }
+        catch (Exception exception) when (exception is MissingMethodException or MissingMemberException or TypeLoadException
+                                              or InvalidOperationException or InvalidCastException)
+        {
+            if (Interlocked.Exchange(ref _warned.Value, 1) == 0)
+            {
+                _loggerFactory.CreateLogger("FS.EntityFramework.Library.SoftDelete").LogWarning(exception,
+                    "FS.EntityFramework.Library could not create the EF Core change tracker with deferred cascade timing " +
+                    "(the internal EF Core API it uses changed: {Message}). Falling back to EF Core's change tracker with " +
+                    "immediate cascade timing for {ContextType}: soft delete keeps working through its immediate-timing path. " +
+                    "Update FS.EntityFramework.Library to a version built for this EF Core version.",
+                    exception.Message, _currentContext.Context.GetType().Name);
+            }
+
+            return ActivatorUtilities.CreateInstance<ChangeTrackerFactory>(_services).Create();
+        }
+    }
+
+    /// <summary>
+    /// The deferring construction, in its own non-inlined method so that a changed EF Core constructor fails here
+    /// (when this method is compiled) and not in <see cref="Create"/>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ChangeTracker CreateDeferring(IServiceProvider services) =>
+        new(services.GetRequiredService<ICurrentDbContext>().Context, services.GetRequiredService<IStateManager>(),
+            services.GetRequiredService<IChangeDetector>(), services.GetRequiredService<Microsoft.EntityFrameworkCore.Metadata.IModel>(),
+            services.GetRequiredService<IEntityEntryGraphIterator>())
         {
             CascadeDeleteTiming = CascadeTiming.OnSaveChanges,
             DeleteOrphansTiming = CascadeTiming.OnSaveChanges

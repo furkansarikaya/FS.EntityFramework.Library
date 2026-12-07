@@ -192,12 +192,16 @@ All four packages are released together as 11.0.0:
   (`dotnet ef dbcontext optimize`) can reference the library's value generator.
 - `AuditInterceptor.SavedChanges`/`SavedChangesAsync` overrides (end a hard delete request only after a successful save).
 - Support for every context registration style after `Build()`: `AddDbContext`, `AddDbContextPool`,
-  `AddDbContextFactory`, `AddPooledDbContextFactory`, any lifetime, under `ValidateScopes` and `ValidateOnBuild`.
+  `AddDbContextFactory`, `AddPooledDbContextFactory`, any lifetime, under `ValidateScopes` and `ValidateOnBuild`;
+  also `AddDbContext<TContext, TImplementation>()` and `AddDbContextPool<TContext, TImplementation>()` (the library
+  configures `DbContextOptions<TImplementation>`; several implementation types of one context type throw at `Build()`).
 
 ### Changed
 
-- Built on EF Core 11.0.0; the core package references only `Microsoft.EntityFrameworkCore` and stays database-provider
-  agnostic.
+- Built on EF Core 11.0.0; the core package references only `Microsoft.EntityFrameworkCore` (version range
+  `[11.0.0, 12.0.0)`, because the soft delete cascade deferral uses an internal EF Core API) and stays database-provider
+  agnostic. If an EF Core 11.x patch changes that API, the library falls back to EF Core's change tracker (`Immediate`
+  timing, repair mode) and logs one warning instead of failing.
 - `Build()` no longer creates the context. It registers an `IDbContextOptionsConfiguration<TContext>` that adds one
   library interceptor (once, after interceptors added in the options action and before those added in
   `OnConfiguring`) and the ID-generation convention, and wraps the existing context registration to record the DI scope
@@ -249,6 +253,9 @@ SQL Server) and covered by a regression test:
 
 - `AddFSEntityFramework<T>().Build()` replaced the context registration with its own factory, which silently turned
   `AddDbContextPool` into an unpooled context.
+- With `AddDbContextPool<TContext, TImplementation>()` the library was never applied (soft deletes became physical
+  deletes, no audit); `AddDbContext<TContext, TImplementation>()` threw a misleading "options did not come from the
+  service container" error.
 - `IDbContextFactory<T>`-created and singleton contexts got no audit, no domain events and no library key generation
   (Ulid keys could not be inserted); a singleton context under `ValidateScopes` failed with "Cannot resolve scoped
   service from root provider".
@@ -293,6 +300,8 @@ SQL Server) and covered by a regression test:
 - Cursor paging with a value-type cursor had no first page: `afterCursor: 0` is "after 0", so `HasPrevious` was
   `true` on the first page and a descending first page was empty (use the new nullable overloads).
 - A computed or `[NotMapped]` string property made every `SearchTerm` query on the entity throw.
+- Search, filters and sorts on a projection built through a constructor (positional records) threw a translation
+  exception with type names; constructor-only members are now unknown fields (see the filtering docs).
 - `gt`/`lt` on an enum, string or bool threw an exception naming the types.
 - `WithAudit().WithInterceptor<AuditInterceptor>()` replaced the audit registration and broke every save.
 - A singleton `WithInterceptor<T>()` registered for a base context type did not apply to derived contexts (scoped

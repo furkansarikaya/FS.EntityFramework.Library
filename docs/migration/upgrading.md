@@ -184,7 +184,10 @@ services.AddFSEntityFramework<AppDbContext>()
 ```
 
 `gt`/`gte`/`lt`/`lte` on a type without ordering (`string`, `bool`, a struct without operators) now match nothing
-instead of throwing an exception with type names; enums compare by their underlying value.
+instead of throwing an exception with type names; enums compare by their underlying value. On a projection
+(`Select`), only the members the `Select` assigns in an object initializer or anonymous type are fields; members passed
+only to a constructor (positional records) are unknown fields instead of throwing a translation exception (see
+[Filtering](../configuration/filtering.md)).
 
 What to do: set `SearchableProperties` for entities whose string columns must not be searchable by clients.
 
@@ -392,6 +395,10 @@ explicitly. If code inspects cascade states before saving, call `ChangeTracker.C
 repairs what EF Core cascaded from a soft-deleted entity after the fact: direct `ISoftDelete` dependents are
 soft-deleted with it, other dependents are restored; it cannot tell an explicit change to those dependents from the
 cascade, so such changes are discarded.
+
+The core package now references EF Core `[11.0.0, 12.0.0)`. The deferral uses an internal EF Core API; should an
+11.x patch change it, the library falls back to the repair mode above and logs one warning (see
+[Soft delete](../configuration/soft-delete.md#dependents-of-a-soft-deleted-principal)).
 
 ### Disposing a unit of work leaves the context alone
 

@@ -2,6 +2,7 @@ using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Extensions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace FS.EntityFramework.Library.Interceptors;
 
@@ -68,7 +69,7 @@ internal static class SoftDeleteConversion
         // First pass: what the application removed itself (nothing has cascaded yet). Later passes: what the cascade
         // deleted, except dependents of a really deleted principal.
         var converted = new HashSet<object>(ReferenceEqualityComparer.Instance);
-        var count = 0;
+        var convertedEntries = new List<EntityEntry<ISoftDelete>>();
         var explicitPass = true;
         while (true)
         {
@@ -78,15 +79,19 @@ internal static class SoftDeleteConversion
                 var principals = new DeletedPrincipals(context);
                 deleted.RemoveAll(principals.IsDependentOfDeletedPrincipal);
                 if (deleted.Count == 0)
-                    return count;
+                {
+                    // An entity converted in the explicit pass whose principal is really deleted was cascaded to
+                    // Deleted again and is hard-deleted: it is not counted as soft-deleted
+                    return convertedEntries.Count(e => e.State != EntityState.Deleted);
+                }
             }
 
             foreach (var entry in deleted)
             {
                 SoftDelete(entry, now, currentUser);
                 converted.Add(entry.Entity);
+                convertedEntries.Add(entry);
             }
-            count += deleted.Count;
             explicitPass = false;
 
             // Cascade what is really deleted and delete orphans now (EF Core would do it at save time anyway); the
@@ -97,13 +102,14 @@ internal static class SoftDeleteConversion
 
     /// <summary>
     /// The Deleted entries of a context, indexed by key values per key on first use, to find whether an entry's
-    /// principal (through any of its foreign keys, by original value) is being deleted.
+    /// principal (through any of its foreign keys, by original value) is being deleted. Key values are compared with
+    /// the key properties' key comparers (typed: full DateTime precision, value converters, custom comparers).
     /// </summary>
     private sealed class DeletedPrincipals(DbContext context)
     {
         private readonly List<EntityEntry> _deleted =
             context.ChangeTracker.Entries().Where(e => e.State == EntityState.Deleted).ToList();
-        private readonly Dictionary<Microsoft.EntityFrameworkCore.Metadata.IKey, HashSet<string>> _byKey = [];
+        private readonly Dictionary<IKey, HashSet<object?[]>> _byKey = [];
 
         public bool IsDependentOfDeletedPrincipal(EntityEntry<ISoftDelete> entry)
         {
@@ -112,31 +118,57 @@ internal static class SoftDeleteConversion
                 var values = foreignKey.Properties.Select(p => entry.Property(p).OriginalValue).ToArray();
                 if (values.Any(v => v == null))
                     continue;
-                if (Index(foreignKey.PrincipalKey).Contains(Format(values)))
+                if (Index(foreignKey.PrincipalKey).Contains(values))
                     return true;
             }
             return false;
         }
 
-        private HashSet<string> Index(Microsoft.EntityFrameworkCore.Metadata.IKey key)
+        private HashSet<object?[]> Index(IKey key)
         {
             if (_byKey.TryGetValue(key, out var set))
                 return set;
-            set = _deleted.Where(e => key.DeclaringEntityType.IsAssignableFrom(e.Metadata))
-                .Select(e => Format(key.Properties.Select(p => e.Property(p).OriginalValue).ToArray()))
-                .ToHashSet(StringComparer.Ordinal);
+            set = new HashSet<object?[]>(
+                _deleted.Where(e => key.DeclaringEntityType.IsAssignableFrom(e.Metadata))
+                    .Select(e => key.Properties.Select(p => e.Property(p).OriginalValue).ToArray()),
+                new KeyValuesComparer(key));
             _byKey[key] = set;
             return set;
         }
+    }
 
-        // Unambiguous, culture-independent key text: type-tagged invariant values, length-prefixed
-        private static string Format(object?[] values) => string.Join("|", values.Select(v =>
+    /// <summary>Compares key value tuples with each key property's key value comparer.</summary>
+    private sealed class KeyValuesComparer(IKey key) : IEqualityComparer<object?[]>
+    {
+        private readonly Microsoft.EntityFrameworkCore.ChangeTracking.ValueComparer[] _comparers =
+            key.Properties.Select(p => p.GetKeyValueComparer()).ToArray();
+
+        public bool Equals(object?[]? x, object?[]? y)
         {
-            var text = v is byte[] bytes
-                ? Convert.ToBase64String(bytes)
-                : Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture) ?? "";
-            return $"{v?.GetType().Name}:{text.Length}:{text}";
-        }));
+            if (x == null || y == null || x.Length != _comparers.Length || y.Length != _comparers.Length)
+                return ReferenceEquals(x, y);
+            for (var i = 0; i < _comparers.Length; i++)
+            {
+                if (x[i] == null || y[i] == null)
+                {
+                    if (x[i] != null || y[i] != null)
+                        return false;
+                }
+                else if (!_comparers[i].Equals(x[i], y[i]))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        public int GetHashCode(object?[] values)
+        {
+            var hash = new HashCode();
+            for (var i = 0; i < values.Length && i < _comparers.Length; i++)
+                hash.Add(values[i] == null ? 0 : _comparers[i].GetHashCode(values[i]!));
+            return hash.ToHashCode();
+        }
     }
 
     private static List<EntityEntry<ISoftDelete>> DeletedSoftDeletableEntries(DbContext context) =>

@@ -72,6 +72,13 @@ services.AddFSEntityFramework<AppDbContext>()
 
 `Build()` never creates your context. It finds the last registration of `TContext` and:
 
+0. **Finds whose options EF Core builds.** Usually `DbContextOptions<TContext>`. With
+   `AddDbContext<TContext, TImplementation>()` or `AddDbContextPool<TContext, TImplementation>()` EF Core builds
+   `DbContextOptions<TImplementation>` only, so the library configures those options, detects pooling on
+   `TImplementation`, and wraps both the `TContext` and the `TImplementation` registrations. If several implementation
+   types of `TContext` are registered, `Build()` throws `InvalidOperationException`: call
+   `AddFSEntityFramework<TImplementation>()` for the type you resolve.
+
 1. **Adds the library to the context options.** It registers an EF Core `IDbContextOptionsConfiguration<TContext>`,
    which EF Core applies when it builds the options for `AddDbContext`, `AddDbContextPool`, `AddDbContextFactory` and
    `AddPooledDbContextFactory` alike. It adds one stateless interceptor (the "bridge") and, when ID generation is

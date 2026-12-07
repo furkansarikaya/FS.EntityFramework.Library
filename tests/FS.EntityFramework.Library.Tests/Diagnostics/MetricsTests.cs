@@ -71,6 +71,27 @@ public sealed class MetricsTests : IDisposable
     }
 
     [Fact]
+    public async Task Soft_delete_metric_does_not_count_entities_that_end_up_hard_deleted()
+    {
+        // Nit: a LineRemark (ISoftDelete) removed explicitly together with its plain OrderLine is converted in the
+        // explicit pass, then cascaded to Deleted again by the line and hard-deleted; it was counted as soft-deleted
+        var db = _host.Db;
+        FS.EntityFramework.Library.Tests.Specifications.DomainRepositoryTests.SeedOrders(db);
+        var line = await db.OrderLines.OrderBy(l => l.Id).FirstAsync(Ct);
+        line.Remarks.Add(new LineRemark { Text = "r" });
+        await db.SaveChangesAsync(Ct);
+        var order = await db.Orders.SingleAsync(o => o.Id == line.OrderId, Ct);
+
+        db.Remove(line.Remarks[0]);
+        db.Remove(line);
+        db.Remove(order);
+        await db.SaveChangesAsync(Ct);
+
+        Assert.Equal(1, _metrics.Sum("interceptor.audit.entities", ("state", "deleted"))); // the order only
+        Assert.Equal(0, await _host.FreshContext().Set<LineRemark>().IgnoreQueryFilters().CountAsync(Ct));
+    }
+
+    [Fact]
     public async Task Failures_are_counted_as_failures_and_errors()
     {
         var unitOfWork = _host.UnitOfWork;
