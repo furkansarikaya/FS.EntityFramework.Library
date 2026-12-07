@@ -119,6 +119,70 @@ public sealed class SearchAndComparisonTests : IDisposable
         Assert.Empty(await mixed.ApplyFilter(Where("Email", "isnull", null)).ToListAsync(Ct));
     }
 
+    public static TheoryData<string> EfOperators => ["AsNoTracking", "TagWith", "IgnoreQueryFilters", "AsSplitQuery", "AsNoTrackingWithIdentityResolution"];
+
+    private static IQueryable<TRow> WithEfOperator<TRow>(IQueryable<TRow> query, string op) where TRow : class => op switch
+    {
+        "AsNoTracking" => query.AsNoTracking(),
+        "TagWith" => query.TagWith("t"),
+        "IgnoreQueryFilters" => query.IgnoreQueryFilters(),
+        "AsSplitQuery" => query.AsSplitQuery(),
+        _ => query.AsNoTrackingWithIdentityResolution()
+    };
+
+    [Theory]
+    [MemberData(nameof(EfOperators))]
+    public async Task Projections_followed_by_EF_Core_operators_never_throw(string op)
+    {
+        // Regression (final review): the projection was found only through Queryable operators, so an EF Core operator
+        // after the Select (AsNoTracking, TagWith, ...) hid it, the setter rule applied and constructor members threw
+        var positional = WithEfOperator(_host.FreshContext().Customers.Select(c => new CustomerRecord(c.Name, c.Email)), op);
+        var mixed = WithEfOperator(_host.FreshContext().Customers.Select(c => new CustomerRecord(c.Name, c.Email) { Tag = c.Name }), op);
+        var rows = WithEfOperator(_host.FreshContext().Customers.Select(c => new CustomerRow { Name = c.Name, Email = c.Email }), op);
+
+        Assert.Equal(2, (await positional.ApplyFilter(new FilterModel { SearchTerm = "Ann" }).ToListAsync(Ct)).Count);
+        Assert.Empty(await positional.ApplyFilter(Where("Name", "eq", "Ann")).ToListAsync(Ct));
+        Assert.Equal(2, (await positional.ApplySort(new FilterModel { Sorts = [new SortItem("Email", SortDirection.Ascending)] }).ToListAsync(Ct)).Count);
+        Assert.Empty(await mixed.ApplyFilter(Where("Name", "eq", "Ann")).ToListAsync(Ct));
+        Assert.Equal(["Ann"], await mixed.ApplyFilter(Where("Tag", "eq", "Ann")).Select(r => r.Tag).ToListAsync(Ct));
+        Assert.Equal(["Bob"], await rows.ApplyFilter(Where("Name", "eq", "Bob")).Select(r => r.Name).ToListAsync(Ct));
+        Assert.Equal(["Ann"], await rows.ApplyFilter(new FilterModel { SearchTerm = "Ann" }).Select(r => r.Name).ToListAsync(Ct));
+    }
+
+    [Fact]
+    public async Task An_unrecognised_projection_makes_every_field_unknown()
+    {
+        // Regression (final review): a conditional projection is not an object initializer; the setter rule applied
+        // and EF Core could not translate the members. Now nothing is a field: no search, filters match nothing,
+        // sorts are skipped
+        var conditional = _host.FreshContext().Customers
+            .Select(c => c.Name == "Ann" ? new CustomerRow { Name = c.Name } : new CustomerRow { Email = c.Email });
+
+        Assert.Equal(2, (await conditional.ApplyFilter(new FilterModel { SearchTerm = "Ann" }).ToListAsync(Ct)).Count);
+        Assert.Empty(await conditional.ApplyFilter(Where("Name", "eq", "Ann")).ToListAsync(Ct));
+        Assert.Empty(await conditional.AsNoTracking().ApplyFilter(Where("Email", "isnotnull", null)).ToListAsync(Ct));
+        Assert.Equal(2, (await conditional.ApplySort(new FilterModel { Sorts = [new SortItem("Name", SortDirection.Descending)] }).ToListAsync(Ct)).Count);
+    }
+
+    public sealed class RawCustomer
+    {
+        public string Name { get; set; } = string.Empty;
+        public string? Email { get; set; }
+    }
+
+    [Fact]
+    public async Task An_unmapped_element_type_from_a_raw_SQL_query_has_no_known_fields()
+    {
+        // Fail closed (approved): a type that is neither mapped nor read from a Select has no fields, even with setters
+        var raw = _host.FreshContext().Database.SqlQuery<RawCustomer>($"SELECT \"Name\", \"Email\" FROM \"Customers\"");
+
+        Assert.Empty(await raw.ApplyFilter(Where("Name", "eq", "Ann")).ToListAsync(Ct));
+        Assert.Equal(2, (await raw.ApplyFilter(new FilterModel { SearchTerm = "Ann" }).ToListAsync(Ct)).Count);
+        var sorted = raw.ApplySort(new FilterModel { Sorts = [new SortItem("Name", SortDirection.Descending)] });
+        Assert.Same(raw.Expression, sorted.Expression); // the sort is ignored
+        Assert.Equal(2, (await sorted.ToListAsync(Ct)).Count);
+    }
+
     [Fact]
     public async Task The_search_term_is_one_parameter_for_every_property()
     {

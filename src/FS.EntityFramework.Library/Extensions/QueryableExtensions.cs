@@ -123,8 +123,9 @@ public static class QueryableExtensions
         // SearchTerm, Filters veya FilterGroups varsa filtre ifadesi oluştur
         if (string.IsNullOrEmpty(filter.SearchTerm) && filter.Filters.Count == 0 && filter.FilterGroups.Count == 0)
             return query;
-        var filterExpression = FilterExpressionBuilder.BuildFilterExpression<T>(filter, options, FilterPathResolver.FindModel(query),
-            FilterPathResolver.FindProjectionMembers(query));
+        var model = FilterPathResolver.FindModel(query);
+        var filterExpression = FilterExpressionBuilder.BuildFilterExpression<T>(filter, options, model,
+            FilterPathResolver.FindProjectionMembers(query, model));
         query = query.Where(filterExpression);
 
         return query;
@@ -165,7 +166,7 @@ public static class QueryableExtensions
 
         options ??= FilterOptions.Default;
         var model = FilterPathResolver.FindModel(query);
-        var projectionMembers = FilterPathResolver.FindProjectionMembers(query);
+        var projectionMembers = FilterPathResolver.FindProjectionMembers(query, model);
 
         IOrderedQueryable<T>? orderedQuery = null;
 

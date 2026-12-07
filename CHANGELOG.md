@@ -301,7 +301,10 @@ SQL Server) and covered by a regression test:
   `true` on the first page and a descending first page was empty (use the new nullable overloads).
 - A computed or `[NotMapped]` string property made every `SearchTerm` query on the entity throw.
 - Search, filters and sorts on a projection built through a constructor (positional records) threw a translation
-  exception with type names; constructor-only members are now unknown fields (see the filtering docs).
+  exception with type names; constructor-only members are now unknown fields, also after EF Core operators such as
+  `AsNoTracking()`/`TagWith()`, and every field of an unrecognised projection (a conditional `Select`) or of an
+  unmapped type from another source (`Database.SqlQuery<Dto>()`) is unknown: filters match nothing, sorts are
+  ignored (fails closed; see the filtering docs).
 - `gt`/`lt` on an enum, string or bool threw an exception naming the types.
 - `WithAudit().WithInterceptor<AuditInterceptor>()` replaced the audit registration and broke every save.
 - A singleton `WithInterceptor<T>()` registered for a base context type did not apply to derived contexts (scoped

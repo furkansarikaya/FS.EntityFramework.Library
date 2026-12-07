@@ -186,7 +186,9 @@ services.AddFSEntityFramework<AppDbContext>()
 `gt`/`gte`/`lt`/`lte` on a type without ordering (`string`, `bool`, a struct without operators) now match nothing
 instead of throwing an exception with type names; enums compare by their underlying value. On a projection
 (`Select`), only the members the `Select` assigns in an object initializer or anonymous type are fields; members passed
-only to a constructor (positional records) are unknown fields instead of throwing a translation exception (see
+only to a constructor (positional records), and every field of a projection the library cannot read (a conditional
+`Select`) or of an unmapped type from another source such as `Database.SqlQuery<Dto>()`, are unknown fields
+(filters match nothing, sorts are ignored) instead of throwing a translation exception (see
 [Filtering](../configuration/filtering.md)).
 
 What to do: set `SearchableProperties` for entities whose string columns must not be searchable by clients.

@@ -111,19 +111,26 @@ internal static partial class FilterPathResolver
         property.GetCustomAttribute<System.ComponentModel.DataAnnotations.Schema.NotMappedAttribute>() != null;
 
     /// <summary>
-    /// The members the last <c>Select</c> of <paramref name="query"/> assigns, when its element type is a projection:
-    /// object initializer bindings (<c>new Dto { A = ... }</c>) and anonymous type members. A type built only through
-    /// its constructor (<c>new Dto(a, b)</c>, positional records) assigns no member EF Core can translate back: empty.
-    /// <see langword="null"/> when the query has no such <c>Select</c> (the element type comes from elsewhere).
+    /// The members usable as fields when the element type of <paramref name="query"/> is a projection: those its last
+    /// <c>Select</c> assigns (object initializer bindings, anonymous type members), found by stepping back through every
+    /// operator that keeps the element type (<c>Where</c>, <c>OrderBy</c>, <c>AsNoTracking</c>, <c>TagWith</c>, ...,
+    /// whatever class declares it). Members passed only to a constructor (<c>new Dto(a, b)</c>, positional records)
+    /// are not included: EF Core cannot translate them back. When <paramref name="model"/> does not map the element
+    /// type and no such <c>Select</c> is recognised (a conditional projection, another source), the set is empty:
+    /// every field is unknown. <see langword="null"/> (the mapped or in-memory rules apply) otherwise.
     /// </summary>
-    internal static IReadOnlySet<string>? FindProjectionMembers(IQueryable query)
+    internal static IReadOnlySet<string>? FindProjectionMembers(IQueryable query, IModel? model)
     {
+        var elementType = query.ElementType;
+        IReadOnlySet<string>? Unrecognised() =>
+            model != null && model.FindEntityType(elementType) == null ? new HashSet<string>() : null;
+
         var current = query.Expression;
-        while (current is MethodCallExpression call && call.Method.DeclaringType == typeof(Queryable) && call.Arguments.Count > 0)
+        while (current is MethodCallExpression call && call.Arguments.Count > 0)
         {
-            if (call.Method.Name == nameof(Queryable.Select) && call.Arguments.Count == 2 &&
-                StripQuotes(call.Arguments[1]) is LambdaExpression { Parameters.Count: 1 } selector &&
-                selector.ReturnType == query.ElementType)
+            if (call.Method.DeclaringType == typeof(Queryable) && call.Method.Name == nameof(Queryable.Select) &&
+                call.Arguments.Count == 2 && StripQuotes(call.Arguments[1]) is LambdaExpression { Parameters.Count: 1 } selector &&
+                selector.ReturnType == elementType)
             {
                 return selector.Body switch
                 {
@@ -131,17 +138,23 @@ internal static partial class FilterPathResolver
                         .Concat(init.NewExpression.Members?.Select(m => m.Name) ?? [])
                         .ToHashSet(StringComparer.Ordinal),
                     NewExpression created => (created.Members?.Select(m => m.Name) ?? []).ToHashSet(StringComparer.Ordinal),
-                    _ => null
+                    _ => Unrecognised()
                 };
             }
 
-            // Operators that keep the element type (Where, OrderBy, Skip, Take, Distinct, ...)
-            if (!call.Type.IsGenericType || call.Type.GenericTypeArguments[0] != query.ElementType)
-                return null;
+            // Operators that keep the element type, from any class (Where, OrderBy, Skip, AsNoTracking, TagWith, ...)
+            if (QueryElementType(call.Arguments[0].Type) != elementType || QueryElementType(call.Type) != elementType)
+                break;
             current = call.Arguments[0];
         }
 
-        return null;
+        return Unrecognised();
+    }
+
+    private static Type? QueryElementType(Type type)
+    {
+        static bool IsQueryable(Type t) => t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IQueryable<>);
+        return IsQueryable(type) ? type.GenericTypeArguments[0] : type.GetInterfaces().FirstOrDefault(IsQueryable)?.GenericTypeArguments[0];
     }
 
     private static Expression StripQuotes(Expression expression) =>

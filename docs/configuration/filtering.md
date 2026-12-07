@@ -36,14 +36,16 @@ SearchTerm  AND  Filters[0] AND Filters[1] ...  AND  (Group 1)  AND  (Group 2) .
   allow-list names none of the entity's string properties, the search matches no rows (fails closed); without an
   allow-list, an entity with no string property is not filtered by the term.
 - Projections in an EF Core query: the fields are the members the query's last `Select` assigns, read from that
-  `Select` (later `Where`/`OrderBy`/`Skip`/`Take` keep them): object initializer members (`new Dto { A = x.A }`) and
+  `Select` (operators after it that keep the element type keep them: `Where`, `OrderBy`, `Skip`, `Take`, and EF Core's
+  `AsNoTracking`, `TagWith`, `IgnoreQueryFilters`, `AsSplitQuery`, ...): object initializer members (`new Dto { A = x.A }`) and
   anonymous type members. Members passed only to a constructor (`new Dto(x.A, x.B)`, positional records) are unknown
   fields, because EF Core cannot translate them back: a filter on one matches nothing, a sort on one is skipped and
   the search does not use it (a search with no searchable member does not filter, as for an entity without string
   properties). Computed getters and `[NotMapped]` members match nothing. Nothing throws. To filter a positional
   record, set the members in an object initializer (`new Dto(x.A, x.B) { C = x.C }` uses `C`) or filter before the
-  `Select`. When the element type does not come from a `Select` in the query, members with a public setter (or of an
-  anonymous type) are used.
+  `Select`. When the element type is not mapped and the query has no recognisable projection (a conditional
+  `Select(x => c ? new Dto { ... } : new Dto { ... })`, or a source other than `Select` such as
+  `Database.SqlQuery<Dto>(...)`), every field is unknown in the same way (fails closed, even for members with setters). Nested paths (`Inner.Name`) on a projection match nothing: nested paths need a mapped type.
 - `Filters`: combined with AND.
 - `FilterGroups`: each group combines its filters with its `Logic` (`FilterLogic.And` / `FilterLogic.Or`); groups are
   ANDed with the rest.
