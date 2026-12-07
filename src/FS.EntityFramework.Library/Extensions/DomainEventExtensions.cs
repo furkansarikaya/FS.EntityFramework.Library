@@ -1,3 +1,5 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Events;
@@ -30,7 +32,7 @@ public static class DomainEventExtensions
     /// <typeparam name="TDispatcher">Custom dispatcher implementation</typeparam>
     /// <param name="services">The service collection</param>
     /// <returns>The service collection for chaining</returns>
-    public static IServiceCollection AddDomainEvents<TDispatcher>(this IServiceCollection services)
+    public static IServiceCollection AddDomainEvents<[DynamicallyAccessedMembers(TrimAnnotations.Service)] TDispatcher>(this IServiceCollection services)
         where TDispatcher : class, IDomainEventDispatcher
     {
         services.TryAddSystemTimeProvider();
@@ -46,7 +48,7 @@ public static class DomainEventExtensions
     /// <typeparam name="THandler">The handler implementation</typeparam>
     /// <param name="services">The service collection</param>
     /// <returns>The service collection for chaining</returns>
-    public static IServiceCollection AddDomainEventHandler<TEvent, THandler>(this IServiceCollection services)
+    public static IServiceCollection AddDomainEventHandler<TEvent, [DynamicallyAccessedMembers(TrimAnnotations.Service)] THandler>(this IServiceCollection services)
         where TEvent : class, IDomainEvent
         where THandler : class, IDomainEventHandler<TEvent>
     {
@@ -60,6 +62,7 @@ public static class DomainEventExtensions
     /// <param name="services">The service collection</param>
     /// <param name="assembly">The assembly to scan for handlers</param>
     /// <returns>The service collection for chaining</returns>
+    [RequiresUnreferencedCode("Discovering handlers by scanning assemblies requires handler types to be preserved.")]
     public static IServiceCollection AddDomainEventHandlersFromAssembly(
         this IServiceCollection services, 
         Assembly assembly)
@@ -90,6 +93,7 @@ public static class DomainEventExtensions
     /// <param name="services">The service collection</param>
     /// <returns>The service collection for chaining</returns>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    [RequiresUnreferencedCode("Discovering handlers by scanning assemblies requires handler types to be preserved.")]
     public static IServiceCollection AddDomainEventHandlersFromCallingAssembly(this IServiceCollection services)
     {
         var callingAssembly = Assembly.GetCallingAssembly();
@@ -102,6 +106,7 @@ public static class DomainEventExtensions
     /// <param name="services">The service collection</param>
     /// <param name="assemblies">The assemblies to scan for handlers</param>
     /// <returns>The service collection for chaining</returns>
+    [RequiresUnreferencedCode("Discovering handlers by scanning assemblies requires handler types to be preserved.")]
     public static IServiceCollection AddDomainEventHandlersFromAssemblies(
         this IServiceCollection services, 
         params Assembly[] assemblies)
@@ -118,6 +123,7 @@ public static class DomainEventExtensions
     /// </summary>
     /// <param name="services">The service collection</param>
     /// <returns>The service collection for chaining</returns>
+    [RequiresUnreferencedCode("Discovering handlers by scanning assemblies requires handler types to be preserved.")]
     public static IServiceCollection AddDomainEventHandlersFromAssemblyContaining<T>(this IServiceCollection services)
     {
         return services.AddDomainEventHandlersFromAssembly(typeof(T).Assembly);
@@ -129,6 +135,7 @@ public static class DomainEventExtensions
     /// <param name="services">The service collection</param>
     /// <param name="types">Types whose assemblies will be scanned</param>
     /// <returns>The service collection for chaining</returns>
+    [RequiresUnreferencedCode("Discovering handlers by scanning assemblies requires handler types to be preserved.")]
     public static IServiceCollection AddDomainEventHandlersFromAssemblyContaining(
         this IServiceCollection services, 
         params Type[] types)
@@ -145,6 +152,7 @@ public static class DomainEventExtensions
     /// <param name="filter">Custom filter for handler types</param>
     /// <param name="serviceLifetime">Service lifetime for registered handlers</param>
     /// <returns>The service collection for chaining</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers by scanning assemblies requires handler types to be preserved.")]
     public static IServiceCollection AddDomainEventHandlers(
         this IServiceCollection services,
         Assembly assembly,
@@ -179,6 +187,7 @@ public static class DomainEventExtensions
     /// <param name="assembly">The assembly to scan</param>
     /// <param name="decoratorType">Decorator type to wrap handlers</param>
     /// <returns>The service collection for chaining</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers by scanning assemblies requires handler types to be preserved.")]
     public static IServiceCollection AddDomainEventHandlersWithDecorator(
         this IServiceCollection services,
         Assembly assembly,

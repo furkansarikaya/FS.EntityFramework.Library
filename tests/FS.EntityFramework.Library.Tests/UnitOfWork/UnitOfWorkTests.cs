@@ -28,6 +28,23 @@ public sealed class UnitOfWorkTests
     }
 
     [Fact]
+    public void Specific_and_entity_repositories_do_not_share_a_cache_entry()
+    {
+        using var host = TestHost.Build(services: s => s.AddScoped<IProductRepository, ProductRepository>());
+        var uow = host.UnitOfWork;
+
+        // Same entity: the entity/key repository and the specific repository are separate cache entries, whichever is first
+        var specific = uow.GetRepository<IProductRepository>();
+        var generic = uow.GetRepository<Product, int>();
+
+        Assert.IsType<ProductRepository>(specific);
+        Assert.IsType<BaseRepository<Product, int>>(generic);
+        Assert.NotSame((object)specific, generic);
+        Assert.Same(specific, uow.GetRepository<IProductRepository>());
+        Assert.Same(generic, uow.GetRepository<Product, int>());
+    }
+
+    [Fact]
     public void GetRepository_prefers_a_registered_custom_repository()
     {
         using var host = TestHost.Build(b => b.WithCustomRepository<Product, int, ProductRepository>());

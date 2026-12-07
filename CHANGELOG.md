@@ -46,7 +46,31 @@ Packages:
   with `ExcludeFromFiltering()` are omitted from filtering, sorting and search, including default all-fields behavior. A query with a projection (or raw SQL) that touches such a property
   anywhere cannot be filtered, sorted or searched (see `docs/configuration/filtering.md`).
 
+### Changed
+
+- `DomainGuard.Against`, `AggregateRoot.CheckRule`, the protected `DomainSpecification<T>.AddIncludes` helpers and
+  `FilterBuilder<T>`/`FilterGroupBuilder<T>` `WhereIn`/`WhereNotIn` gained `params ReadOnlySpan<T>` overloads: a call
+  with individual arguments no longer allocates a parameter array. The array overloads stay, so arrays, method groups and
+  expression trees keep working. A `null` array now throws `ArgumentNullException` from `DomainGuard.Against`,
+  `CheckRule` and `WhereIn`/`WhereNotIn` (it was a `NullReferenceException` for the first two).
+- The trimming and AOT analyzers now run on the packages (they are still not marked trimmable or AOT compatible; EF Core
+  is not either). Type parameters that reach EF Core carry `[DynamicallyAccessedMembers]` (entity, aggregate, context,
+  handler, generator, repository and interceptor types), and the opt-in features that reflect over types or build
+  generic code at run time carry `[RequiresUnreferencedCode]`/`[RequiresDynamicCode]`: assembly scanning
+  (`WithAutoRepositoryDiscovery`, `WithAutoHandlerDiscovery…`, `AddDomainEventHandlersFrom…`, `WithRepositoriesFromAssembly`,
+  `ComplexValueObjectsFromAssembly`, `ConfigureUlidEntities`), dynamic filtering (`BuildFilterExpression`, `ApplyFilter`,
+  `ApplySort`, `GetPagedWithFilterAsync`), `WithChangeHistory()` and the `FSDbContext` constructors (as EF Core's
+  `DbContext`).
+- Dynamic filter operator aliases resolve directly to `FilterOperator` values through a frozen, case-insensitive map. Invalid operators retain the existing `ArgumentException` behavior.
+- Unit of Work repository caches use runtime `Type` keys, and repeated sort/include/string method reflection is resolved once and cached.
+
 ### Breaking changes
+
+- **Trimming annotations reach your code.** Calling the APIs listed under *Changed* from a project that runs the trim
+  or AOT analyzers now reports IL2026/IL3050 (and IL2091 where a generic argument does not carry the annotations of the
+  type parameter it is passed to). Mark your own entry points the same way or suppress with a justification; nothing
+  changes at run time. Entity, aggregate and context type parameters now carry `[DynamicallyAccessedMembers]`, so a
+  generic method of yours that forwards its own type parameter needs the same annotation.
 
 - **Metrics follow the OpenTelemetry conventions.** Before: `repository.operations`, `events.dispatch.duration` (ms),
   attributes `operation`, `error_type`, ... Now: `fs.efcore.*` instruments, durations in seconds (`s`) with advised

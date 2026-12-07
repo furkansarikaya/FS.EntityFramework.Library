@@ -1,3 +1,5 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Abstractions;
 
 namespace FS.EntityFramework.Library.FluentConfiguration;
@@ -20,7 +22,7 @@ public interface IIdGenerationConfigurationBuilder
     /// <typeparam name="TKey">The key type this generator handles</typeparam>
     /// <typeparam name="TGenerator">The generator implementation</typeparam>
     /// <returns>The builder for method chaining</returns>
-    IIdGenerationConfigurationBuilder WithGenerator<TKey, TGenerator>()
+    IIdGenerationConfigurationBuilder WithGenerator<TKey, [DynamicallyAccessedMembers(TrimAnnotations.Service)] TGenerator>()
         where TKey : IEquatable<TKey>
         where TGenerator : class, IIdGenerator<TKey>;
     

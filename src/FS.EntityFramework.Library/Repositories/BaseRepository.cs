@@ -1,4 +1,6 @@
+using FS.EntityFramework.Library.Infrastructure;
 using System.Linq.Expressions;
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
 using FS.EntityFramework.Library.Extensions;
@@ -27,7 +29,7 @@ namespace FS.EntityFramework.Library.Repositories;
 /// Whether repository operations create activities (<c>WithTracing()</c>). <see langword="null"/> (the default, also for
 /// repositories created by the container) detects it from the context's application service provider.
 /// </param>
-public class BaseRepository<TEntity, TKey>(
+public class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity, TKey>(
     DbContext context,
     FSEntityFrameworkMetrics? metrics = null,
     TimeProvider? timeProvider = null,
@@ -432,6 +434,8 @@ public class BaseRepository<TEntity, TKey>(
     /// <param name="disableTracking">Whether to disable change tracking</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>A paginated result containing filtered entities and pagination metadata</returns>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     public virtual async Task<IPaginate<TEntity>> GetPagedWithFilterAsync(
         FilterModel filter,
         int pageIndex,
@@ -683,6 +687,8 @@ public class BaseRepository<TEntity, TKey>(
     }
 
     /// <inheritdoc />
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     public virtual async Task<IPaginate<TResult>> GetPagedWithFilterAsync<TResult>(
         Expression<Func<TEntity, TResult>> selector,
         FilterModel filter,

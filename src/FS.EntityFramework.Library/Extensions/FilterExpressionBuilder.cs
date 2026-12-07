@@ -1,5 +1,8 @@
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Linq.Expressions;
+using System.Collections.Frozen;
 using System.Reflection;
 using FS.EntityFramework.Library.Models;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -13,55 +16,43 @@ namespace FS.EntityFramework.Library.Extensions;
 public static partial class FilterExpressionBuilder
 {
 
+    private static readonly MethodInfo StringContainsMethod = typeof(string).GetMethod(nameof(string.Contains), [typeof(string)])!;
+    private static readonly MethodInfo StringStartsWithMethod = typeof(string).GetMethod(nameof(string.StartsWith), [typeof(string)])!;
+    private static readonly MethodInfo StringEndsWithMethod = typeof(string).GetMethod(nameof(string.EndsWith), [typeof(string)])!;
+
     /// <summary>
-    /// Maps operator aliases and full names to their canonical lowercase form.
-    /// Both short aliases (eq, gte) and full names (equals, greaterthanorequal) resolve to the same canonical string.
+    /// Maps operator aliases and full names to their canonical enum value using case-insensitive lookup.
     /// </summary>
-    private static readonly Dictionary<string, string> OperatorAliases = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenDictionary<string, FilterOperator> OperatorAliases = new Dictionary<string, FilterOperator>(StringComparer.OrdinalIgnoreCase)
     {
         // Canonical names (map to themselves)
-        ["equals"] = "equals",
-        ["notequals"] = "notequals",
-        ["contains"] = "contains",
-        ["startswith"] = "startswith",
-        ["endswith"] = "endswith",
-        ["greaterthan"] = "greaterthan",
-        ["greaterthanorequal"] = "greaterthanorequal",
-        ["lessthan"] = "lessthan",
-        ["lessthanorequal"] = "lessthanorequal",
-        ["isnull"] = "isnull",
-        ["isnotnull"] = "isnotnull",
-        ["isempty"] = "isempty",
-        ["isnotempty"] = "isnotempty",
-        ["in"] = "in",
-        ["notin"] = "notin",
+        ["equals"] = FilterOperator.Equals,
+        ["notequals"] = FilterOperator.NotEquals,
+        ["contains"] = FilterOperator.Contains,
+        ["startswith"] = FilterOperator.StartsWith,
+        ["endswith"] = FilterOperator.EndsWith,
+        ["greaterthan"] = FilterOperator.GreaterThan,
+        ["greaterthanorequal"] = FilterOperator.GreaterThanOrEqual,
+        ["lessthan"] = FilterOperator.LessThan,
+        ["lessthanorequal"] = FilterOperator.LessThanOrEqual,
+        ["isnull"] = FilterOperator.IsNull,
+        ["isnotnull"] = FilterOperator.IsNotNull,
+        ["isempty"] = FilterOperator.IsEmpty,
+        ["isnotempty"] = FilterOperator.IsNotEmpty,
+        ["in"] = FilterOperator.In,
+        ["notin"] = FilterOperator.NotIn,
 
         // Short aliases
-        ["eq"] = "equals",
-        ["neq"] = "notequals",
-        ["gt"] = "greaterthan",
-        ["gte"] = "greaterthanorequal",
-        ["lt"] = "lessthan",
-        ["lte"] = "lessthanorequal",
-        ["sw"] = "startswith",
-        ["ew"] = "endswith"
-    };
-
-    /// <summary>
-    /// Set of operators that do not require a value parameter.
-    /// </summary>
-    private static readonly HashSet<string> ValuelessOperators = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "isnull", "isnotnull", "isempty", "isnotempty"
-    };
-
-    /// <summary>
-    /// Set of operators that work with comma-separated value lists.
-    /// </summary>
-    private static readonly HashSet<string> SetOperators = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "in", "notin"
-    };
+        ["eq"] = FilterOperator.Equals,
+        ["neq"] = FilterOperator.NotEquals,
+        ["gt"] = FilterOperator.GreaterThan,
+        ["gte"] = FilterOperator.GreaterThanOrEqual,
+        ["lt"] = FilterOperator.LessThan,
+        ["lte"] = FilterOperator.LessThanOrEqual,
+        ["sw"] = FilterOperator.StartsWith,
+        ["ew"] = FilterOperator.EndsWith
+    }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+    private const string ValidOperators = "equals, notequals, contains, startswith, endswith, greaterthan, greaterthanorequal, lessthan, lessthanorequal, isnull, isnotnull, isempty, isnotempty, in, notin, eq, neq, gt, gte, lt, lte, sw, ew";
 
     /// <summary>
     /// Builds a LINQ expression predicate from a filter model for dynamic querying
@@ -73,7 +64,9 @@ public static partial class FilterExpressionBuilder
     /// Uses <see cref="FilterOptions.Default"/>: only top-level properties of <typeparamref name="T"/> can be filtered.
     /// A field that is invalid or unknown makes its condition <see langword="false"/>.
     /// </remarks>
-    public static Expression<Func<T, bool>> BuildFilterExpression<T>(FilterModel filter) =>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    public static Expression<Func<T, bool>> BuildFilterExpression<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] T>(FilterModel filter) =>
         BuildFilterExpression<T>(filter, null, null);
 
     /// <summary>
@@ -100,14 +93,18 @@ public static partial class FilterExpressionBuilder
     /// <typeparamref name="T"/> is not mapped in it (a projection type), every condition is <see langword="false"/>.
     /// </para>
     /// </remarks>
-    public static Expression<Func<T, bool>> BuildFilterExpression<T>(FilterModel filter, FilterOptions? options, IModel? model) =>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    public static Expression<Func<T, bool>> BuildFilterExpression<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] T>(FilterModel filter, FilterOptions? options, IModel? model) =>
         BuildFilterExpression<T>(filter, options, model, projectionMembers: null);
 
     /// <summary>
     /// <see cref="BuildFilterExpression{T}(FilterModel, FilterOptions?, IModel?)"/> with the members a projection
     /// assigns (from the query, see <c>FilterPathResolver.FindProjectionMembers</c>).
     /// </summary>
-    internal static Expression<Func<T, bool>> BuildFilterExpression<T>(FilterModel filter, FilterOptions? options, IModel? model,
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    internal static Expression<Func<T, bool>> BuildFilterExpression<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] T>(FilterModel filter, FilterOptions? options, IModel? model,
         IReadOnlySet<string>? projectionMembers)
     {
         ArgumentNullException.ThrowIfNull(filter);
@@ -185,7 +182,9 @@ public static partial class FilterExpressionBuilder
     /// <param name="searchTerm">The search term to look for</param>
     /// <param name="paths">The field-path policy and model</param>
     /// <returns>An expression that performs a contains search across string properties</returns>
-    private static Expression BuildSearchTermExpression<T>(ParameterExpression parameter, string searchTerm, PathContext paths)
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    private static Expression BuildSearchTermExpression<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] T>(ParameterExpression parameter, string searchTerm, PathContext paths)
     {
         var candidates = paths.Options.SearchableProperties
                          ?? typeof(T).GetProperties().Where(p => p.PropertyType == typeof(string)).Select(p => p.Name).ToList();
@@ -205,14 +204,13 @@ public static partial class FilterExpressionBuilder
 
         // One parameter for the term, shared by every property
         var searchValue = AsParameter(searchTerm, typeof(string));
-        var containsMethod = typeof(string).GetMethod(nameof(string.Contains), [typeof(string)])!;
         Expression? combinedExpression = null;
 
         foreach (var property in stringProperties)
         {
             // Guard nullable properties before calling Contains.
             var nullCheck = Expression.NotEqual(property!, Expression.Constant(null, typeof(string)));
-            var containsExpression = Expression.Call(property!, containsMethod, searchValue);
+            var containsExpression = Expression.Call(property!, StringContainsMethod, searchValue);
             var safeContainsExpression = Expression.AndAlso(nullCheck, containsExpression);
 
             combinedExpression = combinedExpression == null
@@ -231,6 +229,8 @@ public static partial class FilterExpressionBuilder
     /// <param name="group">The filter group containing filters and logic operator</param>
     /// <returns>A combined expression for the group</returns>
     /// <param name="paths">The field-path policy and model</param>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     private static Expression BuildFilterGroupExpression(ParameterExpression parameter, FilterGroup group, PathContext paths)
     {
         Expression? combined = null;
@@ -262,6 +262,8 @@ public static partial class FilterExpressionBuilder
     /// <param name="filterItem">The filter item containing field, operator, and value</param>
     /// <returns>An expression that applies the specified filter</returns>
     /// <param name="paths">The field-path policy and model</param>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     private static Expression BuildFilterItemExpression(ParameterExpression parameter, FilterItem filterItem, PathContext paths)
     {
         // Resolve operator alias to canonical form
@@ -269,10 +271,10 @@ public static partial class FilterExpressionBuilder
             !OperatorAliases.TryGetValue(filterItem.Operator, out var canonicalOperator))
         {
             throw new ArgumentException(
-                $"Invalid filter operator: '{filterItem.Operator}'. Valid operators: {string.Join(", ", OperatorAliases.Keys)}");
+                $"Invalid filter operator: '{filterItem.Operator}'. Valid operators: {ValidOperators}");
         }
 
-        if (SetOperators.Contains(canonicalOperator) && paths.Options.MaxInValues is int maximumValues &&
+        if ((canonicalOperator is FilterOperator.In or FilterOperator.NotIn) && paths.Options.MaxInValues is int maximumValues &&
             (filterItem.Value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Length > maximumValues)
             throw new ArgumentException("The set filter contains more values than the configured limit.", nameof(filterItem));
 
@@ -285,11 +287,11 @@ public static partial class FilterExpressionBuilder
         var propertyType = propertyExpression.Type;
 
         // Value-less operators (isnull, isnotnull, isempty, isnotempty)
-        if (ValuelessOperators.Contains(canonicalOperator))
+        if (canonicalOperator is FilterOperator.IsNull or FilterOperator.IsNotNull or FilterOperator.IsEmpty or FilterOperator.IsNotEmpty)
             return BuildValuelessExpression(propertyExpression, propertyType, canonicalOperator);
 
         // Set operators (in, notin)
-        if (SetOperators.Contains(canonicalOperator))
+        if (canonicalOperator is FilterOperator.In or FilterOperator.NotIn)
             return BuildInExpression(propertyExpression, propertyType, filterItem.Value, canonicalOperator, paths.Options);
 
         // Standard operators require value conversion
@@ -301,15 +303,15 @@ public static partial class FilterExpressionBuilder
         // an exception with type names.
         return canonicalOperator switch
         {
-            "equals" => SafeBinary(Expression.Equal, propertyExpression, valueExpression, ordering: false),
-            "notequals" => SafeBinary(Expression.NotEqual, propertyExpression, valueExpression, ordering: false),
-            "contains" => BuildStringMethodExpression(propertyExpression, valueExpression, "Contains"),
-            "startswith" => BuildStringMethodExpression(propertyExpression, valueExpression, "StartsWith"),
-            "endswith" => BuildStringMethodExpression(propertyExpression, valueExpression, "EndsWith"),
-            "greaterthan" => SafeBinary(Expression.GreaterThan, propertyExpression, valueExpression, ordering: true),
-            "greaterthanorequal" => SafeBinary(Expression.GreaterThanOrEqual, propertyExpression, valueExpression, ordering: true),
-            "lessthan" => SafeBinary(Expression.LessThan, propertyExpression, valueExpression, ordering: true),
-            "lessthanorequal" => SafeBinary(Expression.LessThanOrEqual, propertyExpression, valueExpression, ordering: true),
+            FilterOperator.Equals => SafeBinary(Expression.Equal, propertyExpression, valueExpression, ordering: false),
+            FilterOperator.NotEquals => SafeBinary(Expression.NotEqual, propertyExpression, valueExpression, ordering: false),
+            FilterOperator.Contains => BuildStringMethodExpression(propertyExpression, valueExpression, FilterOperator.Contains),
+            FilterOperator.StartsWith => BuildStringMethodExpression(propertyExpression, valueExpression, FilterOperator.StartsWith),
+            FilterOperator.EndsWith => BuildStringMethodExpression(propertyExpression, valueExpression, FilterOperator.EndsWith),
+            FilterOperator.GreaterThan => SafeBinary(Expression.GreaterThan, propertyExpression, valueExpression, ordering: true),
+            FilterOperator.GreaterThanOrEqual => SafeBinary(Expression.GreaterThanOrEqual, propertyExpression, valueExpression, ordering: true),
+            FilterOperator.LessThan => SafeBinary(Expression.LessThan, propertyExpression, valueExpression, ordering: true),
+            FilterOperator.LessThanOrEqual => SafeBinary(Expression.LessThanOrEqual, propertyExpression, valueExpression, ordering: true),
             _ => throw new ArgumentException($"Invalid filter operator: '{filterItem.Operator}'.")
         };
     }
@@ -319,6 +321,8 @@ public static partial class FilterExpressionBuilder
     /// by their underlying value; strings, booleans and other types without ordering operators are not ordered (GUIDs
     /// are: <see cref="Guid"/> declares them, and providers translate them).
     /// </summary>
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
     private static Expression SafeBinary(Func<Expression, Expression, BinaryExpression> build, Expression left, Expression right, bool ordering)
     {
         var type = Nullable.GetUnderlyingType(left.Type) ?? left.Type;
@@ -345,6 +349,8 @@ public static partial class FilterExpressionBuilder
     }
 
     /// <summary>Whether the type has ordering operators EF Core translates (numbers, dates and times, user operators).</summary>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     private static bool IsOrdered(Type type) =>
         type == typeof(DateTime) || type == typeof(DateTimeOffset) || type == typeof(DateOnly) || type == typeof(TimeOnly) ||
         type == typeof(TimeSpan) || type == typeof(decimal) ||
@@ -358,6 +364,7 @@ public static partial class FilterExpressionBuilder
     /// sends it as a query parameter: one cached query and one server plan for every value, and no value in the SQL
     /// text. Sets (in/notin) become a collection parameter.
     /// </summary>
+    [RequiresDynamicCode("Instantiates a generic holder over a run-time type; value-type instantiations may not be available with native AOT.")]
     private static Expression AsParameter(object? value, Type type) => QueryParameter.Bind(value, type);
 
     /// <summary>
@@ -367,13 +374,19 @@ public static partial class FilterExpressionBuilder
     private static Expression BuildStringMethodExpression(
         MemberExpression propertyExpression,
         Expression valueExpression,
-        string methodName)
+        FilterOperator method)
     {
         if (propertyExpression.Type != typeof(string))
             return Expression.Constant(false);
 
-        var method = typeof(string).GetMethod(methodName, [typeof(string)]);
-        return Expression.Call(propertyExpression, method!, valueExpression);
+        var methodInfo = method switch
+        {
+            FilterOperator.Contains => StringContainsMethod,
+            FilterOperator.StartsWith => StringStartsWithMethod,
+            FilterOperator.EndsWith => StringEndsWithMethod,
+            _ => throw new UnreachableException()
+        };
+        return Expression.Call(propertyExpression, methodInfo, valueExpression);
     }
 
     /// <summary>
@@ -382,28 +395,28 @@ public static partial class FilterExpressionBuilder
     /// </summary>
     /// <param name="propertyExpression">The property access expression.</param>
     /// <param name="propertyType">The CLR type of the property.</param>
-    /// <param name="canonicalOperator">The canonical operator string (lowercase).</param>
+    /// <param name="canonicalOperator">The parsed operator.</param>
     /// <returns>The boolean expression for the value-less check.</returns>
     private static Expression BuildValuelessExpression(
         MemberExpression propertyExpression,
         Type propertyType,
-        string canonicalOperator)
+        FilterOperator canonicalOperator)
     {
         var isNullableOrReference = !propertyType.IsValueType || Nullable.GetUnderlyingType(propertyType) != null;
 
         switch (canonicalOperator)
         {
-            case "isnull":
+            case FilterOperator.IsNull:
                 return isNullableOrReference
                     ? Expression.Equal(propertyExpression, Expression.Constant(null, propertyType))
                     : Expression.Constant(false);
 
-            case "isnotnull":
+            case FilterOperator.IsNotNull:
                 return isNullableOrReference
                     ? Expression.NotEqual(propertyExpression, Expression.Constant(null, propertyType))
                     : Expression.Constant(true);
 
-            case "isempty":
+            case FilterOperator.IsEmpty:
                 if (propertyType != typeof(string))
                     return Expression.Constant(false);
                 // x.Prop == null || x.Prop == ""
@@ -411,7 +424,7 @@ public static partial class FilterExpressionBuilder
                 var isEmptyExpr = Expression.Equal(propertyExpression, Expression.Constant(string.Empty));
                 return Expression.OrElse(isNullExpr, isEmptyExpr);
 
-            case "isnotempty":
+            case FilterOperator.IsNotEmpty:
                 if (propertyType != typeof(string))
                     return Expression.Constant(false);
                 // x.Prop != null && x.Prop != ""
@@ -432,14 +445,16 @@ public static partial class FilterExpressionBuilder
     /// <param name="propertyExpression">The property access expression.</param>
     /// <param name="propertyType">The CLR type of the property.</param>
     /// <param name="value">Comma-separated values (e.g., "1,2,3").</param>
-    /// <param name="canonicalOperator">"in" or "notin".</param>
+    /// <param name="canonicalOperator">The parsed <c>in</c> or <c>notin</c> operator.</param>
     /// <param name="options">The filter options (DateTime kind).</param>
     /// <returns>The boolean expression for the set membership check.</returns>
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
     private static Expression BuildInExpression(
         MemberExpression propertyExpression,
         Type propertyType,
         string? value,
-        string canonicalOperator,
+        FilterOperator canonicalOperator,
         FilterOptions options)
     {
         // Parse comma-separated values
@@ -448,7 +463,7 @@ public static partial class FilterExpressionBuilder
 
         // Empty set semantics: IN () -> false, NOT IN () -> true
         if (rawValues.Length == 0)
-            return Expression.Constant(canonicalOperator == "notin");
+            return Expression.Constant(canonicalOperator == FilterOperator.NotIn);
 
         // Build a typed list and convert each value
         var listType = typeof(List<>).MakeGenericType(propertyType);
@@ -467,7 +482,7 @@ public static partial class FilterExpressionBuilder
         var containsCall = Expression.Call(listExpression, containsMethod, propertyExpression);
 
         // NOT IN -> negate
-        return canonicalOperator == "notin"
+        return canonicalOperator == FilterOperator.NotIn
             ? Expression.Not(containsCall)
             : containsCall;
     }
@@ -479,6 +494,8 @@ public static partial class FilterExpressionBuilder
     /// <param name="options">The filter options (DateTime kind).</param>
     /// <param name="targetType">The target type to convert to</param>
     /// <returns>The converted value or default value if conversion fails</returns>
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
     private static object? ConvertValueSafely(string value, Type targetType, FilterOptions options)
     {
         if (string.IsNullOrEmpty(value))
@@ -576,6 +593,7 @@ public static partial class FilterExpressionBuilder
     /// </summary>
     /// <param name="t">The type to get the default value for</param>
     /// <returns>The default value for the type</returns>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
     private static object? GetDefaultValue(Type t)
     {
         return t.IsValueType ? Activator.CreateInstance(t) : null;

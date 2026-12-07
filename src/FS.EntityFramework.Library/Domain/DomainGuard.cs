@@ -24,12 +24,20 @@ public static class DomainGuard
     /// </summary>
     /// <param name="rules">The business rules to check</param>
     /// <exception cref="BusinessRuleValidationException">Thrown when any rule is broken</exception>
-    public static void Against(params IBusinessRule[] rules)
+    public static void Against(params ReadOnlySpan<IBusinessRule> rules)
     {
         foreach (var rule in rules)
         {
             Against(rule);
         }
+    }
+
+    /// <inheritdoc cref="Against(ReadOnlySpan{IBusinessRule})"/>
+    /// <remarks>Array overload kept for binary and expression-tree compatibility; a call with individual rules binds to the span overload.</remarks>
+    public static void Against(params IBusinessRule[] rules)
+    {
+        ArgumentNullException.ThrowIfNull(rules);
+        Against((ReadOnlySpan<IBusinessRule>)rules);
     }
 
     /// <summary>

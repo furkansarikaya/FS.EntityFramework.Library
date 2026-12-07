@@ -1,3 +1,5 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using FS.EntityFramework.Library.Common;
 using System.Reflection;
@@ -56,7 +58,7 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// </summary>
     /// <typeparam name="TDispatcher">The custom dispatcher implementation</typeparam>
     /// <returns>The domain events configuration builder for further configuration</returns>
-    public IDomainEventsConfigurationBuilder UsingCustomDispatcher<TDispatcher>()
+    public IDomainEventsConfigurationBuilder UsingCustomDispatcher<[DynamicallyAccessedMembers(TrimAnnotations.Service)] TDispatcher>()
         where TDispatcher : class, IDomainEventDispatcher
     {
         ThrowIfDispatcherAlreadyConfigured();
@@ -78,6 +80,7 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// </summary>
     /// <returns>The domain events configuration builder for further configuration</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     public IDomainEventsConfigurationBuilder WithAutoHandlerDiscovery()
     {
         // The caller of this method is the application; AddDomainEventHandlersFromCallingAssembly() called from
@@ -93,6 +96,7 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// </summary>
     /// <param name="assembly">The assembly to scan for handlers</param>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     public IDomainEventsConfigurationBuilder WithAutoHandlerDiscovery(Assembly assembly)
     {
         EnsureDispatcherConfiguredWithWarning();
@@ -105,6 +109,7 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// </summary>
     /// <param name="assemblies">The assemblies to scan for handlers</param>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     public IDomainEventsConfigurationBuilder WithAutoHandlerDiscovery(params Assembly[] assemblies)
     {
         EnsureDispatcherConfiguredWithWarning();
@@ -117,6 +122,7 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// </summary>
     /// <param name="types">Types whose assemblies will be scanned</param>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     public IDomainEventsConfigurationBuilder WithAutoHandlerDiscoveryFromTypes(params Type[] types)
     {
         EnsureDispatcherConfiguredWithWarning();
@@ -129,6 +135,7 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// </summary>
     /// <param name="assembly">The assembly to scan for attributed handlers</param>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     public IDomainEventsConfigurationBuilder WithAttributeBasedDiscovery(Assembly assembly)
     {
         EnsureDispatcherConfiguredWithWarning();
@@ -143,6 +150,7 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// <param name="filter">Custom filter for handler types</param>
     /// <param name="serviceLifetime">Service lifetime for registered handlers</param>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     public IDomainEventsConfigurationBuilder WithCustomHandlerDiscovery(
         Assembly assembly,
         Func<Type, bool>? filter = null,
@@ -159,7 +167,7 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// <typeparam name="TEvent">The domain event type</typeparam>
     /// <typeparam name="THandler">The handler implementation</typeparam>
     /// <returns>The domain events configuration builder for further configuration</returns>
-    public IDomainEventsConfigurationBuilder WithHandler<TEvent, THandler>()
+    public IDomainEventsConfigurationBuilder WithHandler<TEvent, [DynamicallyAccessedMembers(TrimAnnotations.Service)] THandler>()
         where TEvent : class, FS.EntityFramework.Library.Common.IDomainEvent
         where THandler : class, IDomainEventHandler<TEvent>
     {

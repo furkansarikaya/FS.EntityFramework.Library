@@ -1,3 +1,5 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Interfaces;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,7 +20,7 @@ public static class RepositoryConfigurationExtensions
     /// <param name="builder">The FS.EntityFramework builder</param>
     /// <param name="serviceLifetime">The service lifetime for the repository</param>
     /// <returns>The builder for method chaining</returns>
-    public static IFSEntityFrameworkBuilder WithCustomRepository<TEntity, TKey, TRepository>(
+    public static IFSEntityFrameworkBuilder WithCustomRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity, TKey, [DynamicallyAccessedMembers(TrimAnnotations.Service)] TRepository>(
         this IFSEntityFrameworkBuilder builder,
         ServiceLifetime serviceLifetime = ServiceLifetime.Scoped)
         where TEntity : BaseEntity<TKey>
@@ -40,6 +42,7 @@ public static class RepositoryConfigurationExtensions
     /// <param name="assembly">The assembly to scan for repositories</param>
     /// <param name="serviceLifetime">The service lifetime for the repositories</param>
     /// <returns>The builder for method chaining</returns>
+    [RequiresUnreferencedCode("Scanning the assembly for repository implementations requires the types to be preserved.")]
     public static IFSEntityFrameworkBuilder WithRepositoriesFromAssembly(
         this IFSEntityFrameworkBuilder builder,
         System.Reflection.Assembly assembly,
@@ -72,6 +75,7 @@ public static class RepositoryConfigurationExtensions
     /// <param name="filter">Custom filter for repository types</param>
     /// <param name="serviceLifetime">The service lifetime for the repositories</param>
     /// <returns>The builder for method chaining</returns>
+    [RequiresUnreferencedCode("Scanning the assembly for repository implementations requires the types to be preserved.")]
     public static IFSEntityFrameworkBuilder WithRepositories(
         this IFSEntityFrameworkBuilder builder,
         System.Reflection.Assembly assembly,

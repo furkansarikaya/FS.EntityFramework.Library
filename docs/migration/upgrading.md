@@ -30,6 +30,27 @@ timestamp, `TimestampedGuidV7Generator` or `TimestampedUlidGenerator` need the c
 behavior at model-building time or at runtime, not at compile time. The full list is in the
 [changelog](../../CHANGELOG.md).
 
+### Source and trimming notes for 11.0.0
+
+- `params ReadOnlySpan<T>` overloads were added next to the array overloads of `DomainGuard.Against`,
+  `AggregateRoot.CheckRule`, `DomainSpecification<T>.AddIncludes` (expression and string forms) and
+  `FilterBuilder<T>`/`FilterGroupBuilder<T>.WhereIn`/`WhereNotIn`. Calls with individual arguments bind to the span
+  overload (no array allocation); arrays, `null`, method group conversions and expression trees (which cannot contain a
+  span) bind to the array overload and keep their behavior. A `null` array throws `ArgumentNullException` (`DomainGuard.Against` and
+  `CheckRule` threw a `NullReferenceException` in 10.x).
+  Calling these methods with individual arguments inside an expression tree does not compile (a span cannot be in an
+  expression tree); pass an array there. Code that overrides nothing and only calls them needs no change.
+- The trimming and AOT analyzers run on the packages. Type parameters that EF Core inspects carry
+  `[DynamicallyAccessedMembers]`; a generic method of yours that forwards its own `TEntity`/`TAggregate`/`TContext`
+  to the library needs the same annotation (IL2091). The APIs that scan assemblies, build filter expressions over
+  runtime types, or serialize change history with reflection carry `[RequiresUnreferencedCode]`/`[RequiresDynamicCode]`
+  (list in the changelog): trim and AOT analyzers report them at your call site. The packages remain not trimmable and
+  not AOT compatible, as EF Core is not fully compatible either.
+- Implementing or overriding an annotated member needs the same attributes (IL2046/IL3051 otherwise): the
+  `GetPagedWithFilterAsync` overloads of `IRepository`/`BaseRepository`, `WithAutoRepositoryDiscovery` of
+  `IDomainConfigurationBuilder`, the `WithAutoHandlerDiscovery…`/`WithAttributeBasedDiscovery`/`WithCustomHandlerDiscovery`
+  members of `IDomainEventsConfigurationBuilder`, and `WithChangeHistory` of `IAuditConfigurationBuilder`.
+
 ### 1. Move to .NET 11 and EF Core 11
 
 ```xml

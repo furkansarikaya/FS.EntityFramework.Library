@@ -1,3 +1,5 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Models;
@@ -12,7 +14,7 @@ namespace FS.EntityFramework.Library.Interfaces;
 /// </summary>
 /// <typeparam name="TEntity">The entity type that implements IEntity</typeparam>
 /// <typeparam name="TKey">The type of the entity's primary key</typeparam>
-public interface IRepository<TEntity, in TKey> 
+public interface IRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity, in TKey> 
     where TEntity : IEntity<TKey>
     where TKey : IEquatable<TKey>
 {
@@ -220,6 +222,8 @@ public interface IRepository<TEntity, in TKey>
     /// <param name="disableTracking">Whether to disable change tracking</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>A paginated result containing filtered entities and pagination metadata</returns>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     Task<IPaginate<TEntity>> GetPagedWithFilterAsync(
         FilterModel filter,
         int pageIndex,
@@ -431,6 +435,8 @@ public interface IRepository<TEntity, in TKey>
     /// <param name="orderBy">Optional ordering function.</param>
     /// <param name="cancellationToken">A token to cancel the asynchronous operation.</param>
     /// <returns>A paginated result of projected items matching the filter criteria.</returns>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     Task<IPaginate<TResult>> GetPagedWithFilterAsync<TResult>(
         Expression<Func<TEntity, TResult>> selector,
         FilterModel filter,

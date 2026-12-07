@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.FluentConfiguration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,6 +19,8 @@ public abstract class FSDbContext : DbContext
     /// provider. Use <see cref="FSDbContext(DbContextOptions, IServiceProvider?)"/> to get them.
     /// </summary>
     /// <param name="options">The context options.</param>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     protected FSDbContext(DbContextOptions options) : base(options)
     {
         _serviceProvider = null;
@@ -32,6 +35,8 @@ public abstract class FSDbContext : DbContext
     /// The provider that holds the library registrations, normally injected by DI. When <see langword="null"/>
     /// the context behaves like a plain <see cref="DbContext"/>.
     /// </param>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     protected FSDbContext(DbContextOptions options, IServiceProvider? serviceProvider) : base(options)
     {
         _serviceProvider = serviceProvider;

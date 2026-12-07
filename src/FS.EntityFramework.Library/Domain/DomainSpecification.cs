@@ -313,10 +313,8 @@ public abstract class DomainSpecification<T> : ISpecification<T>
     /// );
     /// </code>
     /// </example>
-    protected DomainSpecification<T> AddIncludes(params Expression<Func<T, object>>[] includeExpressions)
+    protected DomainSpecification<T> AddIncludes(params ReadOnlySpan<Expression<Func<T, object>>> includeExpressions)
     {
-        ArgumentNullException.ThrowIfNull(includeExpressions);
-
         foreach (var includeExpression in includeExpressions)
         {
             if (includeExpression != null)
@@ -324,6 +322,14 @@ public abstract class DomainSpecification<T> : ISpecification<T>
         }
 
         return this;
+    }
+
+    /// <inheritdoc cref="AddIncludes(ReadOnlySpan{Expression{Func{T, object}}})"/>
+    /// <remarks>Array overload kept for binary and expression-tree compatibility; a call with individual arguments binds to the span overload.</remarks>
+    protected DomainSpecification<T> AddIncludes(params Expression<Func<T, object>>[] includeExpressions)
+    {
+        ArgumentNullException.ThrowIfNull(includeExpressions);
+        return AddIncludes((ReadOnlySpan<Expression<Func<T, object>>>)includeExpressions);
     }
 
     /// <summary>
@@ -341,10 +347,8 @@ public abstract class DomainSpecification<T> : ISpecification<T>
     /// );
     /// </code>
     /// </example>
-    protected DomainSpecification<T> AddIncludes(params string[] includeStrings)
+    protected DomainSpecification<T> AddIncludes(params ReadOnlySpan<string> includeStrings)
     {
-        ArgumentNullException.ThrowIfNull(includeStrings);
-
         foreach (var includeString in includeStrings)
         {
             if (!string.IsNullOrWhiteSpace(includeString))
@@ -352,6 +356,14 @@ public abstract class DomainSpecification<T> : ISpecification<T>
         }
 
         return this;
+    }
+
+    /// <inheritdoc cref="AddIncludes(ReadOnlySpan{string})"/>
+    /// <remarks>Array overload kept for binary and expression-tree compatibility; a call with individual arguments binds to the span overload.</remarks>
+    protected DomainSpecification<T> AddIncludes(params string[] includeStrings)
+    {
+        ArgumentNullException.ThrowIfNull(includeStrings);
+        return AddIncludes((ReadOnlySpan<string>)includeStrings);
     }
 
     // ===== ORDERING METHODS =====

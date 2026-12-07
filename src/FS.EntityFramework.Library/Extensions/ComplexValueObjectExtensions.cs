@@ -139,6 +139,7 @@ internal sealed class ValueObjectGetOnlyPropertyConvention : IComplexPropertyAdd
         }
     }
 
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "The property is mapped by EF Core, which reads the same compiler-generated backing field and keeps it.")]
     private static bool HasBackingField(PropertyInfo property) =>
         property.DeclaringType!.GetField($"<{property.Name}>k__BackingField",
             BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly) != null;

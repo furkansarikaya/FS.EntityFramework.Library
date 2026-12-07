@@ -20,6 +20,12 @@
              CS1591 is no longer suppressed, so a missing comment fails CI (TreatWarningsAsErrors). Test projects do not generate it. -->
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
 
+        <!-- Trimming/AOT analyzers run so reflection over user types is annotated honestly (DynamicallyAccessedMembers,
+             RequiresUnreferencedCode, RequiresDynamicCode). The packages are NOT declared trimmable or AOT compatible:
+             EF Core itself is only partly annotated. -->
+        <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+        <EnableAotAnalyzer>true</EnableAotAnalyzer>
+
         <!-- Package information -->
         <Authors>Furkan SARIKAYA</Authors>
         <Company>Furkan SARIKAYA</Company>

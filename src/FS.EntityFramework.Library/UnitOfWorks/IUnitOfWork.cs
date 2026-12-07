@@ -1,3 +1,5 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Interfaces;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
@@ -24,7 +26,7 @@ public interface IUnitOfWork : IDisposable, IAsyncDisposable
     /// </summary>
     /// <typeparam name="TRepository">The repository type to resolve</typeparam>
     /// <returns>The repository instance</returns>
-    TRepository GetRepository<TRepository>() where TRepository : class;
+    TRepository GetRepository<[DynamicallyAccessedMembers(TrimAnnotations.Service)] TRepository>() where TRepository : class;
     
     /// <summary>
     /// Gets a generic repository for the specified entity type
@@ -32,7 +34,7 @@ public interface IUnitOfWork : IDisposable, IAsyncDisposable
     /// <typeparam name="TEntity">The entity type</typeparam>
     /// <typeparam name="TKey">The entity's primary key type</typeparam>
     /// <returns>A repository instance for the entity</returns>
-    IRepository<TEntity, TKey> GetRepository<TEntity, TKey>() 
+    IRepository<TEntity, TKey> GetRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity, TKey>() 
         where TEntity : BaseEntity<TKey>
         where TKey : IEquatable<TKey>;
     
@@ -123,5 +125,5 @@ public interface IUnitOfWork : IDisposable, IAsyncDisposable
     /// <typeparam name="TEntity">The entity type</typeparam>
     /// <param name="entity">The entity instance</param>
     /// <returns>The entity entry</returns>
-    EntityEntry<TEntity> Entry<TEntity>(TEntity entity) where TEntity : class;
+    EntityEntry<TEntity> Entry<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity>(TEntity entity) where TEntity : class;
 }

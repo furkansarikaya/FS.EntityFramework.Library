@@ -1,5 +1,6 @@
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Models;
 using FS.EntityFramework.Library.Paging;
 using Microsoft.EntityFrameworkCore;
@@ -107,7 +108,9 @@ public static class QueryableExtensions
     /// Uses <see cref="FilterOptions.Default"/>: only the entity's own properties can be filtered (nested paths match
     /// nothing). Use the overload with <see cref="FilterOptions"/> to allow nested paths.
     /// </remarks>
-    public static IQueryable<T> ApplyFilter<T>(this IQueryable<T> query, FilterModel filter) =>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    public static IQueryable<T> ApplyFilter<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] T>(this IQueryable<T> query, FilterModel filter) =>
         query.ApplyFilter(filter, null);
 
     /// <summary>
@@ -122,7 +125,9 @@ public static class QueryableExtensions
     /// </param>
     /// <returns>The query with filtering applied</returns>
     /// <remarks>A rejected or unknown field never throws: its condition matches nothing.</remarks>
-    public static IQueryable<T> ApplyFilter<T>(this IQueryable<T> query, FilterModel filter, FilterOptions? options)
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    public static IQueryable<T> ApplyFilter<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] T>(this IQueryable<T> query, FilterModel filter, FilterOptions? options)
     {
         if (filter == null)
             return query;
@@ -159,7 +164,9 @@ public static class QueryableExtensions
     /// Uses <see cref="FilterOptions.Default"/>: only the entity's own properties can be sorted by (nested paths are
     /// skipped). Use the overload with <see cref="FilterOptions"/> to allow nested paths.
     /// </remarks>
-    public static IQueryable<T> ApplySort<T>(this IQueryable<T> query, FilterModel? filter) =>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    public static IQueryable<T> ApplySort<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] T>(this IQueryable<T> query, FilterModel? filter) =>
         query.ApplySort(filter, null);
 
     /// <summary>
@@ -173,7 +180,9 @@ public static class QueryableExtensions
     /// </param>
     /// <returns>The query with sorting applied, or the original query if no valid sorts exist</returns>
     /// <remarks>A rejected or unknown field never throws: that sort item is skipped.</remarks>
-    public static IQueryable<T> ApplySort<T>(this IQueryable<T> query, FilterModel? filter, FilterOptions? options)
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    public static IQueryable<T> ApplySort<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] T>(this IQueryable<T> query, FilterModel? filter, FilterOptions? options)
     {
         if (filter?.Sorts == null || filter.Sorts.Count == 0)
             return query;
@@ -205,17 +214,62 @@ public static class QueryableExtensions
             var keySelector = Expression.Lambda(propertyAccess, parameter);
 
             // Select the appropriate Queryable method
-            var methodName = orderedQuery == null
-                ? (sort.Direction == SortDirection.Descending ? "OrderByDescending" : "OrderBy")
-                : (sort.Direction == SortDirection.Descending ? "ThenByDescending" : "ThenBy");
-
-            var method = typeof(Queryable).GetMethods()
-                .First(m => m.Name == methodName && m.GetParameters().Length == 2)
-                .MakeGenericMethod(typeof(T), propertyAccess.Type);
+            var methodDefinition = orderedQuery == null
+                ? (sort.Direction == SortDirection.Descending ? OrderingMethods.OrderByDescending.Value : OrderingMethods.OrderBy.Value)
+                : (sort.Direction == SortDirection.Descending ? OrderingMethods.ThenByDescending.Value : OrderingMethods.ThenBy.Value);
+            var method = methodDefinition.MakeGenericMethod(typeof(T), propertyAccess.Type);
 
             orderedQuery = (IOrderedQueryable<T>)method.Invoke(null, [orderedQuery ?? (object)query, keySelector])!;
         }
 
         return orderedQuery ?? query;
+    }
+}
+
+/// <summary>
+/// The Queryable ordering overloads, resolved once on first use. Not part of the static extension class, so a failed
+/// lookup throws a descriptive error when sorting and is retried, and does not break the type initialization of
+/// every other query extension.
+/// </summary>
+internal static class OrderingMethods
+{
+    internal static readonly Lazy<MethodInfo> OrderBy = new(() => GetOrderingMethod(nameof(Queryable.OrderBy)), LazyThreadSafetyMode.PublicationOnly);
+    internal static readonly Lazy<MethodInfo> OrderByDescending = new(() => GetOrderingMethod(nameof(Queryable.OrderByDescending)), LazyThreadSafetyMode.PublicationOnly);
+    internal static readonly Lazy<MethodInfo> ThenBy = new(() => GetOrderingMethod(nameof(Queryable.ThenBy)), LazyThreadSafetyMode.PublicationOnly);
+    internal static readonly Lazy<MethodInfo> ThenByDescending = new(() => GetOrderingMethod(nameof(Queryable.ThenByDescending)), LazyThreadSafetyMode.PublicationOnly);
+
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "GetMethods() only enumerates the public Queryable methods; the OrderBy/ThenBy overloads selected here are the only ones invoked and AsQueryable is never called through reflection.")]
+    internal static MethodInfo GetOrderingMethod(string name)
+    {
+        var candidates = typeof(Queryable).GetMethods().Where(method => IsOrderingMethod(method, name)).ToList();
+        return candidates.Count == 1
+            ? candidates[0]
+            : throw new InvalidOperationException($"Expected exactly one Queryable.{name}(source, keySelector) overload but found {candidates.Count}.");
+    }
+
+    internal static bool IsOrderingMethod(MethodInfo method, string name)
+    {
+        if (method.Name != name || !method.IsGenericMethodDefinition || method.GetGenericArguments().Length != 2 ||
+            method.GetParameters() is not [{ ParameterType: var source }, { ParameterType: var selector }])
+            return false;
+
+        var genericArguments = method.GetGenericArguments();
+        var expectedSource = name is nameof(Queryable.ThenBy) or nameof(Queryable.ThenByDescending)
+            ? typeof(IOrderedQueryable<>)
+            : typeof(IQueryable<>);
+        if (!source.IsGenericType || source.GetGenericTypeDefinition() != expectedSource ||
+            source.GetGenericArguments()[0] != genericArguments[0] ||
+            !selector.IsGenericType || selector.GetGenericTypeDefinition() != typeof(Expression<>))
+            return false;
+
+        var delegateType = selector.GetGenericArguments()[0];
+        if (!delegateType.IsGenericType || delegateType.GetGenericTypeDefinition() != typeof(Func<,>))
+            return false;
+
+        var delegateArguments = delegateType.GetGenericArguments();
+        var returnType = method.ReturnType;
+        return delegateArguments[0] == genericArguments[0] && delegateArguments[1] == genericArguments[1] &&
+               returnType.IsGenericType && returnType.GetGenericTypeDefinition() == typeof(IOrderedQueryable<>) &&
+               returnType.GetGenericArguments()[0] == genericArguments[0];
     }
 }

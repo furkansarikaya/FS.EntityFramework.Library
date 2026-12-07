@@ -1,3 +1,5 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.FluentConfiguration;
 
@@ -33,6 +35,8 @@ public interface IDomainConfigurationBuilder
     /// Automatically registers domain repositories for all aggregate roots in the calling assembly
     /// </summary>
     /// <returns>The domain configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain repositories requires aggregate types to be preserved.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     IDomainConfigurationBuilder WithAutoRepositoryDiscovery();
 
     /// <summary>
@@ -40,6 +44,8 @@ public interface IDomainConfigurationBuilder
     /// </summary>
     /// <param name="assembly">The assembly to scan for aggregate roots</param>
     /// <returns>The domain configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain repositories requires aggregate types to be preserved.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     IDomainConfigurationBuilder WithAutoRepositoryDiscovery(System.Reflection.Assembly assembly);
 
     /// <summary>
@@ -48,7 +54,7 @@ public interface IDomainConfigurationBuilder
     /// <typeparam name="TAggregate">The aggregate root type</typeparam>
     /// <typeparam name="TKey">The aggregate identifier type</typeparam>
     /// <returns>The domain configuration builder for further configuration</returns>
-    IDomainConfigurationBuilder WithRepository<TAggregate, TKey>()
+    IDomainConfigurationBuilder WithRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TAggregate, TKey>()
         where TAggregate : AggregateRoot<TKey>
         where TKey : IEquatable<TKey>;
 
@@ -59,7 +65,7 @@ public interface IDomainConfigurationBuilder
     /// <typeparam name="TKey">The aggregate identifier type</typeparam>
     /// <typeparam name="TRepository">The custom repository implementation</typeparam>
     /// <returns>The domain configuration builder for further configuration</returns>
-    IDomainConfigurationBuilder WithCustomRepository<TAggregate, TKey, TRepository>()
+    IDomainConfigurationBuilder WithCustomRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TAggregate, TKey, [DynamicallyAccessedMembers(TrimAnnotations.Service)] TRepository>()
         where TAggregate : AggregateRoot<TKey>
         where TKey : IEquatable<TKey>
         where TRepository : class, Domain.IDomainRepository<TAggregate, TKey>;
@@ -104,6 +110,8 @@ internal class DomainConfigurationBuilder : IDomainConfigurationBuilder
     /// </summary>
     /// <returns>The domain configuration builder for further configuration</returns>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    [RequiresUnreferencedCode("Discovering domain repositories requires aggregate types to be preserved.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     public IDomainConfigurationBuilder WithAutoRepositoryDiscovery()
     {
         // The caller of this method is the application; AddDomainRepositoriesFromCallingAssembly() called from
@@ -117,6 +125,8 @@ internal class DomainConfigurationBuilder : IDomainConfigurationBuilder
     /// </summary>
     /// <param name="assembly">The assembly to scan for aggregate roots</param>
     /// <returns>The domain configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain repositories requires aggregate types to be preserved.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     public IDomainConfigurationBuilder WithAutoRepositoryDiscovery(System.Reflection.Assembly assembly)
     {
         Builder.Services.AddDomainRepositoriesFromAssembly(assembly);
@@ -129,7 +139,7 @@ internal class DomainConfigurationBuilder : IDomainConfigurationBuilder
     /// <typeparam name="TAggregate">The aggregate root type</typeparam>
     /// <typeparam name="TKey">The aggregate identifier type</typeparam>
     /// <returns>The domain configuration builder for further configuration</returns>
-    public IDomainConfigurationBuilder WithRepository<TAggregate, TKey>()
+    public IDomainConfigurationBuilder WithRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TAggregate, TKey>()
         where TAggregate : AggregateRoot<TKey>
         where TKey : IEquatable<TKey>
     {
@@ -144,7 +154,7 @@ internal class DomainConfigurationBuilder : IDomainConfigurationBuilder
     /// <typeparam name="TKey">The aggregate identifier type</typeparam>
     /// <typeparam name="TRepository">The custom repository implementation</typeparam>
     /// <returns>The domain configuration builder for further configuration</returns>
-    public IDomainConfigurationBuilder WithCustomRepository<TAggregate, TKey, TRepository>()
+    public IDomainConfigurationBuilder WithCustomRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TAggregate, TKey, [DynamicallyAccessedMembers(TrimAnnotations.Service)] TRepository>()
         where TAggregate : AggregateRoot<TKey>
         where TKey : IEquatable<TKey>
         where TRepository : class, Domain.IDomainRepository<TAggregate, TKey>

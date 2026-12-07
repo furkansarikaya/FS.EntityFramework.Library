@@ -1,3 +1,5 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -32,7 +34,7 @@ public static class DomainServicesExtensions
     /// <param name="services">The service collection</param>
     /// <param name="serviceLifetime">The service lifetime (default: Scoped)</param>
     /// <returns>The service collection for method chaining</returns>
-    public static IServiceCollection AddDomainRepository<TAggregate, TKey>(
+    public static IServiceCollection AddDomainRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TAggregate, TKey>(
         this IServiceCollection services,
         ServiceLifetime serviceLifetime = ServiceLifetime.Scoped)
         where TAggregate : AggregateRoot<TKey>
@@ -60,7 +62,7 @@ public static class DomainServicesExtensions
     /// <param name="services">The service collection</param>
     /// <param name="serviceLifetime">The service lifetime (default: Scoped)</param>
     /// <returns>The service collection for method chaining</returns>
-    public static IServiceCollection AddCustomDomainRepository<TAggregate, TKey, TRepository>(
+    public static IServiceCollection AddCustomDomainRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TAggregate, TKey, [DynamicallyAccessedMembers(TrimAnnotations.Service)] TRepository>(
         this IServiceCollection services,
         ServiceLifetime serviceLifetime = ServiceLifetime.Scoped)
         where TAggregate : AggregateRoot<TKey>
@@ -83,6 +85,8 @@ public static class DomainServicesExtensions
     /// <param name="assembly">The assembly to scan for aggregate roots</param>
     /// <param name="serviceLifetime">The service lifetime (default: Scoped)</param>
     /// <returns>The service collection for method chaining</returns>
+    [RequiresUnreferencedCode("Discovering domain repositories by scanning assemblies requires aggregate types to be preserved.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     public static IServiceCollection AddDomainRepositoriesFromAssembly(
         this IServiceCollection services,
         System.Reflection.Assembly assembly,
@@ -122,6 +126,8 @@ public static class DomainServicesExtensions
     /// <param name="serviceLifetime">The service lifetime (default: Scoped)</param>
     /// <returns>The service collection for method chaining</returns>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    [RequiresUnreferencedCode("Discovering domain repositories by scanning assemblies requires aggregate types to be preserved.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     public static IServiceCollection AddDomainRepositoriesFromCallingAssembly(
         this IServiceCollection services,
         ServiceLifetime serviceLifetime = ServiceLifetime.Scoped)

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Abstractions;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Infrastructure;
@@ -105,6 +106,7 @@ public static class FluentDependencyInjection
     /// Registers the options configuration and wraps the context registration (see <see cref="Build"/>). Idempotent.
     /// </summary>
     /// <param name="builder">The FS.EntityFramework builder containing service configuration</param>
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The context type is the DbContext subclass the application registered; context types are reference types, so generic instantiations over them share canonical code, and its constructors are preserved for the container exactly as for EF Core's own AddDbContext.")]
     private static void ConfigureDbContext(IFSEntityFrameworkBuilder builder)
     {
         var services = builder.Services;
@@ -189,6 +191,7 @@ public static class FluentDependencyInjection
     }
 
     /// <summary>Wraps one context registration with <see cref="ContextRegistrationWrapper"/>. Idempotent.</summary>
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The context type is the DbContext subclass the application registered; context types are reference types, so generic instantiations over them share canonical code, and its constructors are preserved for the container exactly as for EF Core's own AddDbContext.")]
     private static void WrapContextRegistration(IServiceCollection services, ServiceDescriptor existingRegistration, Type optionsContextType, bool deferPerLease)
     {
         var contextType = existingRegistration.ServiceType;
@@ -242,6 +245,8 @@ public static class FluentDependencyInjection
     /// <see cref="CascadeDeferringDbContextFactory{TContext}"/> around the original one, which stays registered under a
     /// private key. Idempotent.
     /// </summary>
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The context type is the DbContext subclass the application registered; context types are reference types, so generic instantiations over them share canonical code, and its constructors are preserved for the container exactly as for EF Core's own AddDbContext.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2071", Justification = "The context type is the DbContext subclass the application registered; context types are reference types, so generic instantiations over them share canonical code, and its constructors are preserved for the container exactly as for EF Core's own AddDbContext.")]
     private static void DecoratePooledFactory(IServiceCollection services, Type contextType)
     {
         var factoryType = typeof(IDbContextFactory<>).MakeGenericType(contextType);
@@ -260,8 +265,10 @@ public static class FluentDependencyInjection
         services[services.IndexOf(registration)] = new ServiceDescriptor(factoryType, decoration.Create, registration.Lifetime);
     }
 
-    private sealed class PooledFactoryDecoration(Type factoryType, object key, Type decoratorType)
+    private sealed class PooledFactoryDecoration(Type factoryType, object key,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] Type decoratorType)
     {
+        [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(CascadeDeferringDbContextFactory<>))]
         public object Create(IServiceProvider serviceProvider) =>
             Activator.CreateInstance(decoratorType, serviceProvider.GetRequiredKeyedService(factoryType, key))!;
     }
@@ -325,7 +332,7 @@ public static class FluentDependencyInjection
     /// Whether container activation of <paramref name="contextType"/> always passes the container's options: every
     /// public constructor takes a <c>DbContextOptions</c> parameter.
     /// </summary>
-    private static bool AlwaysReceivesContainerOptions(Type contextType)
+    private static bool AlwaysReceivesContainerOptions([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] Type contextType)
     {
         var constructors = contextType.GetConstructors();
         return constructors.Length > 0 && constructors.All(c =>
@@ -337,6 +344,7 @@ public static class FluentDependencyInjection
     /// <c>AddDbContextPool</c>, <c>AddDbContextFactory</c>), which applies the library's options configuration; an
     /// options instance or factory registered by the application may not contain it.
     /// </summary>
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The context type is the DbContext subclass the application registered; context types are reference types, so generic instantiations over them share canonical code, and its constructors are preserved for the container exactly as for EF Core's own AddDbContext.")]
     private static bool ContainerOptionsAreBuiltByEfCore(IServiceCollection services, Type contextType)
     {
         var optionsType = typeof(DbContextOptions<>).MakeGenericType(contextType);

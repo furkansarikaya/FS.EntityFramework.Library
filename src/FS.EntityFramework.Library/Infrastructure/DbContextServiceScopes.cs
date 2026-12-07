@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 // FSChangeTrackerFactory replaces EF Core's IChangeTrackerFactory (an internal EF Core API, EF1001): it is the only
 // way to configure every context instance's ChangeTracker before application code can use it.
 #pragma warning disable EF1001
@@ -289,7 +290,7 @@ internal static class CascadeDeferral
 /// </summary>
 /// <typeparam name="TContext">The context type.</typeparam>
 /// <param name="inner">The factory registered by EF Core.</param>
-internal sealed class CascadeDeferringDbContextFactory<TContext>(IDbContextFactory<TContext> inner) : IDbContextFactory<TContext>
+internal sealed class CascadeDeferringDbContextFactory<[DynamicallyAccessedMembers(TrimAnnotations.Context)] TContext>(IDbContextFactory<TContext> inner) : IDbContextFactory<TContext>
     where TContext : DbContext
 {
     /// <inheritdoc />

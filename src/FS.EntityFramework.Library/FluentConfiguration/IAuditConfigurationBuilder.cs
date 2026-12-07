@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Audit;
 
@@ -59,5 +60,7 @@ public interface IAuditConfigurationBuilder
     /// <summary>Enables change history entries for saves made by this context.</summary>
     /// <param name="configure">Optional configuration for included entities and masked properties.</param>
     /// <returns>The parent builder for method chaining.</returns>
+    [RequiresUnreferencedCode("Change history serializes entity values with System.Text.Json reflection.")]
+    [RequiresDynamicCode("Change history serializes entity values with System.Text.Json reflection.")]
     IAuditConfigurationBuilder WithChangeHistory(Action<AuditTrailOptions>? configure = null);
 }

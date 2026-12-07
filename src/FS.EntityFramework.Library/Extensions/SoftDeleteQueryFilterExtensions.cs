@@ -1,4 +1,7 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
+using System.Reflection;
 using FS.EntityFramework.Library.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -10,6 +13,7 @@ namespace FS.EntityFramework.Library.Extensions;
 /// </summary>
 public static class SoftDeleteQueryFilterExtensions
 {
+    private static readonly MethodInfo EfPropertyBoolMethod = ((Func<object, string, bool>)EF.Property<bool>).Method;
     private const string IsDeletedPropertyName = nameof(ISoftDelete.IsDeleted);
 
     /// <summary>
@@ -78,13 +82,12 @@ public static class SoftDeleteQueryFilterExtensions
     /// <summary>
     /// Builds <c>e =&gt; !EF.Property&lt;bool&gt;(e, "IsDeleted")</c> for the given CLR type.
     /// </summary>
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The lambda delegate type is Func<TEntity, bool> over an EF Core mapped entity type, which is a reference type; its instantiation shares canonical code.")]
     private static LambdaExpression BuildNotDeletedFilter(Type clrType)
     {
         var parameter = Expression.Parameter(clrType, "e");
         var isDeleted = Expression.Call(
-            typeof(EF),
-            nameof(EF.Property),
-            [typeof(bool)],
+            EfPropertyBoolMethod,
             parameter,
             Expression.Constant(IsDeletedPropertyName));
 
@@ -98,7 +101,7 @@ public static class SoftDeleteQueryFilterExtensions
     /// <typeparam name="TEntity">The entity type.</typeparam>
     /// <param name="query">The query.</param>
     /// <returns>The query including soft-deleted entities.</returns>
-    public static IQueryable<TEntity> IncludeDeleted<TEntity>(this IQueryable<TEntity> query)
+    public static IQueryable<TEntity> IncludeDeleted<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity>(this IQueryable<TEntity> query)
         where TEntity : class
     {
         return query.IgnoreQueryFilters([SoftDeleteQueryFilter.Name]);
@@ -111,7 +114,7 @@ public static class SoftDeleteQueryFilterExtensions
     /// <typeparam name="TEntity">The entity type.</typeparam>
     /// <param name="query">The query.</param>
     /// <returns>The query restricted to soft-deleted entities.</returns>
-    public static IQueryable<TEntity> OnlyDeleted<TEntity>(this IQueryable<TEntity> query)
+    public static IQueryable<TEntity> OnlyDeleted<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity>(this IQueryable<TEntity> query)
         where TEntity : class
     {
         return query.IgnoreQueryFilters([SoftDeleteQueryFilter.Name])

@@ -72,7 +72,7 @@ public abstract class AggregateRoot<TKey> : Common.BaseEntity<TKey>, IAggregateR
     /// This method should be called before any state-changing operations
     /// </summary>
     /// <param name="rules">The business rules to check</param>
-    protected void CheckRule(params IBusinessRule[] rules)
+    protected void CheckRule(params ReadOnlySpan<IBusinessRule> rules)
     {
         foreach (var rule in rules)
         {
@@ -81,6 +81,14 @@ public abstract class AggregateRoot<TKey> : Common.BaseEntity<TKey>, IAggregateR
                 throw new BusinessRuleValidationException(rule);
             }
         }
+    }
+
+    /// <inheritdoc cref="CheckRule(ReadOnlySpan{IBusinessRule})"/>
+    /// <remarks>Array overload kept for binary and expression-tree compatibility; a call with individual rules binds to the span overload.</remarks>
+    protected void CheckRule(params IBusinessRule[] rules)
+    {
+        ArgumentNullException.ThrowIfNull(rules);
+        CheckRule((ReadOnlySpan<IBusinessRule>)rules);
     }
 }
 

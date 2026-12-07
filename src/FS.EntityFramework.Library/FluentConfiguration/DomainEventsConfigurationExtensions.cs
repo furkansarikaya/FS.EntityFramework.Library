@@ -1,3 +1,5 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using FS.EntityFramework.Library.Events;
 using Microsoft.Extensions.DependencyInjection;
@@ -41,13 +43,14 @@ public interface IDomainEventsConfigurationBuilder
     /// </summary>
     /// <typeparam name="TDispatcher">The custom dispatcher implementation</typeparam>
     /// <returns>The domain events configuration builder for further configuration</returns>
-    IDomainEventsConfigurationBuilder UsingCustomDispatcher<TDispatcher>()
+    IDomainEventsConfigurationBuilder UsingCustomDispatcher<[DynamicallyAccessedMembers(TrimAnnotations.Service)] TDispatcher>()
         where TDispatcher : class, IDomainEventDispatcher;
     
     /// <summary>
     /// Automatically registers domain event handlers from the calling assembly
     /// </summary>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     IDomainEventsConfigurationBuilder WithAutoHandlerDiscovery();
     
     /// <summary>
@@ -55,6 +58,7 @@ public interface IDomainEventsConfigurationBuilder
     /// </summary>
     /// <param name="assembly">The assembly to scan for handlers</param>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     IDomainEventsConfigurationBuilder WithAutoHandlerDiscovery(Assembly assembly);
     
     /// <summary>
@@ -62,6 +66,7 @@ public interface IDomainEventsConfigurationBuilder
     /// </summary>
     /// <param name="assemblies">The assemblies to scan for handlers</param>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     IDomainEventsConfigurationBuilder WithAutoHandlerDiscovery(params Assembly[] assemblies);
     
     /// <summary>
@@ -69,6 +74,7 @@ public interface IDomainEventsConfigurationBuilder
     /// </summary>
     /// <param name="types">Types whose assemblies will be scanned</param>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     IDomainEventsConfigurationBuilder WithAutoHandlerDiscoveryFromTypes(params Type[] types);
     
     /// <summary>
@@ -76,6 +82,7 @@ public interface IDomainEventsConfigurationBuilder
     /// </summary>
     /// <param name="assembly">The assembly to scan for attributed handlers</param>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     IDomainEventsConfigurationBuilder WithAttributeBasedDiscovery(Assembly assembly);
     
     /// <summary>
@@ -85,6 +92,7 @@ public interface IDomainEventsConfigurationBuilder
     /// <param name="filter">Custom filter for handler types</param>
     /// <param name="serviceLifetime">Service lifetime for registered handlers</param>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     IDomainEventsConfigurationBuilder WithCustomHandlerDiscovery(
         Assembly assembly,
         Func<Type, bool>? filter = null,
@@ -96,7 +104,7 @@ public interface IDomainEventsConfigurationBuilder
     /// <typeparam name="TEvent">The domain event type</typeparam>
     /// <typeparam name="THandler">The handler implementation</typeparam>
     /// <returns>The domain events configuration builder for further configuration</returns>
-    IDomainEventsConfigurationBuilder WithHandler<TEvent, THandler>()
+    IDomainEventsConfigurationBuilder WithHandler<TEvent, [DynamicallyAccessedMembers(TrimAnnotations.Service)] THandler>()
         where TEvent : class, FS.EntityFramework.Library.Common.IDomainEvent
         where THandler : class, IDomainEventHandler<TEvent>;
     

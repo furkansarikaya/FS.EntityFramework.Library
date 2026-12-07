@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using FS.EntityFramework.Library.Events;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,6 +17,7 @@ public static partial class DomainEventExtensions
     /// <param name="services">The service collection</param>
     /// <param name="assembly">The assembly to scan</param>
     /// <returns>The service collection for chaining</returns>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
     public static IServiceCollection AddAttributedDomainEventHandlers(
         this IServiceCollection services,
         Assembly assembly)

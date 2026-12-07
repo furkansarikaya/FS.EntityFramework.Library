@@ -171,6 +171,9 @@ public sealed class FilterExpressionBuilderTests
         Assert.StartsWith($"Invalid filter operator: '{op}'.", ex.Message);
         Assert.Contains("equals, notequals, contains", ex.Message);
         Assert.Contains("gte, lt, lte, sw, ew", ex.Message);
+        Assert.EndsWith("Valid operators: equals, notequals, contains, startswith, endswith, greaterthan, greaterthanorequal, " +
+            "lessthan, lessthanorequal, isnull, isnotnull, isempty, isnotempty, in, notin, eq, neq, gt, gte, lt, lte, sw, ew",
+            ex.Message);
     }
 
     [Fact]

@@ -1,3 +1,5 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using FS.EntityFramework.Library.Common;
 
@@ -10,7 +12,7 @@ namespace FS.EntityFramework.Library.Domain;
 /// </summary>
 /// <typeparam name="TAggregate">The aggregate root type</typeparam>
 /// <typeparam name="TKey">The aggregate identifier type</typeparam>
-public interface IDomainRepository<TAggregate, in TKey>
+public interface IDomainRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TAggregate, in TKey>
     where TAggregate : AggregateRoot<TKey>
     where TKey : IEquatable<TKey>
 {

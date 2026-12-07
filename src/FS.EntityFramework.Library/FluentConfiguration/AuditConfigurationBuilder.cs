@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Audit;
 using FS.EntityFramework.Library.Diagnostics;
@@ -114,6 +115,8 @@ internal class AuditConfigurationBuilder : IAuditConfigurationBuilder
     }
 
     /// <inheritdoc />
+    [RequiresUnreferencedCode("Change history serializes entity values with System.Text.Json reflection.")]
+    [RequiresDynamicCode("Change history serializes entity values with System.Text.Json reflection.")]
     public IAuditConfigurationBuilder WithChangeHistory(Action<AuditTrailOptions>? configure = null)
     {
         var options = new AuditTrailOptions();

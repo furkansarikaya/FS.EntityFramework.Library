@@ -97,6 +97,10 @@ public sealed class FilterBuilderTests
     [Fact]
     public void Generic_builder_extracts_property_paths_and_formats_values_invariantly()
     {
+        object?[] inValues = [1, 3];
+        var arraySet = FilterBuilder<Product>.Create().WhereIn(p => p.Id, inValues).Build();
+        Assert.Equal("1,3", arraySet.Filters.Single().Value);
+
         var date = new DateTime(2030, 1, 2, 3, 4, 5, DateTimeKind.Utc);
         var model = FilterBuilder<Product>.Create()
             .Search("s")

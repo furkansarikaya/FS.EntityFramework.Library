@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
 using FS.EntityFramework.Library.FluentConfiguration;
@@ -51,6 +52,7 @@ public class DomainEventDispatcher : IDomainEventDispatcher
     /// <param name="domainEvent">The domain event to dispatch</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>A task representing the asynchronous operation</returns>
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The event type is the run-time type of an event instance and the handlers are resolved from the container, which keeps their constructors. EF Core (DbContext) is itself not trim or AOT compatible, so applications using this library already accept run-time generic instantiation.")]
     public async Task DispatchAsync(IDomainEvent domainEvent, CancellationToken cancellationToken = default)
     {
         var domainEventType = domainEvent.GetType();
@@ -131,6 +133,8 @@ public class DomainEventDispatcher : IDomainEventDispatcher
     {
         private readonly Func<object, IDomainEvent, CancellationToken, Task> _invoke;
 
+        [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The event type is the run-time type of an event instance and the handlers are resolved from the container, which keeps their constructors. EF Core (DbContext) is itself not trim or AOT compatible, so applications using this library already accept run-time generic instantiation; value-type events are not supported by AOT.")]
+        [UnconditionalSuppressMessage("Trimming", "IL2060", Justification = "The event type is the run-time type of an event instance and the handlers are resolved from the container, which keeps their constructors. EF Core (DbContext) is itself not trim or AOT compatible, so applications using this library already accept run-time generic instantiation; value-type events are not supported by AOT.")]
         public Invoker(Type eventType)
         {
             HandlerType = typeof(IDomainEventHandler<>).MakeGenericType(eventType);
@@ -173,6 +177,7 @@ public class DomainEventDispatcher : IDomainEventDispatcher
     /// At least one event has a registered <see cref="IDomainEventHandler{TDomainEvent}"/>. No handler has been
     /// invoked; call <c>SaveChangesAsync()</c> instead.
     /// </exception>
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The event type is the run-time type of an event instance and the handlers are resolved from the container, which keeps their constructors. EF Core (DbContext) is itself not trim or AOT compatible, so applications using this library already accept run-time generic instantiation.")]
     public void Dispatch(IReadOnlyList<IDomainEvent> domainEvents)
     {
         ArgumentNullException.ThrowIfNull(domainEvents);

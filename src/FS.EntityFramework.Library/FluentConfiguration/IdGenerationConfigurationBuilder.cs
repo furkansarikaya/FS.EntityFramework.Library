@@ -1,3 +1,5 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Abstractions;
 using FS.EntityFramework.Library.Factories;
 using FS.EntityFramework.Library.Interceptors;
@@ -32,7 +34,7 @@ internal class IdGenerationConfigurationBuilder : IIdGenerationConfigurationBuil
     /// <typeparam name="TKey">The key type this generator handles</typeparam>
     /// <typeparam name="TGenerator">The generator implementation</typeparam>
     /// <returns>The builder for method chaining</returns>
-    public IIdGenerationConfigurationBuilder WithGenerator<TKey, TGenerator>()
+    public IIdGenerationConfigurationBuilder WithGenerator<TKey, [DynamicallyAccessedMembers(TrimAnnotations.Service)] TGenerator>()
         where TKey : IEquatable<TKey>
         where TGenerator : class, IIdGenerator<TKey>
     {

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -30,6 +31,8 @@ namespace FS.EntityFramework.Library.Interceptors;
 /// runs only this interceptor (<see cref="IsFixing"/>).
 /// </para>
 /// </remarks>
+[UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Change history is opt-in through WithChangeHistory(), which is annotated. The values written are database provider values (strings, numbers, Guid, dates, byte[]) and dictionaries of JsonElement, which the reflection-based System.Text.Json serializer handles without trimmed members. It needs JsonSerializerIsReflectionEnabledByDefault, which the annotated opt-in documents; the type's static initialization does not use the serializer.")]
+[UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Change history is opt-in through WithChangeHistory(), which is annotated. The values written are database provider values (strings, numbers, Guid, dates, byte[]) and dictionaries of JsonElement, which the reflection-based System.Text.Json serializer handles without trimmed members. It needs JsonSerializerIsReflectionEnabledByDefault, which the annotated opt-in documents; the type's static initialization does not use the serializer.")]
 internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
 {
     internal const string GeneratedPlaceholder = "<generated>";
@@ -42,10 +45,18 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
     /// </summary>
     private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    private static readonly JsonElement GeneratedJson = JsonSerializer.SerializeToElement(GeneratedPlaceholder, Json);
-    private static readonly JsonElement MaskedJson = JsonSerializer.SerializeToElement(MaskedValue, Json);
+    // Parsed, not serialized: this type is initialized by FSContextStateResetter for every pooled context, also without
+    // change history, and must not need the reflection serializer (JsonSerializerIsReflectionEnabledByDefault=false)
+    private static readonly JsonElement GeneratedJson = ParseString(GeneratedPlaceholder);
+    private static readonly JsonElement MaskedJson = ParseString(MaskedValue);
 
-    private static readonly ConditionalWeakTable<DbContext, PendingTrailState> Pending = new();
+    private static JsonElement ParseString(string value) => JsonDocument.Parse("\"" + value + "\"").RootElement.Clone();
+
+    /// <summary>Pending state per context, in its own type so that <see cref="Reset"/> touches no other static state.</summary>
+    private static class PendingStore
+    {
+        internal static readonly ConditionalWeakTable<DbContext, PendingTrailState> Table = new();
+    }
 
     // Rows created by this interceptor: rows of an earlier attempt that are still Added are dropped before a new capture
     private static readonly ConditionalWeakTable<AuditTrailEntry, object> Generated = new();
@@ -80,7 +91,7 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
     /// Whether <paramref name="context"/> is running the key fix-up save: the bridge then runs only this interceptor.
     /// </summary>
     internal static bool IsFixing(DbContext? context) =>
-        context != null && Pending.TryGetValue(context, out var state) && state.Fixing;
+        context != null && PendingStore.Table.TryGetValue(context, out var state) && state.Fixing;
 
     /// <inheritdoc />
     public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
@@ -113,12 +124,12 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
     public override int SavedChanges(SaveChangesCompletedEventData eventData, int result)
     {
         var context = eventData.Context;
-        if (context == null || !Pending.TryGetValue(context, out var state) || state.Fixing) return result;
+        if (context == null || !PendingStore.Table.TryGetValue(context, out var state) || state.Fixing) return result;
         result = WithoutTrailRows(context, state, result);
         if (FinishDeferred(context, state))
         {
             try { context.SaveChanges(); }
-            finally { Pending.Remove(context); }
+            finally { PendingStore.Table.Remove(context); }
         }
         return result;
     }
@@ -127,12 +138,12 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
     public override async ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
     {
         var context = eventData.Context;
-        if (context == null || !Pending.TryGetValue(context, out var state) || state.Fixing) return result;
+        if (context == null || !PendingStore.Table.TryGetValue(context, out var state) || state.Fixing) return result;
         result = WithoutTrailRows(context, state, result);
         if (FinishDeferred(context, state))
         {
             try { await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false); }
-            finally { Pending.Remove(context); }
+            finally { PendingStore.Table.Remove(context); }
         }
         return result;
     }
@@ -224,7 +235,7 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
         // Rows can only be tracked when the model maps AuditTrailEntry (the default sink requires it; a custom sink may
         // add them to the context itself). Otherwise context.Entry(row) would throw, so the rows are never looked up.
         var state = new PendingTrailState(built, context.Model.FindEntityType(typeof(AuditTrailEntry)) != null);
-        Pending.AddOrUpdate(context, state);
+        PendingStore.Table.AddOrUpdate(context, state);
         return state;
     }
 
@@ -477,7 +488,7 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
 
         if (!save)
         {
-            Pending.Remove(context);
+            PendingStore.Table.Remove(context);
             return false;
         }
 
@@ -487,8 +498,8 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
 
     private static void Clear(DbContext? context)
     {
-        if (context == null || !Pending.TryGetValue(context, out var state)) return;
-        Pending.Remove(context);
+        if (context == null || !PendingStore.Table.TryGetValue(context, out var state)) return;
+        PendingStore.Table.Remove(context);
         if (state.Fixing || !state.Trackable) return;
         foreach (var row in state.Rows)
         {

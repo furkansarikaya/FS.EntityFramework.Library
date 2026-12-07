@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Extensions;
 using Microsoft.EntityFrameworkCore;
 

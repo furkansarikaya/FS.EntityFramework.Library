@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Abstractions;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -36,6 +37,7 @@ public class IdGeneratorFactory : IIdGeneratorFactory
     /// The registered generator, or <see langword="null"/> when none is registered or <paramref name="keyType"/>
     /// does not implement <c>IEquatable</c> of itself.
     /// </returns>
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Key types are the entity key types EF Core maps (Guid, string, numeric, Ulid), whose IIdGenerator<TKey> and IEquatable<TKey> instantiations are rooted by the registered generator and by the key type itself.")]
     public IIdGenerator? GetGeneratorForType(Type keyType)
     {
         // First, validate that the type satisfies our constraints
@@ -62,6 +64,7 @@ public class IdGeneratorFactory : IIdGeneratorFactory
     /// </summary>
     /// <param name="keyType">The type to validate</param>
     /// <returns>True if the type implements IEquatable&lt;T&gt; of itself</returns>
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "IEquatable<T> over the key type is rooted by the key type itself, which implements it.")]
     private static bool IsValidKeyType(Type keyType)
     {
         // Check if the type implements IEquatable<keyType>

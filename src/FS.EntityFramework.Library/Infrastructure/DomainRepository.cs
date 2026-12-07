@@ -1,10 +1,13 @@
 using System.Linq.Expressions;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
 using FS.EntityFramework.Library.Paging;
 using FS.EntityFramework.Library.UnitOfWorks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Query;
 
 namespace FS.EntityFramework.Library.Infrastructure;
 
@@ -14,10 +17,19 @@ namespace FS.EntityFramework.Library.Infrastructure;
 /// </summary>
 /// <typeparam name="TAggregate">The aggregate root type</typeparam>
 /// <typeparam name="TKey">The aggregate identifier type</typeparam>
-public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggregate, TKey>
+public class DomainRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TAggregate, TKey> : Domain.IDomainRepository<TAggregate, TKey>
     where TAggregate : AggregateRoot<TKey>
     where TKey : IEquatable<TKey>
 {
+    private static readonly MethodInfo StringContainsMethod = typeof(string).GetMethod(nameof(string.Contains), [typeof(string)])!;
+    private static readonly MethodInfo StringToLowerMethod = typeof(string).GetMethod(nameof(string.ToLower), Type.EmptyTypes)!;
+    private static readonly ConditionalWeakTable<Type, ToStringMethodCache> ToStringMethods = new();
+
+    private sealed class ToStringMethodCache(MethodInfo? method)
+    {
+        public MethodInfo? Method { get; } = method;
+    }
+
     private readonly IUnitOfWork _unitOfWork;
     private readonly Interfaces.IRepository<TAggregate, TKey> _efRepository;
     private readonly DbContext _context;
@@ -30,6 +42,8 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
     /// </summary>
     private static readonly MethodInfo? AsSplitQueryMethod = FindAsSplitQueryMethod();
 
+    [UnconditionalSuppressMessage("Trimming", "IL2060", Justification = "AsSplitQuery is instantiated over the aggregate type, which is already referenced by this class.")]
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The aggregate is a reference type, whose generic instantiations share canonical code and need no extra native code.")]
     private static MethodInfo? FindAsSplitQueryMethod()
     {
         var relationalExtensionsType = Type.GetType(
@@ -300,22 +314,19 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
     /// <summary>
     /// Applies an include chain starting from a root include expression.
     /// </summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2060", Justification = "Include/ThenInclude are instantiated over the aggregate and the navigation types named by the caller's own include expressions, which are therefore already referenced.")]
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Navigation types are reference types (or IEnumerable of them), whose generic instantiations share canonical code and need no extra native code.")]
     private IQueryable<TAggregate> ApplyIncludeChain(
         IQueryable<TAggregate> query,
         Domain.IncludeExpressionInfo rootInclude,
         List<Domain.IncludeExpressionInfo> allIncludes)
     {
         // Apply the root include
-        var includeMethod = typeof(EntityFrameworkQueryableExtensions)
-            .GetMethods()
-            .First(m => m.Name == "Include" && m.GetParameters().Length == 2 &&
-                       m.GetParameters()[1].ParameterType.GetGenericTypeDefinition() == typeof(Expression<>));
-
         // Use expression's ReturnType instead of PropertyType:
         // For reference includes: ReturnType = PropertyType (e.g., Customer)
         // For collection includes: ReturnType = IEnumerable<PropertyType> (e.g., IEnumerable<OrderItem>)
         // This ensures the generic type matches the expression's delegate signature
-        var genericIncludeMethod = includeMethod.MakeGenericMethod(typeof(TAggregate), rootInclude.Expression.ReturnType);
+        var genericIncludeMethod = EfIncludeMethods.Include.Value.MakeGenericMethod(typeof(TAggregate), rootInclude.Expression.ReturnType);
 
         var includableQuery = genericIncludeMethod.Invoke(null, [query, rootInclude.Expression]);
 
@@ -335,6 +346,8 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
     /// <summary>
     /// Applies ThenInclude recursively.
     /// </summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2060", Justification = "Include/ThenInclude are instantiated over the aggregate and the navigation types named by the caller's own include expressions, which are therefore already referenced.")]
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Navigation types are reference types (or IEnumerable of them), whose generic instantiations share canonical code and need no extra native code.")]
     private object ApplyThenIncludeChain(
         object includableQuery,
         Domain.IncludeExpressionInfo parentInclude,
@@ -342,43 +355,9 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         List<Domain.IncludeExpressionInfo> allIncludes)
     {
         // Get the appropriate ThenInclude method based on whether parent is collection
-        var thenIncludeMethods = typeof(EntityFrameworkQueryableExtensions)
-            .GetMethods()
-            .Where(m => m.Name == "ThenInclude")
-            .ToList();
-
-        MethodInfo? thenIncludeMethod;
-
-        if (parentInclude.IsCollection)
-        {
-            // ThenInclude for collection: IIncludableQueryable<TEntity, IEnumerable<TPreviousProperty>>
-            thenIncludeMethod = thenIncludeMethods.FirstOrDefault(m =>
-            {
-                var parameters = m.GetParameters();
-                if (parameters.Length != 2) return false;
-                var paramType = parameters[0].ParameterType;
-                if (!paramType.IsGenericType) return false;
-                var genericArgs = paramType.GetGenericArguments();
-                return genericArgs.Length == 2 && genericArgs[1].IsGenericType &&
-                       genericArgs[1].GetGenericTypeDefinition() == typeof(IEnumerable<>);
-            });
-        }
-        else
-        {
-            // ThenInclude for reference
-            thenIncludeMethod = thenIncludeMethods.FirstOrDefault(m =>
-            {
-                var parameters = m.GetParameters();
-                if (parameters.Length != 2) return false;
-                var paramType = parameters[0].ParameterType;
-                if (!paramType.IsGenericType) return false;
-                var genericArgs = paramType.GetGenericArguments();
-                return genericArgs.Length == 2 && !genericArgs[1].IsGenericType;
-            });
-        }
-
-        if (thenIncludeMethod == null)
-            return includableQuery;
+        var thenIncludeMethod = parentInclude.IsCollection
+            ? EfIncludeMethods.ThenIncludeCollection.Value
+            : EfIncludeMethods.ThenIncludeReference.Value;
 
         // parentInclude.PropertyType is the element type (e.g., OrderItem) which is correct
         // for TPreviousProperty - the IEnumerable<> wrapper is in the method's parameter type.
@@ -479,6 +458,7 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
     /// <param name="query">The query to apply search to</param>
     /// <param name="specification">The specification containing search configuration</param>
     /// <returns>The query with search filter applied</returns>
+    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "ToString() is declared on object and is never trimmed, so it is found on every property type.")]
     private static IQueryable<TAggregate> ApplySearch(
         IQueryable<TAggregate> query,
         Domain.ISpecification<TAggregate> specification)
@@ -496,8 +476,6 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
 
         // Invariant: under tr-TR, ToLower() turns "I" into the dotless "ı", which never matches the database's lower()
         var searchTerm = specification.SearchTerm.ToLowerInvariant();
-        var containsMethod = typeof(string).GetMethod("Contains", [typeof(string)])!;
-        var toLowerMethod = typeof(string).GetMethod("ToLower", Type.EmptyTypes)!;
         // A query parameter, never a constant: one query plan for every term, and the term stays out of the SQL text
         // and logs
         var searchValue = Extensions.QueryParameter.Bind(searchTerm);
@@ -516,7 +494,8 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
             if (propertyExpression.Type != typeof(string))
             {
                 // Try to convert to string
-                var toStringMethod = propertyExpression.Type.GetMethod("ToString", Type.EmptyTypes);
+                var toStringMethod = ToStringMethods.GetValue(propertyExpression.Type,
+                    static type => new ToStringMethodCache(type.GetMethod(nameof(ToString), Type.EmptyTypes))).Method;
                 if (toStringMethod != null)
                 {
                     propertyExpression = Expression.Call(propertyExpression, toStringMethod);
@@ -534,10 +513,10 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
                 Expression.Constant(null, typeof(string)));
 
             // Create: property.ToLower().Contains(searchTerm)
-            var toLowerCall = Expression.Call(propertyExpression, toLowerMethod);
+            var toLowerCall = Expression.Call(propertyExpression, StringToLowerMethod);
             var containsCall = Expression.Call(
                 toLowerCall,
-                containsMethod,
+                StringContainsMethod,
                 searchValue);
 
             // Combine with null check: property != null && property.ToLower().Contains(searchTerm)
@@ -782,4 +761,41 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
     }
 
     #endregion
+}
+
+
+/// <summary>
+/// The Include/ThenInclude overloads of EF Core, resolved once on first use. Not generic, so every repository type
+/// shares one lookup; a lookup that fails throws a descriptive error on use and is retried, instead of breaking the
+/// type initialization of every repository.
+/// </summary>
+internal static class EfIncludeMethods
+{
+    internal static readonly Lazy<MethodInfo> Include = new(() => Find(nameof(EntityFrameworkQueryableExtensions.Include), 2,
+        typeof(IQueryable<>), collection: null), LazyThreadSafetyMode.PublicationOnly);
+
+    internal static readonly Lazy<MethodInfo> ThenIncludeCollection = new(() => Find(nameof(EntityFrameworkQueryableExtensions.ThenInclude), 3,
+        typeof(IIncludableQueryable<,>), collection: true), LazyThreadSafetyMode.PublicationOnly);
+
+    internal static readonly Lazy<MethodInfo> ThenIncludeReference = new(() => Find(nameof(EntityFrameworkQueryableExtensions.ThenInclude), 3,
+        typeof(IIncludableQueryable<,>), collection: false), LazyThreadSafetyMode.PublicationOnly);
+
+    private static MethodInfo Find(string name, int genericArguments, Type sourceDefinition, bool? collection)
+    {
+        var candidates = typeof(EntityFrameworkQueryableExtensions)
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Where(m => m.Name == name && m.IsGenericMethodDefinition && m.GetGenericArguments().Length == genericArguments &&
+                m.GetParameters() is [{ ParameterType: var source }, { ParameterType: var selector }] &&
+                source.IsGenericType && source.GetGenericTypeDefinition() == sourceDefinition &&
+                (collection is not { } isCollection || (source.GetGenericArguments()[1].IsGenericType == isCollection &&
+                    (!isCollection || source.GetGenericArguments()[1].GetGenericTypeDefinition() == typeof(IEnumerable<>)))) &&
+                selector.IsGenericType && selector.GetGenericTypeDefinition() == typeof(Expression<>))
+            .ToList();
+
+        return candidates.Count == 1
+            ? candidates[0]
+            : throw new InvalidOperationException(
+                $"Expected exactly one EntityFrameworkQueryableExtensions.{name} overload for includes but found {candidates.Count}; " +
+                "this version of EF Core is not supported by this library version.");
+    }
 }

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
 using System.Reflection;
@@ -35,6 +36,7 @@ internal static partial class FilterPathResolver
     /// </param>
     /// <param name="forSort">Check <see cref="FilterOptions.SortableProperties"/> instead of <see cref="FilterOptions.FilterableProperties"/>.</param>
     /// <param name="enforceAllowList">Apply the filter/sort allow-list (false for search, which has its own list).</param>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
     internal static MemberExpression? Resolve(Expression instance, string? path, FilterOptions options, IModel? model,
         IReadOnlySet<string>? projectionMembers = null, bool forSort = false, bool enforceAllowList = true)
     {
@@ -103,6 +105,7 @@ internal static partial class FilterPathResolver
         return finder.Model;
     }
 
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
     private static PropertyInfo? FindClrProperty(Type type, string name)
     {
         PropertyInfo? property;
@@ -130,6 +133,7 @@ internal static partial class FilterPathResolver
     /// type and no such <c>Select</c> is recognised (a conditional projection, another source), the set is empty:
     /// every field is unknown. <see langword="null"/> (the mapped or in-memory rules apply) otherwise.
     /// </summary>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
     internal static IReadOnlySet<string>? FindProjectionMembers(IQueryable query, IModel? model)
     {
         var elementType = query.ElementType;
@@ -258,6 +262,7 @@ internal static partial class FilterPathResolver
     internal static bool HasExclusions(IModel? model) => model != null && ExcludedMembers(model).Count > 0;
 
     /// <summary>Whether <paramref name="name"/> of the mapped type <paramref name="type"/> is excluded from filtering.</summary>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
     internal static bool IsExcludedProperty(IModel? model, Type type, string name) =>
         model?.FindEntityType(type) is { } entityType && IsExcluded(entityType, name);
 
@@ -319,6 +324,7 @@ internal static partial class FilterPathResolver
                 Visit(queryable.Expression);
         }
 
+        [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "Only the interfaces of types of query constants inside an already built expression tree are inspected to find nested queries; those types are alive because their instances are.")]
         public override Expression? Visit(Expression? node)
         {
             if (node != null && MustExamine(node))
@@ -334,6 +340,7 @@ internal static partial class FilterPathResolver
         /// Whether <paramref name="type"/> is a collection whose elements are queries or enumerables (<c>IQueryable&lt;T&gt;[]</c>,
         /// <c>List&lt;IEnumerable&lt;T&gt;&gt;</c>): it may carry queries that cannot be told from its static type.
         /// </summary>
+        [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "Only the interfaces of types of query constants inside an already built expression tree are inspected to find nested queries; those types are alive because their instances are.")]
         private static bool HoldsQueries(Type type)
         {
             if (typeof(IQueryable).IsAssignableFrom(type))
@@ -371,6 +378,7 @@ internal static partial class FilterPathResolver
         /// compiled code). Anything else that may produce a query (an array index, a user method, an invocation, a
         /// conditional, a coalesce, ...) is not evaluated: it fails closed.
         /// </summary>
+        [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "Only the interfaces of types of query constants inside an already built expression tree are inspected to find nested queries; those types are alive because their instances are.")]
         private void Examine(Expression node)
         {
             if (IsParameterChain(node))
@@ -469,6 +477,7 @@ internal static partial class FilterPathResolver
         }
     }
 
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
     private static Type? QueryElementType(Type type)
     {
         static bool IsQueryable(Type t) => t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IQueryable<>);

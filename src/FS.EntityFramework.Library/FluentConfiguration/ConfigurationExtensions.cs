@@ -1,3 +1,5 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Interceptors;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -55,7 +57,7 @@ public static class ConfigurationExtensions
     /// <paramref name="serviceLifetime"/> is scoped or transient and <typeparamref name="TInterceptor"/> is not only a
     /// save changes interceptor; or <typeparamref name="TInterceptor"/> is one of the library's interceptors.
     /// </exception>
-    public static IFSEntityFrameworkBuilder WithInterceptor<TInterceptor>(
+    public static IFSEntityFrameworkBuilder WithInterceptor<[DynamicallyAccessedMembers(TrimAnnotations.Interceptor)] TInterceptor>(
         this IFSEntityFrameworkBuilder builder,
         ServiceLifetime serviceLifetime = ServiceLifetime.Scoped)
         where TInterceptor : class, IInterceptor

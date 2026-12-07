@@ -1,3 +1,5 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -15,7 +17,7 @@ public static class GuidV7EntityConfigurationExtensions
     /// <param name="propertyExpression">The GUID property to configure.</param>
     /// <typeparam name="TEntity">The entity type.</typeparam>
     /// <returns>The configured property builder.</returns>
-    public static PropertyBuilder<Guid> ConfigureAsGuidV7<TEntity>(
+    public static PropertyBuilder<Guid> ConfigureAsGuidV7<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity>(
         this EntityTypeBuilder<TEntity> builder,
         Expression<Func<TEntity, Guid>> propertyExpression) where TEntity : class
     {
@@ -30,7 +32,7 @@ public static class GuidV7EntityConfigurationExtensions
     /// <param name="propertyExpression">The nullable GUID property to configure.</param>
     /// <typeparam name="TEntity">The entity type.</typeparam>
     /// <returns>The configured property builder.</returns>
-    public static PropertyBuilder<Guid?> ConfigureAsGuidV7<TEntity>(
+    public static PropertyBuilder<Guid?> ConfigureAsGuidV7<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity>(
         this EntityTypeBuilder<TEntity> builder,
         Expression<Func<TEntity, Guid?>> propertyExpression) where TEntity : class
     {

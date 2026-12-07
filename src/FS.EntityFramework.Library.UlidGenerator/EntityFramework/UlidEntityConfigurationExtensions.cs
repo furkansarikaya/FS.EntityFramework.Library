@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Reflection;
 using FS.EntityFramework.Library.UlidGenerator.Converters;
@@ -11,10 +12,17 @@ namespace FS.EntityFramework.Library.UlidGenerator.EntityFramework;
 /// </summary>
 public static class UlidEntityConfigurationExtensions
 {
+    // Same member requirements EF Core places on entity types (DbContext.Set<TEntity>())
+    private const DynamicallyAccessedMemberTypes EntityMembers =
+        DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.NonPublicConstructors |
+        DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields |
+        DynamicallyAccessedMemberTypes.PublicProperties | DynamicallyAccessedMemberTypes.NonPublicProperties |
+        DynamicallyAccessedMemberTypes.Interfaces;
+
     /// <summary>
     /// Configures ULID property with basic database storage as string
     /// </summary>
-    public static PropertyBuilder<Ulid> ConfigureAsUlid<TEntity>(
+    public static PropertyBuilder<Ulid> ConfigureAsUlid<[DynamicallyAccessedMembers(EntityMembers)] TEntity>(
         this EntityTypeBuilder<TEntity> builder,
         Expression<Func<TEntity, Ulid>> propertyExpression) where TEntity : class
     {
@@ -26,7 +34,7 @@ public static class UlidEntityConfigurationExtensions
     /// <summary>
     /// Configures nullable ULID property
     /// </summary>
-    public static PropertyBuilder<Ulid?> ConfigureAsUlid<TEntity>(
+    public static PropertyBuilder<Ulid?> ConfigureAsUlid<[DynamicallyAccessedMembers(EntityMembers)] TEntity>(
         this EntityTypeBuilder<TEntity> builder,
         Expression<Func<TEntity, Ulid?>> propertyExpression) where TEntity : class
     {
@@ -52,6 +60,7 @@ public static class UlidEntityConfigurationExtensions
     /// <see cref="ConfigureAsUlid{TEntity}(EntityTypeBuilder{TEntity}, Expression{Func{TEntity, Ulid}})"/>.
     /// </para>
     /// </remarks>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
     public static void ConfigureUlidEntities(this ModelBuilder modelBuilder)
     {
         ArgumentNullException.ThrowIfNull(modelBuilder);

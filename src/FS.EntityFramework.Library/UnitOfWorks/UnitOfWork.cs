@@ -1,3 +1,5 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using FS.EntityFramework.Library.Common;
@@ -49,7 +51,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// Thread-safe repository cache with proper lifecycle management.
     /// Uses weak references to prevent memory leaks and supports safe disposal.
     /// </summary>
-    private readonly ConcurrentDictionary<string, RepositoryCacheEntry> _repositoryCache = new();
+    private readonly ConcurrentDictionary<RepositoryCacheKey, RepositoryCacheEntry> _repositoryCache = new();
 
     /// <summary>
     /// Lock object for thread-safe repository creation when cache misses occur.
@@ -78,7 +80,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// <returns>The repository instance</returns>
     /// <exception cref="InvalidOperationException">Thrown when repository cannot be resolved or is not registered</exception>
     /// <exception cref="ObjectDisposedException">Thrown when UnitOfWork has been disposed</exception>
-    public TRepository GetRepository<TRepository>() where TRepository : class
+    public TRepository GetRepository<[DynamicallyAccessedMembers(TrimAnnotations.Service)] TRepository>() where TRepository : class
     {
         // Ensure the unit of work is not disposed.
         ThrowIfDisposed();
@@ -114,7 +116,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// <typeparam name="TEntity">The entity type</typeparam>
     /// <typeparam name="TKey">The entity's primary key type</typeparam>
     /// <returns>A repository instance for the entity</returns>
-    public IRepository<TEntity, TKey> GetRepository<TEntity, TKey>()
+    public IRepository<TEntity, TKey> GetRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity, TKey>()
         where TEntity : BaseEntity<TKey>
         where TKey : IEquatable<TKey>
     {
@@ -152,7 +154,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// <typeparam name="TEntity">The entity type</typeparam>
     /// <typeparam name="TKey">The entity's primary key type</typeparam>
     /// <returns>A repository instance for the entity</returns>
-    public IRepository<TEntity, TKey> Repository<TEntity, TKey>()
+    public IRepository<TEntity, TKey> Repository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity, TKey>()
         where TEntity : BaseEntity<TKey>
         where TKey : IEquatable<TKey>
     {
@@ -160,25 +162,6 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
         return GetRepository<TEntity, TKey>();
     }
 
-    /// <summary>
-    /// Creates a unique cache key for repository instances that prevents type collisions
-    /// This method ensures that entities with the same key type get different repository instances
-    /// </summary>
-    /// <typeparam name="TEntity">The entity type</typeparam>
-    /// <typeparam name="TKey">The entity's primary key type</typeparam>
-    /// <returns>A unique cache key string</returns>
-    private static string CreateRepositoryCacheKey<TEntity, TKey>()
-        where TEntity : BaseEntity<TKey>
-        where TKey : IEquatable<TKey>
-    {
-        var entityType = typeof(TEntity);
-        var keyType = typeof(TKey);
-
-        // Create composite key format: "IRepository<EntityFullName,KeyFullName>"
-        // Example: "IRepository<MyApp.Entities.Product,System.Int32>"
-        // This ensures Product<int> and Category<int> get different cache keys
-        return $"IRepository<{entityType.FullName},{keyType.FullName}>";
-    }
 
     // ===== PERSISTENCE OPERATIONS =====
 
@@ -385,33 +368,22 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// <typeparam name="TEntity">The entity type</typeparam>
     /// <param name="entity">The entity instance</param>
     /// <returns>The entity entry</returns>
-    public EntityEntry<TEntity> Entry<TEntity>(TEntity entity) where TEntity : class
+    public EntityEntry<TEntity> Entry<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity>(TEntity entity) where TEntity : class
     {
         return context.Entry(entity);
     }
 
     /// <summary>
-    /// Creates a secure cache key that prevents type collisions and handles edge cases.
-    /// This method addresses issues with null FullName values and assembly conflicts.
+    /// Creates an unambiguous cache key from the runtime entity and key types.
     /// </summary>
     /// <typeparam name="TEntity">The entity type</typeparam>
     /// <typeparam name="TKey">The entity's primary key type</typeparam>
-    /// <returns>A unique, collision-resistant cache key</returns>
-    private static string CreateSecureRepositoryCacheKey<TEntity, TKey>()
+    /// <returns>A cache key containing the entity and key <see cref="Type"/> instances.</returns>
+    private static RepositoryCacheKey CreateSecureRepositoryCacheKey<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity, TKey>()
         where TEntity : BaseEntity<TKey>
         where TKey : IEquatable<TKey>
     {
-        var entityType = typeof(TEntity);
-        var keyType = typeof(TKey);
-
-        // Build a comprehensive key that includes assembly information to prevent collisions
-        var entityFullName = entityType.FullName ?? entityType.Name;
-        var keyFullName = keyType.FullName ?? keyType.Name;
-        var entityAssembly = entityType.Assembly.GetName().Name ?? "Unknown";
-        var keyAssembly = keyType.Assembly.GetName().Name ?? "Unknown";
-
-        // Create a collision-resistant key format
-        return $"Repository[{entityFullName}@{entityAssembly},{keyFullName}@{keyAssembly}]";
+        return new RepositoryCacheKey(typeof(TEntity), typeof(TKey), null);
     }
 
     /// <summary>
@@ -422,7 +394,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// <typeparam name="TKey">The entity's primary key type</typeparam>
     /// <param name="cacheKey">The cache key for the repository</param>
     /// <returns>A newly created and cached repository instance</returns>
-    private IRepository<TEntity, TKey> CreateAndCacheRepository<TEntity, TKey>(string cacheKey)
+    private IRepository<TEntity, TKey> CreateAndCacheRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity, TKey>(RepositoryCacheKey cacheKey)
         where TEntity : BaseEntity<TKey>
         where TKey : IEquatable<TKey>
     {
@@ -440,7 +412,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
             var (repository, ownedByUnitOfWork) = CreateRepositoryInstance<TEntity, TKey>();
 
             // Cache the repository with metadata for lifecycle management
-            var cacheEntry = new RepositoryCacheEntry(repository, _timeProvider.GetUtcNow().UtcDateTime, ownedByUnitOfWork);
+            var cacheEntry = new RepositoryCacheEntry(repository, ownedByUnitOfWork);
             _repositoryCache.TryAdd(cacheKey, cacheEntry);
 
             return repository;
@@ -457,7 +429,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// The repository, and whether this unit of work created (and so owns) it: a repository resolved from the container
     /// belongs to the container.
     /// </returns>
-    private (IRepository<TEntity, TKey> Repository, bool OwnedByUnitOfWork) CreateRepositoryInstance<TEntity, TKey>()
+    private (IRepository<TEntity, TKey> Repository, bool OwnedByUnitOfWork) CreateRepositoryInstance<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity, TKey>()
         where TEntity : BaseEntity<TKey>
         where TKey : IEquatable<TKey>
     {
@@ -529,21 +501,12 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     }
 
     /// <summary>
-    /// Creates a secure cache key for specific repository types.
-    /// This method ensures that custom repositories don't collide with generic repositories in cache.
-    /// Uses assembly information to prevent conflicts between repositories with same names from different assemblies.
+    /// Creates a cache key for a specific repository type, disjoint from entity/key repository keys.
     /// </summary>
     /// <param name="repositoryType">The repository type</param>
-    /// <returns>A unique cache key for the specific repository type</returns>
-    private static string CreateSpecificRepositoryCacheKey(Type repositoryType)
-    {
-        var typeName = repositoryType.FullName ?? repositoryType.Name;
-        var assemblyName = repositoryType.Assembly.GetName().Name ?? "Unknown";
-
-        // Use a different prefix to distinguish from generic entity repositories
-        // This prevents cache key collisions between different repository patterns
-        return $"SpecificRepo[{typeName}@{assemblyName}]";
-    }
+    /// <returns>A cache key containing the repository <see cref="Type"/>.</returns>
+    private static RepositoryCacheKey CreateSpecificRepositoryCacheKey(Type repositoryType) =>
+        new(null, null, repositoryType);
 
     /// <summary>
     /// Resolves and caches a specific repository with thread-safe creation and comprehensive error handling.
@@ -554,7 +517,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// <param name="repositoryType">The repository type for error reporting</param>
     /// <returns>The resolved repository instance</returns>
     /// <exception cref="InvalidOperationException">Thrown when repository cannot be resolved</exception>
-    private TRepository ResolveAndCacheSpecificRepository<TRepository>(string cacheKey, Type repositoryType)
+    private TRepository ResolveAndCacheSpecificRepository<[DynamicallyAccessedMembers(TrimAnnotations.Service)] TRepository>(RepositoryCacheKey cacheKey, Type repositoryType)
         where TRepository : class
     {
         // Thread-safe repository creation using the same lock as generic repositories
@@ -584,7 +547,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
             }
 
             // Cache the successfully resolved repository (owned by the container, not by this unit of work)
-            var cacheEntry = new RepositoryCacheEntry(repository, _timeProvider.GetUtcNow().UtcDateTime, ownedByUnitOfWork: false);
+            var cacheEntry = new RepositoryCacheEntry(repository, ownedByUnitOfWork: false);
             _repositoryCache.TryAdd(cacheKey, cacheEntry);
 
             return repository;
@@ -678,6 +641,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// This method uses reflection to find interfaces that follow repository naming conventions.
     /// </summary>
     /// <returns>Collection of repository interface types found in loaded assemblies</returns>
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "This only builds the text of a repository-not-found error in DEBUG builds; types that were trimmed are simply missing from the listing, and failures are caught.")]
     private IEnumerable<Type> DiscoverRepositoryTypes()
     {
         var repositoryTypes = new List<Type>();
@@ -720,6 +684,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// </summary>
     /// <param name="type">The type to examine</param>
     /// <returns>True if the type appears to be a repository interface</returns>
+    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "This only builds the text of a repository-not-found error in DEBUG builds; types that were trimmed are simply missing from the listing, and failures are caught.")]
     private static bool IsRepositoryInterface(Type type)
     {
         // Pattern 1: Interface name ends with "Repository"
@@ -885,22 +850,24 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
 }
 
 /// <summary>
-/// Represents a cached repository entry with metadata for lifecycle management.
-/// This class helps track repository validity and creation time for cache maintenance.
+/// Key of a cached repository: the entity and key types of a generic repository, or the type of a specific repository.
+/// </summary>
+internal readonly record struct RepositoryCacheKey(Type? EntityType, Type? KeyType, Type? RepositoryType);
+
+/// <summary>
+/// Represents a cached repository with ownership metadata for disposal.
 /// </summary>
 internal class RepositoryCacheEntry
 {
     public object Repository { get; }
-    public DateTime CreatedAt { get; }
     public bool IsValid => Repository != null;
 
     /// <summary>True when the unit of work created the repository itself; false when it was resolved from DI.</summary>
     public bool OwnedByUnitOfWork { get; }
 
-    public RepositoryCacheEntry(object repository, DateTime createdAt, bool ownedByUnitOfWork)
+    public RepositoryCacheEntry(object repository, bool ownedByUnitOfWork)
     {
         Repository = repository ?? throw new ArgumentNullException(nameof(repository));
-        CreatedAt = createdAt;
         OwnedByUnitOfWork = ownedByUnitOfWork;
     }
 }

@@ -13,6 +13,8 @@ public sealed class DomainPrimitivesTests
     {
         DomainGuard.Against(new QuantityMustBePositiveRule(1));
         DomainGuard.Against(new QuantityMustBePositiveRule(1), new QuantityMustBePositiveRule(2));
+        IBusinessRule[] ruleArray = [new QuantityMustBePositiveRule(1), new QuantityMustBePositiveRule(2)];
+        DomainGuard.Against(ruleArray);
         DomainGuard.Against(false, "never");
         DomainGuard.AgainstNull("x", "p");
         DomainGuard.AgainstNullOrEmpty("x", "p");

@@ -115,6 +115,8 @@ public class Order : AggregateRoot, ISoftDelete
 
     public void Place() => RaiseDomainEvent(new OrderPlaced(Id, Number));
 
+    public void CheckQuantities(params IBusinessRule[] rules) => CheckRule(rules);
+
     public OrderLine AddLine(int productId, int quantity)
     {
         CheckRule(new QuantityMustBePositiveRule(quantity));
