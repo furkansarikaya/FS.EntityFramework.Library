@@ -73,7 +73,7 @@ A dispatcher must be chosen first; the other methods and `Complete()` throw `Inv
 | `WithAutoHandlerDiscovery()` | every `IDomainEventHandler<T>` and `IDomainEventPostSaveHandler<T>` in the assembly that calls it |
 | `WithAutoHandlerDiscovery(assembly)` / `(params Assembly[])` | handlers in the given assemblies |
 | `WithAutoHandlerDiscoveryFromTypes(params Type[])` | handlers in the assemblies containing the types |
-| `WithAttributeBasedDiscovery(assembly)` | `IDomainEventHandler<T>`s marked `[DomainEventHandler]`; not post-save handlers. `ServiceLifetime` (default `Scoped`) and `IsEnabled` (default `true`) are honored. `Order` is read by the dispatcher, see [handler order](#handler-order). |
+| `WithAttributeBasedDiscovery(assembly)` | Pre-save and post-save handlers marked `[DomainEventHandler]`. `ServiceLifetime` (default `Scoped`) and `IsEnabled` (default `true`) are honored. `Order` is read by the dispatcher, see [handler order](#handler-order). |
 | `WithCustomHandlerDiscovery(assembly, filter, lifetime)` | handlers matching your filter |
 | `WithHandler<TEvent, THandler>()` | one handler |
 | `WithPostSaveHandler<TEvent, THandler>()` | one [post-save handler](#post-save-handlers) |
@@ -90,8 +90,37 @@ is added by `Build()`, so keep a `WithDomainEvents()` chain or add `DomainEventI
 | `AddDomainEventPostSaveHandler<TEvent, THandler>()` | one post-save handler (scoped) |
 | `AddDomainEventHandlersFromAssembly(assembly)`, `AddDomainEventHandlersFromAssemblies(params Assembly[])`, `AddDomainEventHandlersFromAssemblyContaining<T>()` / `(params Type[])`, `AddDomainEventHandlersFromCallingAssembly()` | every pre- and post-save handler in the assemblies (scoped) |
 | `AddDomainEventHandlers(assembly, filter, lifetime)` | the handlers that match your filter |
-| `AddDomainEventHandlersWithDecorator(assembly, decoratorType)` | every `IDomainEventHandler<T>`, each wrapped in `decoratorType` (constructed with the handler); post-save handlers are not included |
-| `AddAttributedDomainEventHandlers(assembly)` (namespace `FS.EntityFramework.Library.Attributes`) | handlers marked `[DomainEventHandler]`, as `WithAttributeBasedDiscovery` |
+| `AddDomainEventHandlersWithDecorator(assembly, decoratorType)` | every pre-save handler (scoped), wrapped in `decoratorType` (see below); post-save handlers are not included |
+| `AddAttributedDomainEventHandlers(assembly)` (namespace `FS.EntityFramework.Library.Attributes`) | pre-save and post-save handlers marked `[DomainEventHandler]`, as `WithAttributeBasedDiscovery` |
+
+Registration rules, for every method above:
+
+- A handler already registered for an event is not registered again (it would run twice): `WithHandler<,>()` plus
+  assembly discovery, or two modules registering the same handler, give one registration.
+- An open generic handler whose type parameter is the event (`LoggingHandler<T> : IDomainEventHandler<T>`, also
+  post-save) is registered as an open generic and runs for every event its constraints allow. Other open generic shapes
+  (`Handler<T, U>`, `Handler<T> : IDomainEventHandler<Wrapper<T>>`) are skipped.
+- Decorators, types that take the handler interface they implement in a constructor, are never registered as
+  handlers by scanning.
+
+`AddDomainEventHandlersWithDecorator(assembly, typeof(LoggingDecorator<>))` creates the decorator with
+`ActivatorUtilities` (one constructor parameter is the inner handler, the others come from the container). Open
+generic handlers stay undecorated, and so do the handlers of events that the decorator's constraints exclude. A type
+that cannot decorate (abstract, not a handler, no constructor taking the inner handler, open generic not over its event
+type) throws `ArgumentException` at registration. Called again with another decorator, the new one wraps the decorated
+handler.
+
+```csharp
+public sealed class LoggingDecorator<T>(IDomainEventHandler<T> inner, ILogger<LoggingDecorator<T>> logger)
+    : IDomainEventHandler<T> where T : IDomainEvent
+{
+    public async Task Handle(T domainEvent, CancellationToken cancellationToken = default)
+    {
+        logger.LogInformation("Handling {Event} with {Handler}", typeof(T).Name, inner.GetType().Name);
+        await inner.Handle(domainEvent, cancellationToken);
+    }
+}
+```
 
 `IDomainEventsConfigurationInfo` (singleton) tells at runtime which dispatcher was configured and when.
 
@@ -109,8 +138,9 @@ is added by `Build()`, so keep a `WithDomainEvents()` chain or add `DomainEventI
    handlers);
 4. EF Core then writes the changes.
 
-The default `DomainEventDispatcher` dispatches events one after another in the order they were raised; the handlers of
-one event run concurrently, in registration order. It resolves handlers from the scope that resolved the context.
+The default `DomainEventDispatcher` dispatches events one after another in the order they were raised; handlers of one
+event run sequentially in registration order by default. Parallel execution is opt-in and safe only when handlers do
+not use the shared scoped context. It resolves handlers from the scope that resolved the context.
 **It isolates handler failures**: an exception from one handler is logged as an error through
 `ILogger<DomainEventDispatcher>` (with the exception the handler threw), counted in
 `fs.efcore.domain_event.handler.errors` (with [metrics](metrics.md) on), and does not stop the other handlers or the
@@ -137,13 +167,20 @@ services.AddFSEntityFramework<AppDbContext>()
 
 | Option | Default | Effect |
 |---|---|---|
-| `RunHandlersInParallel` | `true` | `false` awaits each handler before starting the next. |
+| `RunHandlersInParallel` | `false` | `true` starts the handlers of one event (of one [order group](#handler-order)) together and waits for all. Only for handlers that do not use the context: see below. |
 | `OnHandlerError` | `Isolate` | `Propagate`: the first failure is counted (not logged: the caller gets it) and thrown after the handlers that already started have finished; no further handler starts and the save fails. |
 | `OrderHandlersByTypeName` | `false` | Orders the handlers of an event by full type name, for a stable order across registrations. |
 | `MaxDispatchPasses` | `1` | See [dispatch passes](#dispatch-passes). Applied by the interceptor, with any dispatcher. |
 
-The defaults are the 10.x behavior. The options are a container-wide singleton; the first three apply to the default
-dispatcher only (a custom dispatcher decides itself). Events of one save are always dispatched one after another.
+The options are a container-wide singleton; the first three apply to the default dispatcher only (a custom dispatcher
+decides itself). Events of one save are always dispatched one after another.
+
+**Parallel handlers and the context.** Scoped handlers are resolved from the scope of the save, so they share its
+`DbContext`, and a `DbContext` is not thread-safe. Two handlers that query or save it at the same time make EF Core
+throw `InvalidOperationException` ("A second operation was started on this context instance before a previous
+operation completed"); with `OnHandlerError = Isolate` that handler's failure is only logged and its work is lost. The
+integration suite reproduces this on PostgreSQL and SQL Server. Keep the default unless no handler touches the
+context (for example handlers that only call other services).
 
 ### Handler order
 
@@ -200,8 +237,8 @@ When does it run?
 | synchronous `SaveChanges()` | refused, as for pre-save handlers (see below) |
 
 Post-save failures are always isolated (logged and counted, never thrown): the data is already committed, so failing
-the call would invite a retry that saves twice. Post-save handlers run in parallel with each other unless
-`RunHandlersInParallel = false`. They run in-process and once: if the process stops between the commit and the
+the call would invite a retry that saves twice. Post-save handlers run one after another, or in parallel with
+`RunHandlersInParallel = true`. They run in-process and once: if the process stops between the commit and the
 handler, the work is lost. Where that is not acceptable, use the [transactional outbox](outbox.md): an
 `IIntegrationEvent` is written in the same transaction and published with retries.
 

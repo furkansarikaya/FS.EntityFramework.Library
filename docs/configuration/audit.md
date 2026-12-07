@@ -82,6 +82,9 @@ implementation (before or after `AddFSEntityFramework`); it wins over the one th
 services.AddScoped<IAuditUserAccessor, MyUserAccessor>();
 ```
 
+`UsingHttpContext()` reads the configured claim only from authenticated identities. Claims attached to an
+unauthenticated identity do not supply an audit user.
+
 With only `WithSoftDelete()` (no audit), a registered `IAuditUserAccessor` fills `DeletedBy` as well.
 
 Entities may implement `ICreationAuditableEntity`/`IModificationAuditableEntity` explicitly (for example over

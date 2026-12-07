@@ -149,17 +149,35 @@ public sealed class DomainEventHandlerOrderTests
     }
 
     [Fact(Timeout = 60_000)] // guards against a hang only: run one after the other, the first handler would wait forever
-    public async Task Handlers_of_one_group_still_run_in_parallel()
+    public async Task With_parallel_handlers_the_handlers_of_one_group_run_concurrently()
     {
         // Both in group 1: the first waits for the gate that only the second one opens
         using var host = Host(e => e.WithHandler<HandlerOrderProbe, GatedGroupOneHandler>()
             .WithHandler<HandlerOrderProbe, ReleasingGroupOneHandler>()
-            .WithHandler<HandlerOrderProbe, GroupTwoHandler>());
+            .WithHandler<HandlerOrderProbe, GroupTwoHandler>(), o => o.RunHandlersInParallel = true);
         host.Root.GetRequiredService<GateHolder>().Gate = new DispatchGate();
 
         await host.Services.GetRequiredService<IDomainEventDispatcher>().DispatchAsync(Placed, TestContext.Current.CancellationToken);
 
         Assert.Equal(["1-started", "1-releasing", "1-finished", "2"], host.Events.Entries);
+    }
+
+    [Fact]
+    public async Task By_default_the_handlers_of_one_group_run_one_after_another()
+    {
+        // Both in group 1: the second handler starts only after the first one finished
+        using var host = Host(e => e.WithHandler<HandlerOrderProbe, GatedGroupOneHandler>()
+            .WithHandler<HandlerOrderProbe, GroupOneHandler>());
+        var gate = new DispatchGate();
+        host.Root.GetRequiredService<GateHolder>().Gate = gate;
+
+        var dispatch = Dispatch(host);
+        await gate.Started.Task;
+        Assert.Equal(["1-started"], host.Events.Entries);
+
+        gate.Release.SetResult();
+        await dispatch;
+        Assert.Equal(["1-started", "1-finished", "1"], host.Events.Entries);
     }
 
     [Fact]

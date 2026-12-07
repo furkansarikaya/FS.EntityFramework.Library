@@ -64,7 +64,7 @@ public class DomainEventDispatcher : IDomainEventDispatcher
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>A task representing the asynchronous operation</returns>
     /// <remarks>
-    /// Handlers run as <see cref="DomainEventDispatchOptions"/> configures them: by default in parallel, in
+    /// Handlers run as <see cref="DomainEventDispatchOptions"/> configures them: by default sequentially, in
     /// registration order, with failures isolated (logged and counted, never thrown).
     /// </remarks>
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The event type is the run-time type of an event instance and the handlers are resolved from the container, which keeps their constructors. EF Core (DbContext) is itself not trim or AOT compatible, so applications using this library already accept run-time generic instantiation.")]

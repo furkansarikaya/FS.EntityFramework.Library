@@ -28,6 +28,12 @@ public static class FluentDependencyInjection
     /// Registers <see cref="TimeProvider.System"/> as <see cref="TimeProvider"/> unless one is already registered.
     /// Register your own <see cref="TimeProvider"/> (before or after this call, with <c>AddSingleton</c>) to control
     /// every timestamp and duration the library produces.
+    /// <para>
+    /// Registers <see cref="IUnitOfWork{TContext}"/> (scoped). The first call also registers the untyped
+    /// <see cref="IUnitOfWork"/> (the same instance as its <see cref="IUnitOfWork{TContext}"/>) and
+    /// <see cref="DbContext"/> (resolving <typeparamref name="TContext"/>), with <c>TryAdd</c>: with several contexts the
+    /// first configured one is the default, and domain repositories and <c>IDomainUnitOfWork</c> use it.
+    /// </para>
     /// </remarks>
     public static IFSEntityFrameworkBuilder AddFSEntityFramework<TContext>(this IServiceCollection services)
         where TContext : DbContext
@@ -35,12 +41,13 @@ public static class FluentDependencyInjection
         // Clock used by audit, repositories, metrics and ID generators; replaceable by the application/tests
         services.TryAddSystemTimeProvider();
 
-        // Register core Unit of Work
-        services.AddScoped<IUnitOfWork, UnitOfWork>(provider =>
-        {
-            var context = provider.GetRequiredService<TContext>();
-            return new UnitOfWork(context, provider);
-        });
+        // A unit of work per context; the first configured context is the default for the untyped IUnitOfWork and
+        // DbContext (TryAdd: a second AddFSEntityFramework<TOther>() must not silently rebind them). The untyped
+        // IUnitOfWork is the same instance as IUnitOfWork<TContext>, so both see one transaction state per scope.
+        services.TryAddScoped<IUnitOfWork<TContext>>(provider =>
+            new UnitOfWork<TContext>(provider.GetRequiredService<TContext>(), provider));
+        services.TryAddScoped<IUnitOfWork>(provider => provider.GetRequiredService<IUnitOfWork<TContext>>());
+        services.TryAddScoped<DbContext>(provider => provider.GetRequiredService<TContext>());
 
         // Register fluent configuration applier
         services.AddScoped<IFluentConfigurationApplier, FluentConfigurationApplier>();
@@ -421,9 +428,6 @@ public static class FluentDependencyInjection
     }
 
     /// <summary>
-    /// Returns the lifetime of the registered <see cref="IDbContextLoggingConfiguration"/>, or <see langword="null"/>.
-    /// </summary>
-    /// <summary>
     /// Whether deletes of <c>ISoftDelete</c> entities are converted on save (<c>WithSoftDelete()</c> or
     /// <c>WithAudit()</c>).
     /// </summary>
@@ -431,6 +435,9 @@ public static class FluentDependencyInjection
         services.Any(d => d.ServiceType == typeof(Interceptors.SoftDeleteInterceptor) ||
                           d.ServiceType == typeof(Interceptors.AuditInterceptor));
 
+    /// <summary>
+    /// Returns the lifetime of the registered <see cref="IDbContextLoggingConfiguration"/>, or <see langword="null"/>.
+    /// </summary>
     private static ServiceLifetime? GetLoggingLifetime(IServiceCollection services) =>
         services.LastOrDefault(d => d.ServiceType == typeof(IDbContextLoggingConfiguration) && !d.IsKeyedService)?.Lifetime;
 

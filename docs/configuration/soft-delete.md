@@ -31,7 +31,7 @@ only when the application registers an `IAuditUserAccessor` itself:
 | Configuration | `Remove()` of an `ISoftDelete` entity | `DeletedBy` | Query filter added by the library |
 |---|---|---|---|
 | `WithSoftDelete()` and `WithAudit()` | soft delete | the audit user | yes (`FSDbContext`) |
-| `WithSoftDelete()` only | soft delete | `null` (or your `IAuditUserAccessor`'s user) | yes (`FSDbContext`) |
+| `WithSoftDelete()` only | soft delete | registered `IAuditUserAccessor`'s user, if any | yes (`FSDbContext`) |
 | `WithAudit()` only | soft delete (as in 10.x) | the audit user | no: call `ApplySoftDeleteQueryFilters()` |
 | neither | physical delete | — | no |
 
@@ -101,7 +101,7 @@ An `ISoftDelete` entity whose hierarchy root is not `ISoftDelete` throws as well
 | `query.IncludeDeleted()` | `"FS.SoftDelete"` | stay active |
 | `query.OnlyDeleted()` | `"FS.SoftDelete"`, then `IsDeleted = true` | stay active |
 | specification `ApplyIgnoreSoftDeleteFilter()` | `"FS.SoftDelete"` | stay active |
-| `repository.RestoreAsync(id)` (lookup) | `"FS.SoftDelete"` | stay active |
+| `repository.RestoreAsync(id)`, `HardDeleteAsync(id)` (lookup) | `"FS.SoftDelete"` | stay active |
 | specification `ApplyIgnoreQueryFilters()` | every filter | ignored |
 | EF Core `IgnoreQueryFilters()` | every filter | ignored |
 | EF Core `IgnoreQueryFilters([SoftDeleteQueryFilter.Name])` | `"FS.SoftDelete"` | stay active |
@@ -118,7 +118,7 @@ var invoices = uow.GetRepository<Invoice, int>();
 
 await invoices.DeleteAsync(id, saveChanges: true);        // soft delete: IsDeleted/DeletedAt/DeletedBy
 await invoices.RestoreAsync(id, saveChanges: true);       // clears the three columns
-await invoices.HardDeleteAsync(id, saveChanges: true);    // DELETE, bypassing the conversion
+await invoices.HardDeleteAsync(id, saveChanges: true);    // DELETE, bypassing the conversion (also of a soft-deleted row)
 await invoices.BulkDeleteAsync(i => i.Number.StartsWith("TMP"), saveChanges: true);   // soft for ISoftDelete
 
 await invoices.SoftDeleteWhereAsync(i => i.Number.StartsWith("TMP"));

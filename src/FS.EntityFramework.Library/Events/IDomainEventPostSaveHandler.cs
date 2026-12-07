@@ -27,7 +27,7 @@ namespace FS.EntityFramework.Library.Events;
 /// transaction of the context; events still held when a pooled context is returned to the pool are discarded.
 /// </para>
 /// <para>
-/// Handlers run with the default dispatcher's <see cref="DomainEventDispatchOptions"/> (parallel or sequential,
+/// Handlers run with the default dispatcher's <see cref="DomainEventDispatchOptions"/> (sequential by default,
 /// order), but a failure is always isolated (logged and counted): the data is already committed, so the exception does
 /// not reach the caller. Only <c>SaveChangesAsync()</c> runs them; the default dispatcher refuses the synchronous
 /// <c>SaveChanges()</c> for an event that has a post-save handler. A custom <see cref="IDomainEventDispatcher"/> runs

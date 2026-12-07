@@ -46,10 +46,11 @@ public static class AdvancedConfigurationExtensions
     /// <see cref="TimeProvider"/>), with or without <c>WithAudit()</c>.
     /// </summary>
     /// <remarks>
-    /// <c>DeletedBy</c> is the audit user, so it is set only when <c>WithAudit()</c> is configured too; with soft delete
-    /// alone it stays <see langword="null"/>. <c>WithAudit()</c> without <c>WithSoftDelete()</c> still converts deletes
-    /// (as in 10.x) but adds no query filter. Loaded dependents are kept, <c>HardDeleteAsync</c> still deletes
-    /// physically, in every combination.
+    /// <c>DeletedBy</c> comes from a registered <see cref="FS.EntityFramework.Library.Common.IAuditUserAccessor"/> when available. The model query filter
+    /// is applied automatically by <see cref="FS.EntityFramework.Library.Common.FSDbContext"/>; other contexts can call
+    /// <c>ApplySoftDeleteQueryFilters()</c> in <c>OnModelCreating</c>. <c>WithAudit()</c> without
+    /// <c>WithSoftDelete()</c> still converts deletes but adds no query filter. Loaded dependents are kept;
+    /// <c>HardDeleteAsync</c> still deletes physically.
     /// </remarks>
     /// <param name="builder">The FS.EntityFramework builder</param>
     /// <returns>The builder for method chaining</returns>

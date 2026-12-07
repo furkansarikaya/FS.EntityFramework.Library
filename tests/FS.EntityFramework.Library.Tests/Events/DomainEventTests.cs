@@ -56,6 +56,21 @@ public sealed class DomainEventTests
     }
 
     [Fact]
+    public async Task Registering_the_same_handler_twice_runs_it_once()
+    {
+        using var host = TestHost.Build(b => b.WithDomainEvents().UsingDefaultDispatcher()
+            .WithHandler<OrderPlaced, OrderPlacedHandler>()
+            .WithHandler<OrderPlaced, OrderPlacedHandler>().Complete());
+        var order = new Order { Number = "once" };
+        order.Place();
+        host.Db.Orders.Add(order);
+
+        await host.Db.SaveChangesAsync(Ct);
+
+        Assert.Equal(["placed:once"], host.Events.Entries);
+    }
+
+    [Fact]
     public async Task Events_are_dispatched_one_after_another_in_raise_order()
     {
         // Deterministic gates, no waiting: the first handler blocks until the test releases it. Sequential dispatch
@@ -170,9 +185,10 @@ public sealed class DomainEventTests
     }
 
     [Fact]
-    public async Task Configured_sequential_handlers_wait_for_each_handler()
+    public async Task By_default_the_handlers_of_one_event_run_one_after_another()
     {
-        using var host = TestHost.Build(b => b.WithDomainEvents(options => options.RunHandlersInParallel = false)
+        // Regression: handlers ran in parallel by default, so two scoped handlers could use the shared context at once
+        using var host = TestHost.Build(b => b.WithDomainEvents()
             .UsingDefaultDispatcher()
             .WithHandler<OrderPlaced, SequentialOrderPlacedHandler>()
             .WithHandler<OrderPlaced, FollowingOrderPlacedHandler>()
@@ -348,6 +364,8 @@ public sealed class DomainEventTests
         var trail = attributed.Single(d => d.ServiceType == typeof(IDomainEventHandler<AuditTrailRecorded>));
         Assert.Equal(typeof(AttributedTrailHandler), trail.ImplementationType);
         Assert.Equal(ServiceLifetime.Transient, trail.Lifetime);
+        var postSave = attributed.Single(d => d.ServiceType == typeof(IDomainEventPostSaveHandler<AuditTrailRecorded>));
+        Assert.Equal(typeof(AttributedPostSaveTrailHandler), postSave.ImplementationType);
     }
 
     [Fact]
@@ -366,18 +384,14 @@ public sealed class DomainEventTests
     }
 
     [Fact]
-    public void Decorated_handler_registration_wraps_every_handler()
+    public void Decorated_handler_registration_wraps_every_handler_through_the_container()
     {
         var assembly = typeof(DomainEventTests).Assembly;
-        var services = new ServiceCollection().AddSingleton(new EventLog());
-        services.AddDomainEventHandlersWithDecorator(assembly, typeof(HandlerDecorator));
+        var services = new ServiceCollection().AddSingleton(new EventLog()).AddSingleton(new GateHolder());
+        services.AddDomainEventHandlersWithDecorator(assembly, typeof(HandlerDecorator<>));
         using var provider = services.BuildServiceProvider();
-
-        // The decorator factory is invoked directly: HandlerDecorator is deliberately not a handler itself, so that
-        // assembly-wide discovery in other tests does not pick it up.
-        var decorated = services.Where(d => d.ServiceType == typeof(IDomainEventHandler<OrderPlaced>))
-            .Select(d => (HandlerDecorator)d.ImplementationFactory!(provider))
-            .Select(d => d.Inner.GetType())
+        var decorated = provider.GetServices<IDomainEventHandler<OrderPlaced>>()
+            .Select(d => Assert.IsType<HandlerDecorator<OrderPlaced>>(d).Inner.GetType())
             .OrderBy(t => t.Name, StringComparer.Ordinal);
 
         Assert.Equal(
@@ -546,6 +560,12 @@ public sealed class AttributedTrailHandler : IDomainEventHandler<AuditTrailRecor
     public Task Handle(AuditTrailRecorded domainEvent, CancellationToken cancellationToken = default) => Task.CompletedTask;
 }
 
+[DomainEventHandler(ServiceLifetime = ServiceLifetime.Transient)]
+public sealed class AttributedPostSaveTrailHandler : IDomainEventPostSaveHandler<AuditTrailRecorded>
+{
+    public Task HandleAfterSave(AuditTrailRecorded domainEvent, CancellationToken cancellationToken = default) => Task.CompletedTask;
+}
+
 [DomainEventHandler(IsEnabled = false)]
 public sealed class DisabledTrailHandler : IDomainEventHandler<AuditTrailRecorded>
 {
@@ -553,7 +573,8 @@ public sealed class DisabledTrailHandler : IDomainEventHandler<AuditTrailRecorde
 }
 
 /// <summary>Not a handler itself: wraps whatever handler the decorated registration resolves.</summary>
-public sealed class HandlerDecorator(object inner)
+public sealed class HandlerDecorator<T>(IDomainEventHandler<T> inner) : IDomainEventHandler<T> where T : IDomainEvent
 {
-    public object Inner { get; } = inner;
+    public IDomainEventHandler<T> Inner { get; } = inner;
+    public Task Handle(T domainEvent, CancellationToken cancellationToken = default) => Inner.Handle(domainEvent, cancellationToken);
 }

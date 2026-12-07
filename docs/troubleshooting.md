@@ -13,7 +13,7 @@
 | `X does not support synchronous dispatch of domain events …` | Same, with a custom dispatcher that does not implement `Dispatch` | Use `SaveChangesAsync()` or implement `IDomainEventDispatcher.Dispatch` |
 | `Domain event dispatcher has not been configured …` / `Domain events configuration is incomplete …` | `WithDomainEvents()` without `UsingDefaultDispatcher()`/`UsingCustomDispatcher<T>()` | Choose a dispatcher first |
 | `FS.EntityFramework.Library could not generate the 'X' key of type 'T' …` | `Add()` of an entity whose key the model generates, without a resolvable `IIdGenerator<T>` | Register the generator in the container the context comes from, or assign the key |
-| `Unable to resolve service for type 'Microsoft.EntityFrameworkCore.DbContext'` | Resolving a domain repository | `services.AddScoped<DbContext>(sp => sp.GetRequiredService<AppDbContext>())` |
+| `Unable to resolve service for type 'Microsoft.EntityFrameworkCore.DbContext'` | Resolving a domain repository without `AddFSEntityFramework<TContext>()` (which registers `DbContext`) | Call `AddFSEntityFramework<AppDbContext>()…Build()`, or `services.AddScoped<DbContext>(sp => sp.GetRequiredService<AppDbContext>())` |
 | `Entity X does not implement ISoftDelete interface` | `RestoreAsync` on a non-soft-deletable entity | — |
 | `ArgumentException` listing valid operators | A `FilterItem` with an unknown operator | Use a `FilterOperator` or a listed string/alias |
 | `DbQueryConcurrencyException` (EF Core) | A split query (`EnableSplitQuery()`) saw data change between its commands | Retry, run inside a transaction, or remove `EnableSplitQuery()` |

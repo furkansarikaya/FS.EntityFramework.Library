@@ -32,11 +32,11 @@ public sealed class DomainEventPolicyTests
     }
 
     [Fact]
-    public void Defaults_keep_the_behavior_of_earlier_versions()
+    public void Defaults_run_handlers_one_after_another_and_isolate_failures()
     {
         var options = new DomainEventDispatchOptions();
 
-        Assert.True(options.RunHandlersInParallel);
+        Assert.False(options.RunHandlersInParallel); // handlers share the scoped context: sequential by default
         Assert.Equal(DomainEventHandlerErrorBehavior.Isolate, options.OnHandlerError);
         Assert.False(options.OrderHandlersByTypeName);
         Assert.Equal(1, options.MaxDispatchPasses);
@@ -550,7 +550,11 @@ public sealed class DomainEventPolicyTests
     public async Task Parallel_propagation_lets_started_handlers_finish_before_throwing()
     {
         using var host = Host(e => e.WithHandler<OrderPlaced, OrderPlacedHandler>().WithHandler<OrderPlaced, FailingSyncOrderPlacedHandler>(),
-            o => o.OnHandlerError = DomainEventHandlerErrorBehavior.Propagate);
+            o =>
+            {
+                o.OnHandlerError = DomainEventHandlerErrorBehavior.Propagate;
+                o.RunHandlersInParallel = true;
+            });
         var gate = new DispatchGate();
         host.Root.GetRequiredService<GateHolder>().Gate = gate;
         host.Db.Orders.Add(NewOrder("M-2"));

@@ -158,7 +158,6 @@ overloads. It does not save; save through `IUnitOfWork` or `IDomainUnitOfWork`.
 using FS.EntityFramework.Library.Extensions;
 
 services.AddDbContext<AppDbContext>(o => o.UseNpgsql(cs));
-services.AddScoped<DbContext>(sp => sp.GetRequiredService<AppDbContext>());   // domain repositories resolve DbContext
 
 services.AddFSEntityFramework<AppDbContext>()
     .WithDomainDrivenDesign()

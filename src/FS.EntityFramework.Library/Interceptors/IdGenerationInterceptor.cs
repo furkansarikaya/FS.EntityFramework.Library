@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using FS.EntityFramework.Library.Abstractions;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
+using FS.EntityFramework.Library.ValueGeneration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -98,14 +99,17 @@ public class IdGenerationInterceptor : SaveChangesInterceptor
     }
 
     /// <summary>
-    /// Whether the <c>Id</c> property still needs a value: <see langword="null"/>, an empty string, its sentinel
-    /// (the CLR default unless configured) or a temporary value. <see cref="EntityEntry.IsKeySet"/> is not used: it
-    /// counts a default value of a key that is not store-generated (<c>ValueGeneratedNever</c>) as set.
+    /// Whether the <c>Id</c> property still needs a value: <see langword="null"/>, an empty string or its sentinel
+    /// (the CLR default unless configured). <see cref="EntityEntry.IsKeySet"/> is not used: it counts a default value
+    /// of a key that is not store-generated (<c>ValueGeneratedNever</c>) as set. A temporary value is never replaced:
+    /// it marks a store-generated key (identity, sequence; EF Core's temporary value generator), whose value comes from
+    /// the database, the same rule as <see cref="IdGenerationConvention"/> (which never marks integer keys). The
+    /// library's own value generator does not produce temporary values.
     /// </summary>
     private static bool HasNoValue(PropertyEntry property) =>
-        property.IsTemporary
-        || property.CurrentValue is null or ""
-        || Equals(property.CurrentValue, property.Metadata.Sentinel);
+        !property.IsTemporary
+        && (property.CurrentValue is null or ""
+            || Equals(property.CurrentValue, property.Metadata.Sentinel));
 
     /// <summary>
     /// Finds the BaseEntity type in the inheritance hierarchy.

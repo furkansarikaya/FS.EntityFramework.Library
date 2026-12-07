@@ -353,11 +353,11 @@ public sealed class UnitOfWorkTests
         using var host = TestHost.Build();
         var uow = host.UnitOfWork;
 
-        var name = await uow.ExecuteInTransactionAsync(async () =>
+        var name = await uow.ExecuteInTransactionAsync(async token =>
         {
-            await uow.GetRepository<Product, int>().AddAsync(new Product { Name = "tx" }, cancellationToken: Ct);
+            await uow.GetRepository<Product, int>().AddAsync(new Product { Name = "tx" }, cancellationToken: token);
             return "tx";
-        });
+        }, Ct);
 
         Assert.Equal("tx", name);
         Assert.Equal(1, await host.FreshContext().Products.CountAsync(Ct));
@@ -369,12 +369,12 @@ public sealed class UnitOfWorkTests
         using var host = TestHost.Build();
         var uow = host.UnitOfWork;
 
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteInTransactionAsync<int>(async () =>
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteInTransactionAsync<int>(async token =>
         {
             host.Db.Products.Add(new Product { Name = "lost" });
-            await uow.SaveChangesAsync(Ct);
+            await uow.SaveChangesAsync(token);
             throw new InvalidOperationException("operation failed");
-        }));
+        }, Ct));
 
         Assert.Equal("operation failed", ex.Message);
         Assert.Null(host.Db.Database.CurrentTransaction);
@@ -388,11 +388,11 @@ public sealed class UnitOfWorkTests
         var uow = host.UnitOfWork;
 
         // The operation succeeds, but the commit's SaveChanges fails (NOT NULL constraint)
-        await Assert.ThrowsAsync<DbUpdateException>(() => uow.ExecuteInTransactionAsync(() =>
+        await Assert.ThrowsAsync<DbUpdateException>(() => uow.ExecuteInTransactionAsync(_ =>
         {
             host.Db.Products.Add(new Product { Name = null! });
             return Task.FromResult(1);
-        }));
+        }, Ct));
 
         Assert.Null(host.Db.Database.CurrentTransaction);
         // the unit of work is usable again
@@ -407,16 +407,154 @@ public sealed class UnitOfWorkTests
         using var host = TestHost.Build();
         var uow = host.UnitOfWork;
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteInTransactionAsync(async () =>
+        await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteInTransactionAsync(async token =>
         {
             host.Db.Products.Add(new Product { Name = "outer" });
-            await uow.SaveChangesAsync(Ct);
-            return await uow.ExecuteInTransactionAsync(() => Task.FromResult(2));
-        }));
+            await uow.SaveChangesAsync(token);
+            return await uow.ExecuteInTransactionAsync(_ => Task.FromResult(2), token);
+        }, Ct));
 
         Assert.Null(host.Db.Database.CurrentTransaction);
         Assert.Equal(0, await host.FreshContext().Products.CountAsync(Ct));
     }
+
+    [Fact]
+    public async Task ExecuteInTransactionAsync_passes_its_token_to_the_operation_and_the_transaction()
+    {
+        // Regression: ExecuteInTransactionAsync took no token, so neither the operation nor Begin/Commit could be
+        // canceled
+        using var host = TestHost.Build();
+        var uow = host.UnitOfWork;
+        using var canceled = new CancellationTokenSource();
+        await canceled.CancelAsync();
+        var ran = false;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => uow.ExecuteInTransactionAsync(_ =>
+        {
+            ran = true;
+            return Task.CompletedTask;
+        }, canceled.Token));
+        Assert.False(ran); // BeginTransactionAsync got the canceled token
+
+        using var cancelLater = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        CancellationToken seen = default;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => uow.ExecuteInTransactionAsync(async token =>
+        {
+            seen = token;
+            host.Db.Products.Add(new Product { Name = "canceled commit" });
+            await cancelLater.CancelAsync(); // the commit sees the canceled token
+        }, cancelLater.Token));
+
+        Assert.Equal(cancelLater.Token, seen);
+        Assert.Null(host.Db.Database.CurrentTransaction); // rolled back (without the canceled token) and ended
+        Assert.Equal(0, await host.FreshContext().Products.CountAsync(Ct));
+    }
+
+    [Fact]
+    public async Task ExecuteInTransactionAsync_without_a_result_commits_and_any_result_type_is_accepted()
+    {
+        using var host = TestHost.Build();
+        var uow = host.UnitOfWork;
+
+        await uow.ExecuteInTransactionAsync(async token =>
+            await uow.GetRepository<Product, int>().AddAsync(new Product { Name = "void" }, cancellationToken: token), Ct);
+        // A reference type that is not IEquatable<T>: the old overload's constraint rejected it
+        var product = await uow.ExecuteInTransactionAsync(token =>
+            uow.GetRepository<Product, int>().AddAsync(new Product { Name = "entity" }, cancellationToken: token), Ct);
+
+        Assert.Equal("entity", product.Name);
+        Assert.Equal(2, await host.FreshContext().Products.CountAsync(Ct));
+        Assert.Null(host.Db.Database.CurrentTransaction);
+    }
+
+    [Fact]
+    public async Task Default_ExecuteInTransactionAsync_of_a_custom_unit_of_work_passes_the_token_and_rolls_back()
+    {
+        // The default interface implementations, used by IUnitOfWork implementations other than UnitOfWork
+        using var host = TestHost.Build();
+        IUnitOfWork custom = new TokenRecordingUnitOfWork(host.UnitOfWork);
+        using var source = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var token = source.Token;
+
+        await custom.ExecuteInTransactionAsync(t =>
+        {
+            Assert.Equal(token, t);
+            host.Db.Products.Add(new Product { Name = "kept" });
+            return Task.CompletedTask;
+        }, token);
+        Assert.Equal([("begin", token), ("commit", token)], ((TokenRecordingUnitOfWork)custom).Calls);
+
+        ((TokenRecordingUnitOfWork)custom).Calls.Clear();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => custom.ExecuteInTransactionAsync<int>(
+            _ => throw new InvalidOperationException("operation failed"), token));
+        Assert.Equal([("begin", token), ("rollback", CancellationToken.None)], ((TokenRecordingUnitOfWork)custom).Calls);
+        await Assert.ThrowsAsync<ArgumentNullException>(() => custom.ExecuteInTransactionAsync(null!, token));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => custom.ExecuteInTransactionAsync<int>(null!, token));
+
+        Assert.Null(host.Db.Database.CurrentTransaction);
+        Assert.Equal(["kept"], await host.FreshContext().Products.Select(p => p.Name).ToListAsync(Ct));
+    }
+
+    /// <summary>An IUnitOfWork that is not UnitOfWork: forwards to one and records the transaction calls.</summary>
+    private sealed class TokenRecordingUnitOfWork(IUnitOfWork inner) : IUnitOfWork
+    {
+        public List<(string Call, CancellationToken Token)> Calls { get; } = [];
+        public TRepository GetRepository<TRepository>() where TRepository : class => inner.GetRepository<TRepository>();
+        public IRepository<TEntity, TKey> GetRepository<TEntity, TKey>() where TEntity : FS.EntityFramework.Library.Common.BaseEntity<TKey> where TKey : IEquatable<TKey> =>
+            inner.GetRepository<TEntity, TKey>();
+        public Task<int> SaveChangesAsync() => inner.SaveChangesAsync(CancellationToken.None);
+        public Task<int> SaveChangesAsync(CancellationToken cancellationToken) => inner.SaveChangesAsync(cancellationToken);
+        public Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction> BeginTransactionAsync() => BeginTransactionAsync(CancellationToken.None);
+        public Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction> BeginTransactionAsync(CancellationToken cancellationToken)
+        {
+            Calls.Add(("begin", cancellationToken));
+            return inner.BeginTransactionAsync(cancellationToken);
+        }
+        public Task CommitTransactionAsync() => CommitTransactionAsync(CancellationToken.None);
+        public Task CommitTransactionAsync(CancellationToken cancellationToken)
+        {
+            Calls.Add(("commit", cancellationToken));
+            return inner.CommitTransactionAsync(cancellationToken);
+        }
+        public Task RollbackTransactionAsync() => RollbackTransactionAsync(CancellationToken.None);
+        public Task RollbackTransactionAsync(CancellationToken cancellationToken)
+        {
+            Calls.Add(("rollback", cancellationToken));
+            return inner.RollbackTransactionAsync(cancellationToken);
+        }
+#pragma warning disable CS0618
+        public Task<TKey> ExecuteInTransactionAsync<TKey>(Func<Task<TKey>> operation) where TKey : IEquatable<TKey> =>
+            inner.ExecuteInTransactionAsync(operation);
+#pragma warning restore CS0618
+        public bool HasChanges => inner.HasChanges;
+        public void DetachAllEntities() => inner.DetachAllEntities();
+        public Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry<TEntity> Entry<TEntity>(TEntity entity) where TEntity : class => inner.Entry(entity);
+        public void Dispose() => inner.Dispose();
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
+
+#pragma warning disable CS0618 // the obsolete overload without a token is what this test covers
+    [Fact]
+    public async Task Obsolete_ExecuteInTransactionAsync_overload_still_commits_and_rolls_back()
+    {
+        using var host = TestHost.Build();
+        var uow = host.UnitOfWork;
+
+        Assert.Equal(1, await uow.ExecuteInTransactionAsync(async () =>
+        {
+            await uow.GetRepository<Product, int>().AddAsync(new Product { Name = "kept" }, cancellationToken: Ct);
+            return 1;
+        }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteInTransactionAsync<int>(async () =>
+        {
+            await uow.GetRepository<Product, int>().AddAsync(new Product { Name = "lost" }, saveChanges: true, Ct);
+            throw new InvalidOperationException("operation failed");
+        }));
+
+        Assert.Equal(["kept"], await host.FreshContext().Products.Select(p => p.Name).ToListAsync(Ct));
+        Assert.Null(host.Db.Database.CurrentTransaction);
+    }
+#pragma warning restore CS0618
 
     [Fact]
     public async Task DetachAllEntities_and_Entry_expose_change_tracking()

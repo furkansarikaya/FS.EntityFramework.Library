@@ -25,8 +25,9 @@ builder.Services.AddFSEntityFramework<AppDbContext>()
     .Build();
 ```
 
-- It registers `IHttpContextAccessor` (`AddHttpContextAccessor()`) and calls
-  `UsingUserProvider(sp => accessor.HttpContext?.User?.FindFirst(claimType)?.Value)`.
+- It registers `IHttpContextAccessor` (`AddHttpContextAccessor()`) and reads the claim from the authenticated identities
+  of `HttpContext.User` only (`ClaimsIdentity.IsAuthenticated`, as the tenant source `UsingClaim()`): a claim on an
+  identity without an authentication type is ignored.
 - Outside a request (background services, startup seeding) or for an anonymous user the value is `null`, so
   `CreatedBy`/`UpdatedBy`/`DeletedBy` stay `null`. Use `UsingUserProvider` with a fallback if you need one:
 

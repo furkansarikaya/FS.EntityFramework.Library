@@ -257,7 +257,8 @@ public partial class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.
     {
         await Measure("hard_delete", async () =>
         {
-            var entity = await GetByIdAsync(id, cancellationToken: cancellationToken);
+            var entity = await DbSet.IgnoreQueryFilters([SoftDeleteQueryFilter.Name])
+                .FirstOrDefaultAsync(e => e.Id.Equals(id), cancellationToken);
             if (entity != null)
                 await HardDeleteAsync(entity, saveChanges, cancellationToken);
         });

@@ -22,6 +22,16 @@ Packages:
 
 ### Added
 
+- `IUnitOfWork<TContext>` (and `UnitOfWork<TContext>`): `AddFSEntityFramework<TContext>()` registers a unit of work per
+  context. The untyped `IUnitOfWork` is the same instance as the one of the first configured context; see
+  [multiple contexts](docs/configuration/fluent-configuration.md#multiple-contexts). `AddFSEntityFramework<TContext>()`
+  also registers `DbContext` (scoped, the first context; `TryAdd`), which domain repositories resolve.
+- `IUnitOfWork.ExecuteInTransactionAsync(Func<CancellationToken, Task>, CancellationToken)` and
+  `ExecuteInTransactionAsync<TResult>(Func<CancellationToken, Task<TResult>>, CancellationToken)` (any result type): the
+  token goes to the operation, `BeginTransactionAsync` and `CommitTransactionAsync`; the rollback after a failure is not
+  canceled. Default interface implementations keep custom `IUnitOfWork` implementations compiling.
+- Assembly scanning registers open generic handlers (`LoggingHandler<T> : IDomainEventHandler<T>`, also post-save) as
+  open generic services, closed by the container per event.
 - `FS.EntityFramework.Library.AspNetCore` package with `UsingHttpContext(claimType)` and the tenant sources
   `UsingClaim()`/`UsingHeader()`
   (`FrameworkReference Microsoft.AspNetCore.App`, no package dependencies).
@@ -107,7 +117,7 @@ Packages:
 - **Domain event dispatch options** (`WithDomainEvents(options => ...)` or `.WithDispatchOptions(...)`):
   `RunHandlersInParallel`, `OnHandlerError` (`Isolate`/`Propagate`), `OrderHandlersByTypeName` and
   `MaxDispatchPasses` (events raised by handlers are dispatched in the same save, up to the limit; a handler cycle
-  fails the save). The defaults are the 10.x behavior.
+  fails the save). Handlers run one after another by default (see Breaking changes).
 - **Post-save domain event handlers.** `IDomainEventPostSaveHandler<TEvent>` (`WithPostSaveHandler<,>()`, assembly
   scanning, `AddDomainEventPostSaveHandler<,>()`) runs after the rows were written, for every event of the save; inside
   a unit of work transaction after `CommitTransactionAsync` (discarded on rollback). Held events belong to their
@@ -199,6 +209,9 @@ Packages:
 
 ### Changed
 
+- `AddDomainEventHandlersWithDecorator(assembly, decoratorType)` is annotated `[RequiresDynamicCode]` (it closes an
+  open generic decorator per event) and creates the decorator with `ActivatorUtilities`, so a decorator may take other
+  services besides the inner handler.
 - `DomainGuard.Against`, `AggregateRoot.CheckRule`, the protected `DomainSpecification<T>.AddIncludes` helpers and
   `FilterBuilder<T>`/`FilterGroupBuilder<T>` `WhereIn`/`WhereNotIn` gained `params ReadOnlySpan<T>` overloads: a call
   with individual arguments no longer allocates a parameter array. The array overloads stay, so arrays, method groups and
@@ -283,6 +296,27 @@ Packages:
   silently did not run (with `WithSoftDelete()`, deletes were physical).
 
 ### Breaking changes
+
+- **Domain event handlers of one event run one after another by default.** Before (10.x): in parallel. Now:
+  `DomainEventDispatchOptions.RunHandlersInParallel` defaults to `false`. Scoped handlers share the scoped `DbContext`
+  of the save, and a context is not thread-safe: two handlers querying it at once made EF Core throw "A second operation
+  was started on this context instance", and with the default `Isolate` policy that handler's work was silently lost
+  (only logged). Migration: nothing for handlers that use the context; set `RunHandlersInParallel = true` only when no
+  handler uses the context (see [dispatch options](docs/configuration/domain-events.md#dispatch-options)).
+- **With several contexts the first one keeps the untyped registrations.** Before: every
+  `AddFSEntityFramework<TContext>()` re-registered `IUnitOfWork`, so the last one won and the unit of work of the first
+  context was silently replaced. Now: the first call registers `IUnitOfWork` (and `DbContext`) with `TryAdd`; each
+  context gets `IUnitOfWork<TContext>`. Domain repositories and `IDomainUnitOfWork` use the untyped registrations, that
+  is the first context. Migration: inject `IUnitOfWork<TContext>` for the other contexts, or configure the default
+  context first.
+- **`IUnitOfWork.ExecuteInTransactionAsync(Func<Task<TKey>>)` is obsolete** (warning CS0618). Before: no cancellation
+  token, result constrained to `IEquatable<TKey>`. Now: use the overloads that take `Func<CancellationToken, ...>` and a
+  token. Migration: `ExecuteInTransactionAsync(async () => ...)` becomes `ExecuteInTransactionAsync(async ct => ..., ct)`.
+- **Store-generated integer keys are never filled by an `IIdGenerator<TKey>`.** Before: with an `IIdGenerator<int>`/
+  `<long>` registered, the save interceptor replaced the temporary value of an identity key with a generated one,
+  although the convention and the docs leave integer keys to the database. Now: a temporary (store-generated) key is
+  left alone; keys configured `ValueGeneratedNever()` are still filled. Migration: configure `ValueGeneratedNever()` on
+  integer keys that should come from your generator.
 
 - **Target framework.** Before: `net10.0`, EF Core 10.0.5. Now: `net11.0` only, EF Core 11.0.0. Migration: move the
   project to .NET 11 and EF Core 11 (including your database provider package), or stay on 10.x.
@@ -456,6 +490,7 @@ Packages:
   `AddGenericUnitOfWorkWithAudit<TContext>(services, getCurrentUser, getCurrentTime)`: register a `TimeProvider` instead.
   Calls with one argument bind to the new overloads without a warning.
 - `BulkUpdate` is obsolete; use `BulkUpdateAsync` (same tracked update).
+- `IUnitOfWork.ExecuteInTransactionAsync(Func<Task<TKey>>)`: use the overloads with a cancellation token.
 
 ### Removed
 
@@ -573,6 +608,23 @@ SQL Server) and covered by a regression test:
   service scopes they never disposed (scoped disposable services leaked); the scopes are disposed after use.
 - A singleton `WithInterceptor<T>()` registered for a base context type did not apply to derived contexts (scoped
   ones did).
+- Assembly scanning (`WithAutoHandlerDiscovery*`, `WithCustomHandlerDiscovery`, `AddDomainEventHandlersFrom*`,
+  `AddDomainEventHandlers`) with an open generic handler in the assembly registered it with an open service type, so
+  building the container threw. Open generic handlers whose type parameter is the event are now registered as open
+  generics; other open generic shapes are skipped. Decorators (types taking the handler interface they implement) are
+  no longer registered as handlers.
+- `AddDomainEventHandlersWithDecorator`: an open generic decorator could not be constructed, and a closed decorator was
+  applied to the handlers of every event, so those failed to resolve. An open generic decorator is now closed per event
+  (events its constraints exclude stay undecorated), a closed one wraps only the interfaces it implements, and an
+  unusable decorator throws `ArgumentException` at registration.
+- A handler registered twice (two modules, or `WithHandler` plus assembly discovery) ran twice per event. Every handler
+  registration method skips a handler already registered for the event.
+- `WithAttributeBasedDiscovery`/`AddAttributedDomainEventHandlers` ignored `[DomainEventHandler]` post-save handlers.
+- `HardDeleteAsync(id)` did nothing for a soft-deleted row (it loaded through the soft delete filter). It now ignores
+  only the `"FS.SoftDelete"` filter, like `RestoreAsync(id)`; the tenant filter and other named filters still apply.
+- XML docs of `WithSoftDelete()` said `DeletedBy` needs `WithAudit()` and that the library adds the query filter; a
+  registered `IAuditUserAccessor` fills `DeletedBy`, and the filter comes from `FSDbContext` or
+  `ApplySoftDeleteQueryFilters()`.
 - XML docs: `GetPagedAsync` `pageIndex` was documented as one-based; it is, and always was, zero-based.
   `QueryableExtensions.ApplyPaging` is one-based (runtime unchanged in both).
 
@@ -595,6 +647,10 @@ SQL Server) and covered by a regression test:
   `Microsoft.AspNetCore.Http.Abstractions` 2.3.9, which pulled in `Microsoft.AspNetCore.WebUtilities` 2.3.0
   (GHSA-6527-9fp8-r4x6). ASP.NET Core support comes from the shared framework through the new AspNetCore package.
 - Filter and search values are bound as SQL parameters and no longer appear in SQL text or logs.
+- **`UsingHttpContext()` reads the audit user only from authenticated identities.** Before: the claim was taken from
+  any identity of `HttpContext.User`, also one without an authentication type, so a claim on an unauthenticated
+  identity (for example added by middleware from request data) became `CreatedBy`/`UpdatedBy`/`DeletedBy`. The tenant
+  source `UsingClaim()` already refused such identities.
 
 ## [10.0.5] - 2026-04-02
 

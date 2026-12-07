@@ -1,3 +1,4 @@
+using FS.EntityFramework.Library.Extensions;
 using FS.EntityFramework.Library.FluentConfiguration;
 using FS.EntityFramework.Library.GuidV7.Extensions;
 using FS.EntityFramework.Library.Interceptors;
@@ -28,6 +29,69 @@ public sealed class ContextRegistrationTests : IDisposable
     public ContextRegistrationTests() => _connection.Open();
 
     public void Dispose() => _connection.Dispose();
+
+    // ===== several contexts =====
+
+    [Theory]
+    [InlineData(Style.Scoped)]
+    [InlineData(Style.Pool)]
+    [InlineData(Style.Factory)]
+    public async Task With_two_contexts_the_first_stays_the_default_and_each_has_its_own_unit_of_work(Style style)
+    {
+        // Regression: the second AddFSEntityFramework<TOther>() replaced the untyped IUnitOfWork of the first context
+        using var otherConnection = new SqliteConnection("DataSource=:memory:");
+        otherConnection.Open();
+        var services = Services();
+        Action<DbContextOptionsBuilder> options = o => o.UseSqlite(_connection);
+        switch (style)
+        {
+            case Style.Pool: services.AddDbContextPool<TestDbContext>(options); break;
+            case Style.Factory: services.AddDbContextFactory<TestDbContext>(options); break;
+            default: services.AddDbContext<TestDbContext>(options); break;
+        }
+        services.AddDbContext<FsTestDbContext>(o => o.UseSqlite(otherConnection));
+        services.AddFSEntityFramework<TestDbContext>().WithSoftDelete().Build();
+        services.AddFSEntityFramework<FsTestDbContext>().WithSoftDelete().Build();
+        services.AddDomainServices().AddDomainRepository<Warehouse, long>();
+        await using var provider = services.BuildServiceProvider(Strict);
+        await using var scope = provider.CreateAsyncScope();
+        var sp = scope.ServiceProvider;
+        var first = sp.GetRequiredService<TestDbContext>();
+        var second = sp.GetRequiredService<FsTestDbContext>();
+
+        // The untyped unit of work is the first context's typed one: one transaction state per scope
+        Assert.Same(sp.GetRequiredService<IUnitOfWork<TestDbContext>>(), sp.GetRequiredService<IUnitOfWork>());
+        Assert.Same(first, sp.GetRequiredService<IUnitOfWork>().Entry(new Product()).Context);
+        Assert.Same(first, sp.GetRequiredService<DbContext>());
+        Assert.Same(second, sp.GetRequiredService<IUnitOfWork<FsTestDbContext>>().Entry(new TenantNote()).Context);
+        Assert.Single(services, d => d.ServiceType == typeof(IUnitOfWork));
+        Assert.Single(services, d => d.ServiceType == typeof(DbContext));
+
+        // Domain repositories and the domain unit of work bind to the default (first) context
+        await first.Database.EnsureCreatedAsync(Ct);
+        await sp.GetRequiredService<FS.EntityFramework.Library.Domain.IDomainRepository<Warehouse, long>>()
+            .AddAsync(new Warehouse { Code = "W" }, Ct);
+        await sp.GetRequiredService<FS.EntityFramework.Library.Domain.IDomainUnitOfWork>().SaveChangesAsync(Ct);
+        Assert.Equal(1, await first.Set<Warehouse>().CountAsync(Ct));
+
+        // Each typed unit of work saves its own context
+        await second.Database.EnsureCreatedAsync(Ct);
+        await sp.GetRequiredService<IUnitOfWork<FsTestDbContext>>().GetRepository<TenantNote, int>()
+            .AddAsync(new TenantNote { Text = "n" }, saveChanges: true, Ct);
+        Assert.Equal(1, await second.Notes.CountAsync(Ct));
+    }
+
+    [Fact]
+    public void A_context_configured_twice_registers_its_unit_of_work_once()
+    {
+        var services = Services();
+        services.AddDbContext<TestDbContext>(o => o.UseSqlite(_connection));
+        services.AddFSEntityFramework<TestDbContext>().Build();
+        services.AddFSEntityFramework<TestDbContext>().Build();
+
+        Assert.Single(services, d => d.ServiceType == typeof(IUnitOfWork<TestDbContext>));
+        Assert.Single(services, d => d.ServiceType == typeof(IUnitOfWork));
+    }
 
     private ServiceCollection Services()
     {

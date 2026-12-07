@@ -5,8 +5,10 @@ asynchronous, takes a `CancellationToken` and does not save unless you ask it to
 
 ## Unit of work
 
-`AddFSEntityFramework<TContext>()` registers `IUnitOfWork` (scoped) over your context. It hands out repositories that
-share that context, saves, and controls transactions.
+`AddFSEntityFramework<TContext>()` registers `IUnitOfWork` (scoped) over your context, and `IUnitOfWork<TContext>`
+(the same instance). It hands out repositories that share that context, saves, and controls transactions. With several
+contexts, `IUnitOfWork` is the first configured context's; inject `IUnitOfWork<TContext>` for the others (see
+[multiple contexts](fluent-configuration.md#multiple-contexts)).
 
 ```csharp
 using FS.EntityFramework.Library.UnitOfWorks;
@@ -29,22 +31,22 @@ public sealed class ProductService(IUnitOfWork uow)
 | `GetRepository<TRepository>()` | a custom repository registered in DI; throws `InvalidOperationException` when not registered |
 | `SaveChangesAsync()` / `SaveChangesAsync(ct)` | saves the context (interceptors run here) |
 | `BeginTransactionAsync(ct)`, `CommitTransactionAsync(ct)`, `RollbackTransactionAsync(ct)` (also without a token) | explicit transaction; the token is passed to EF Core |
-| `ExecuteInTransactionAsync<T>(Func<Task<T>>)` | begin, run, save and commit; roll back and rethrow on failure (the real commit error surfaces) |
+| `ExecuteInTransactionAsync(Func<CancellationToken, Task>, ct)`, `ExecuteInTransactionAsync<T>(Func<CancellationToken, Task<T>>, ct)` | begin, run, save and commit, passing `ct` to the operation, the begin and the commit; roll back and rethrow on failure (the real commit error surfaces; the rollback is not canceled) |
 | `HasChanges`, `DetachAllEntities()`, `Entry(entity)` | change tracker helpers |
 
-`CommitTransactionAsync()` saves pending changes before committing and rolls back if that fails (also when it is
+`ExecuteInTransactionAsync(Func<Task<T>>)` (no token, `T : IEquatable<T>`) is obsolete. `CommitTransactionAsync()` saves pending changes before committing and rolls back if that fails (also when it is
 canceled; the rollback itself is not canceled). Errors swallowed while a unit of work is disposed (a failed rollback)
 are logged through `ILogger<UnitOfWork>`; when the rollback after a failed commit fails too, it is logged and the
 commit's exception is rethrown. A custom `IUnitOfWork` implementation that does not override the token overloads
 inherits default interface members that call the overloads without a token and drop it.
 
 ```csharp
-var orderId = await uow.ExecuteInTransactionAsync(async () =>
+var orderId = await uow.ExecuteInTransactionAsync(async ct =>
 {
     var orders = uow.GetRepository<Order, Guid>();
-    var order = await orders.AddAsync(new Order { Number = "A-1" });
+    var order = await orders.AddAsync(new Order { Number = "A-1" }, cancellationToken: ct);
     return order.Id;            // the commit saves; on an exception everything is rolled back
-});
+}, cancellationToken);
 ```
 
 ### Ownership and disposal

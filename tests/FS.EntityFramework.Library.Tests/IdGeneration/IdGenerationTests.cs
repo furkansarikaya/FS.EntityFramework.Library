@@ -135,9 +135,58 @@ public sealed class IdGenerationTests
         await db.SaveChangesAsync(Ct);
 
         Assert.Equal("doc-1", document.Id);
-        Assert.Equal(100, customer.Id);
-        Assert.Equal(101, warehouse.Id);
+        // Integer keys stay store-generated (identity), as the convention says, even with an IIdGenerator<long>
+        Assert.Equal(1, customer.Id);
+        Assert.Equal(1, warehouse.Id);
+        Assert.IsType<SequenceLongGenerator>(host.Services.GetRequiredService<IIdGenerator<long>>());
         Assert.Equal(StartMillis, V7Millis(shipment.Id));
+    }
+
+    [Fact]
+    public async Task Store_generated_integer_keys_are_not_overwritten_by_a_registered_generator()
+    {
+        // Regression: the save interceptor replaced the temporary value of an identity key with IIdGenerator<int>,
+        // although the convention and the docs leave integer keys to the database
+        using var host = TestHost.Build(b => b.WithIdGeneration().WithGenerator<int>(new FixedIntGenerator()).Complete());
+        var category = new Category { Name = "c" };
+        host.Db.Categories.Add(category);
+        Assert.True(host.Db.Entry(category).Property(c => c.Id).IsTemporary);
+
+        await host.Db.SaveChangesAsync(Ct);
+
+        Assert.Equal(1, category.Id);
+    }
+
+    [Fact]
+    public async Task Integer_keys_configured_ValueGeneratedNever_are_filled_by_a_registered_generator()
+    {
+        using var host = TestHost.Build(b => b.WithIdGeneration().WithGenerator<int>(new FixedIntGenerator()).Complete());
+        using var connection = new SqliteConnection("DataSource=:memory:");
+        connection.Open();
+        var options = new DbContextOptionsBuilder<ManualIntKeyContext>().UseSqlite(connection)
+            .AddInterceptors(new IdGenerationInterceptor(host.Services.GetRequiredService<IIdGeneratorFactory>())).Options;
+        await using var db = new ManualIntKeyContext(options);
+        db.Database.EnsureCreated();
+        var note = new ManualIntKeyNote { Text = "n" };
+
+        db.Notes.Add(note);
+        Assert.False(db.Entry(note).Property(n => n.Id).IsTemporary);
+        await db.SaveChangesAsync(Ct);
+
+        Assert.Equal(42, note.Id);
+    }
+
+    public sealed class ManualIntKeyNote : BaseEntity<int>
+    {
+        public string Text { get; set; } = string.Empty;
+    }
+
+    private sealed class ManualIntKeyContext(DbContextOptions<ManualIntKeyContext> options) : DbContext(options)
+    {
+        public DbSet<ManualIntKeyNote> Notes => Set<ManualIntKeyNote>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+            modelBuilder.Entity<ManualIntKeyNote>().Property(n => n.Id).ValueGeneratedNever();
     }
 
     [Fact]
@@ -368,7 +417,7 @@ public sealed class IdGenerationTests
         await db.SaveChangesAsync(Ct);
 
         Assert.Equal(StartMillis, V7Millis(parcel.Id));
-        Assert.Equal(42, category.Id); // an int generator is used when the application registers one
+        Assert.Equal(1, category.Id); // integer keys remain store-generated even when a library generator is registered
     }
 
     [Fact]

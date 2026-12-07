@@ -103,9 +103,62 @@ public interface IUnitOfWork : IDisposable, IAsyncDisposable
     /// <typeparam name="TKey">The return type of the operation</typeparam>
     /// <param name="operation">The operation to execute</param>
     /// <returns>The result of the operation</returns>
-    Task<TKey> ExecuteInTransactionAsync<TKey>(Func<Task<TKey>> operation) 
+    [Obsolete("Use ExecuteInTransactionAsync(Func<CancellationToken, Task<TResult>>, CancellationToken): it passes a cancellation token and does not constrain the result type.")]
+    Task<TKey> ExecuteInTransactionAsync<TKey>(Func<Task<TKey>> operation)
         where TKey : IEquatable<TKey>;
-    
+
+    /// <summary>
+    /// Begins a transaction, runs <paramref name="operation"/>, then commits (which saves pending changes); on an
+    /// exception the transaction is rolled back and the exception rethrown.
+    /// </summary>
+    /// <param name="operation">The operation; it receives <paramref name="cancellationToken"/>.</param>
+    /// <param name="cancellationToken">Passed to the operation, <see cref="BeginTransactionAsync(CancellationToken)"/>
+    /// and <see cref="CommitTransactionAsync(CancellationToken)"/>. The rollback after a failure is not canceled.</param>
+    /// <remarks>
+    /// The default implementation calls the transaction members of this interface; <see cref="UnitOfWork"/> overrides
+    /// it and does not roll back a transaction that a failed commit has already ended.
+    /// </remarks>
+    async Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        await ExecuteInTransactionAsync(async token =>
+        {
+            await operation(token);
+            return true;
+        }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Begins a transaction, runs <paramref name="operation"/>, then commits (which saves pending changes) and returns
+    /// the operation's result; on an exception the transaction is rolled back and the exception rethrown.
+    /// </summary>
+    /// <typeparam name="TResult">The result type of the operation.</typeparam>
+    /// <param name="operation">The operation; it receives <paramref name="cancellationToken"/>.</param>
+    /// <param name="cancellationToken">Passed to the operation, <see cref="BeginTransactionAsync(CancellationToken)"/>
+    /// and <see cref="CommitTransactionAsync(CancellationToken)"/>. The rollback after a failure is not canceled.</param>
+    /// <returns>The result of <paramref name="operation"/>.</returns>
+    /// <remarks>
+    /// The default implementation calls the transaction members of this interface; <see cref="UnitOfWork"/> overrides
+    /// it and does not roll back a transaction that a failed commit has already ended.
+    /// </remarks>
+    async Task<TResult> ExecuteInTransactionAsync<TResult>(Func<CancellationToken, Task<TResult>> operation, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        await BeginTransactionAsync(cancellationToken);
+        try
+        {
+            var result = await operation(cancellationToken);
+            await CommitTransactionAsync(cancellationToken);
+            return result;
+        }
+        catch
+        {
+            // Not canceled: a canceled rollback would leave the transaction open
+            await RollbackTransactionAsync(CancellationToken.None);
+            throw;
+        }
+    }
+
     // ===== CHANGE TRACKING =====
     // Entity state management
     

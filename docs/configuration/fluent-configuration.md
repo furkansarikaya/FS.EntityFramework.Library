@@ -31,6 +31,28 @@ services.AddFSEntityFramework<AppDbContext>()                                  /
 Every feature is optional. `AddFSEntityFramework<TContext>()` alone registers `IUnitOfWork` (scoped) and
 `TimeProvider.System` (with `TryAddSingleton`, so a `TimeProvider` you registered earlier is kept).
 
+It also registers `IUnitOfWork<TContext>` and, unless one is registered already, `DbContext` (scoped, resolving
+`TContext`), which domain repositories use.
+
+### Multiple contexts
+
+Configure each context with its own `AddFSEntityFramework<TContext>()…Build()` chain. Each registers
+`IUnitOfWork<TContext>`. The **first** one is the default: it registers the untyped `IUnitOfWork` (the same instance as
+its `IUnitOfWork<TContext>`, so both see the same transaction) and `DbContext`, with `TryAdd`; later calls do not
+replace them.
+
+```csharp
+services.AddFSEntityFramework<SalesDbContext>().WithAudit().UsingHttpContext().Build();   // default context
+services.AddFSEntityFramework<ReportingDbContext>().Build();
+
+public sealed class Exporter(IUnitOfWork sales, IUnitOfWork<ReportingDbContext> reporting) { /* ... */ }
+```
+
+Domain repositories (`IDomainRepository<,>`) and `IDomainUnitOfWork` resolve the untyped `IUnitOfWork` and `DbContext`,
+so they work on the default context. Interceptors, audit, soft delete and the other features apply to each context as
+its own chain configures them; container-wide registrations (for example `TimeProvider`, `FilterOptions`, domain event
+handlers and their dispatch options) are shared.
+
 ## Reference
 
 | Method | Returns | What it does | Page |

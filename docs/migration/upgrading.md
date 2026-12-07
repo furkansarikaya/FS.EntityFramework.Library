@@ -261,8 +261,8 @@ db.Orders.Add(order);
 
 Rules: only the single-column `Id` key of root entities whose key type has a registered generator; not when that key
 is also a foreign key; integer keys are skipped (they stay store-generated). Keys you assign yourself are kept, and
-explicit `ValueGeneratedNever()` (for example `ConfigureAsGuidV7`) or `HasValueGenerator` still win (those keys are
-filled at save, as before).
+explicit `ValueGeneratedNever()` (for example `ConfigureAsGuidV7`) or `HasValueGenerator` still win
+(`ValueGeneratedNever()` keys are filled at save, as before; `HasValueGenerator` keys get your generator's value).
 
 Consequences:
 
@@ -280,9 +280,13 @@ What to do: nothing for most applications; review the regenerated model snapshot
 Keys filled at save (`ValueGeneratedNever()`, `UseInternalServiceProvider`) are now read through the EF Core model
 instead of reflection on the CLR `Id` property:
 
-- `Id` counts as unassigned when it is `null`, an empty string, a temporary value or the property's sentinel. The
-  sentinel is the CLR default unless you configure `HasSentinel(...)`: with a sentinel, an `Id` equal to the sentinel
-  is generated and the CLR default (for example `Guid.Empty`) is kept as a real value (10.x replaced the default).
+- `Id` counts as unassigned when it is `null`, an empty string or the property's sentinel. The sentinel is the CLR
+  default unless you configure `HasSentinel(...)`: with a sentinel, an `Id` equal to the sentinel is generated and the
+  CLR default (for example `Guid.Empty`) is kept as a real value (10.x replaced the default).
+- A temporary value is never replaced: it belongs to a store-generated key (identity, sequence). 10.x (and earlier
+  11.0 builds) replaced the temporary value of an `int`/`long` identity key with a registered `IIdGenerator<int>`/
+  `<long>`, against the documented rule that integer keys stay store-generated. Configure `ValueGeneratedNever()` on
+  integer keys that should come from your generator.
 - An `Id` that is not mapped (`Ignore(e => e.Id)`) is no longer filled (10.x set the CLR property anyway).
 - `Id` is still filled when it is not the whole primary key (part of a composite key, a non-key column, an owned type).
 
@@ -375,8 +379,30 @@ audit `Using…()` registers one; without audit only an application registration
 What to do: if you relied on `WithSoftDelete()` without audit deleting rows physically, use `HardDeleteAsync(...)`,
 `ExecuteDelete`, or remove `WithSoftDelete()`.
 
+### Several contexts: the first one is the default
+
+In 10.x every `AddFSEntityFramework<TContext>()` registered `IUnitOfWork` again, so with two contexts the last one won
+and the first context's unit of work was silently replaced. Now each context gets `IUnitOfWork<TContext>`, and the
+first `AddFSEntityFramework<TContext>()` also registers the untyped `IUnitOfWork` (the same instance as its
+`IUnitOfWork<TContext>`) and `DbContext`; later calls do not replace them.
+
+```csharp
+services.AddFSEntityFramework<SalesDbContext>().Build();     // the default: IUnitOfWork, DbContext
+services.AddFSEntityFramework<ReportingDbContext>().Build();
+
+public sealed class ReportService(IUnitOfWork<ReportingDbContext> reporting, IUnitOfWork sales) { ... }
+```
+
+Domain repositories and `IDomainUnitOfWork` resolve the untyped registrations, so they use the first context. What to
+do: inject `IUnitOfWork<TContext>` where a service needs another context, or configure the default context first. A
+`DbContext` registration of your own still wins when it comes after `AddFSEntityFramework`.
+
 ### Audit user and stamps
 
+- `UsingHttpContext()` reads the claim only from authenticated identities (`ClaimsIdentity.IsAuthenticated`, that is
+  with an authentication type), like the tenant source `UsingClaim()`. A claim on an unauthenticated identity no
+  longer becomes `CreatedBy`/`UpdatedBy`/`DeletedBy`. Make sure your authentication handler sets an authentication type
+  (all ASP.NET Core handlers do).
 - The audit user is resolved through the scoped `IAuditUserAccessor` that each `Using…()` method registers. An
   application registration of `IAuditUserAccessor` wins over it, whatever the order; when `Using…()` is called more
   than once, the last call wins (as in 10.x).
@@ -546,9 +572,25 @@ first page; pass `page - 1`.
 - `DomainEvent.EventId` is a GUID v7 whose timestamp equals `OccurredOn`.
 - `Complete()` no longer logs "Domain events configured with dispatcher: X" (it built a second service provider to do
   it). Read `IDomainEventsConfigurationInfo` instead.
+- **The handlers of one event run one after another by default** (`DomainEventDispatchOptions.RunHandlersInParallel`
+  is `false`; 10.x ran them in parallel). Scoped handlers share the save's scoped `DbContext`, which is not
+  thread-safe: two handlers querying it at once made EF Core throw "A second operation was started on this context
+  instance", and the default `Isolate` policy only logged it, so that handler's work was lost. Set
+  `RunHandlersInParallel = true` only when no handler uses the context:
+
+  ```csharp
+  .WithDomainEvents(options => options.RunHandlersInParallel = true)
+  ```
 - `[DomainEventHandler(Order = n)]` takes effect: handlers with different `Order` values no longer run together but in
-  groups, lowest `Order` first (also for post-save handlers). Handlers without the attribute are in group 0. Remove
-  the property if your handlers must keep running in parallel.
+  groups, lowest `Order` first (also for post-save handlers). Handlers without the attribute are in group 0. Inside a
+  group, handlers run as `RunHandlersInParallel` says.
+- A handler registered more than once (`WithHandler` plus assembly discovery, or two modules) is registered, and runs,
+  once per event; 10.x ran it once per registration.
+- Assembly scanning registers open generic handlers (`LoggingHandler<T> : IDomainEventHandler<T>`) as open generics
+  (10.x made building the container throw) and skips decorators (types taking the handler interface they implement).
+  `AddDomainEventHandlersWithDecorator` closes an open generic decorator per event, applies a closed one only to its own
+  event and throws `ArgumentException` for a type that cannot decorate.
+- `WithAttributeBasedDiscovery()` also registers `[DomainEventHandler]` post-save handlers.
 - `WithDomainValidation()` and `AddDomainValidation()` validate on save (they registered nothing in 10.x). Entities are
   checked only if they implement the new `IValidatableEntity` or have an `IDomainValidator<TEntity>`, so existing code
   behaves the same until you add either. See [Domain validation](../domain-modeling.md#domain-validation).
@@ -727,6 +769,13 @@ Behavior changes in the same area:
 - `DomainRepository` search boxes value-type properties and lowercases with `ToLowerInvariant` (culture-independent).
 - `BaseRepository` include and paged queries honor `disableTracking: false`.
 - `UnitOfWork.ExecuteInTransactionAsync` surfaces the real commit failure.
+- `IUnitOfWork.ExecuteInTransactionAsync(Func<Task<TKey>>)` is obsolete (CS0618). Use
+  `ExecuteInTransactionAsync(async ct => ..., cancellationToken)` (or the overload without a result): the token reaches
+  the operation, `BeginTransactionAsync` and `CommitTransactionAsync`, and any result type is accepted (the old overload
+  required `IEquatable<TKey>`). Custom `IUnitOfWork` implementations inherit default implementations of the new
+  overloads.
+- `HardDeleteAsync(id)` purges a soft-deleted row (10.x found nothing and did nothing). It ignores only the soft delete
+  filter; the tenant filter and your other named filters still apply.
 - `IUnitOfWork` has transaction overloads with a `CancellationToken` (default interface members); `UnitOfWork` and
   `DomainUnitOfWork` pass the token to EF Core. A canceled commit rolls back (the rollback itself is not canceled).
   Your own `IUnitOfWork` implementations compile unchanged, but the inherited defaults drop the token: override them.

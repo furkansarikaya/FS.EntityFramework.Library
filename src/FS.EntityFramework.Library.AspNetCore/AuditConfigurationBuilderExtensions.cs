@@ -19,9 +19,11 @@ public static class AuditConfigurationBuilderExtensions
     /// <param name="claimType">The claim type to extract the user identifier from (defaults to <see cref="ClaimTypes.NameIdentifier"/>).</param>
     /// <returns>The parent builder for method chaining.</returns>
     /// <remarks>
-    /// Registers <see cref="IHttpContextAccessor"/> if it is not already registered. The user is
-    /// <c>HttpContext?.User?.FindFirst(claimType)?.Value</c>; it is <see langword="null"/> when there is no
-    /// current request or the claim is absent.
+    /// Registers <see cref="IHttpContextAccessor"/> if it is not already registered. The user is the value of the first
+    /// <paramref name="claimType"/> claim of an authenticated identity of <c>HttpContext.User</c>
+    /// (<see cref="System.Security.Claims.ClaimsIdentity.IsAuthenticated"/>, as the tenant source <c>UsingClaim()</c>);
+    /// claims of unauthenticated identities are ignored. It is <see langword="null"/> when there is no current request,
+    /// no authenticated identity, or the claim is absent.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="builder"/> or <paramref name="claimType"/> is <see langword="null"/>.</exception>
     public static IFSEntityFrameworkBuilder UsingHttpContext(
@@ -34,7 +36,10 @@ public static class AuditConfigurationBuilderExtensions
         builder.Builder.Services.AddHttpContextAccessor();
 
         return builder.UsingUserProvider(provider =>
-            provider.GetRequiredService<IHttpContextAccessor>()
-                .HttpContext?.User?.FindFirst(claimType)?.Value);
+        {
+            var user = provider.GetRequiredService<IHttpContextAccessor>().HttpContext?.User;
+            return user?.Identities.Where(identity => identity.IsAuthenticated)
+                .SelectMany(identity => identity.FindAll(claimType)).Select(claim => claim.Value).FirstOrDefault();
+        });
     }
 }

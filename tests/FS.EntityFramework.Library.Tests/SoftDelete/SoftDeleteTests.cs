@@ -157,6 +157,16 @@ public sealed class SoftDeleteTests : IDisposable
     }
 
     [Fact]
+    public async Task HardDeleteAsync_by_id_finds_soft_deleted_rows()
+    {
+        await _products.DeleteAsync(1, saveChanges: true, Ct);
+
+        await _products.HardDeleteAsync(1, saveChanges: true, Ct);
+
+        Assert.False(await _host.FreshContext().Products.IgnoreQueryFilters().AnyAsync(p => p.Id == 1, Ct));
+    }
+
+    [Fact]
     public async Task HardDeleteAsync_without_save_is_hard_when_the_unit_of_work_saves()
     {
         var alpha = await _products.GetByIdAsync(1, cancellationToken: Ct);

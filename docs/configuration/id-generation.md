@@ -31,11 +31,13 @@ when all of these hold:
 - `Id` is the single-column primary key and not also a foreign key;
 - an `IIdGenerator<TKey>` is registered for the key type;
 - the key type is not an integer type (`int`, `long`, `short`, `byte`, unsigned variants, `decimal` stay
-  store-generated).
+  store-generated, even when a matching `IIdGenerator<TKey>` is registered).
 
 Everything is set with convention priority, so your explicit configuration wins: `ValueGeneratedNever()` (as
-`ConfigureAsGuidV7` does) or `HasValueGenerator(...)` keep their meaning, and such keys are filled by the save
-interceptor instead. Keys you assign yourself are kept (EF Core only generates for the CLR default value), which
+`ConfigureAsGuidV7` does) or `HasValueGenerator(...)` keep their meaning. `ValueGeneratedNever()` keys are filled by
+the save interceptor instead (also integer ones: that is how an `IIdGenerator<int>` is used), `HasValueGenerator(...)`
+keys get your generator's value. The interceptor never replaces a temporary value: that is a store-generated key
+(identity, sequence), whose value comes from the database. Keys you assign yourself are kept (EF Core only generates for the CLR default value), which
 includes the GUID v7 that the non-generic `AggregateRoot` assigns in its constructor.
 
 Generation uses the registered singleton `TimeProvider` (a scoped `TimeProvider` is unsupported because the generator

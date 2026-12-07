@@ -99,6 +99,9 @@ reorder messages written by different machines.
 - **Transactions**: commit, rollback and `ExecuteInTransactionAsync` behave the same; domain events are dispatched
   inside the save, before the rows are visible to other connections. Under SQL Server's default `READ COMMITTED`
   (locking), reading uncommitted rows from another connection blocks until the transaction ends.
+- **Parallel domain event handlers** (`RunHandlersInParallel = true`) that query the shared context collide on both
+  providers: EF Core rejects the second query ("A second operation was started on this context instance"), so the
+  default runs handlers one after another (pinned in the integration suite).
 
 ## SQLite
 

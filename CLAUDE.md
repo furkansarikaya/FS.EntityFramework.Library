@@ -176,7 +176,8 @@ library types.
 **Key generation (`ValueGeneration/`).** `IdGenerationConvention` marks single-column, non-integer `BaseEntity<TKey>`
 root keys `ValueGeneratedOnAdd` with `IdGeneratorValueGeneratorFactory` (public, for compiled models) when an
 `IIdGenerator<TKey>` is registered; keys are generated on `Add()`. Explicit configuration wins (convention priority).
-The save interceptor fills the remaining keys (`ValueGeneratedNever`, `UseInternalServiceProvider`).
+The save interceptor fills the remaining keys (`ValueGeneratedNever`, `UseInternalServiceProvider`) but never replaces a
+temporary value (a store-generated key: integer identity/sequence, same rule as the convention).
 
 **Filtering (`Extensions/FilterExpressionBuilder.cs`, `FilterPathResolver.cs`).** `FilterModel` → expression:
 search term OR across mapped string properties (or `FilterOptions.SearchableProperties`), AND filters, AND groups,
@@ -204,7 +205,8 @@ stay (restore/purge bypass only `"FS.SoftDelete"`); stamps from the context's sc
 `IAuditUserAccessor`, `stampAudit`); `Version` incremented for concurrency-token aggregates.
 
 **Domain events.** `DomainEventInterceptor` dispatches in `SavingChanges` (inside the save's transaction, before the
-rows are written). `DomainEventDispatchOptions` (defaults = 10.x behavior): handlers of one event in parallel,
+rows are written). `DomainEventDispatchOptions`: handlers of one event one after another by default
+(`RunHandlersInParallel` opt-in; scoped handlers share the context, the integration suite pins the collision),
 `OnHandlerError` `Isolate` (`fs.efcore.domain_event.handler.errors`) or `Propagate`, optional type-name order,
 `[DomainEventHandler(Order)]` groups (ascending, one group after the other, options apply inside a group; Propagate
 stops later groups; also post-save; CWT per handler type), `MaxDispatchPasses` (events raised by handlers; a cycle fails the save). Sync `SaveChanges()` throws before anything
@@ -229,8 +231,16 @@ context's scope; CWT per type), async `ValidateAsync`/sync `Validate`; first ent
 `WithMetrics()`; durations use `TimeProvider`. Tracing: opt-in `WithTracing()`, static `FSEntityFrameworkTracing.ActivitySource`;
 repository operations go through `RepositoryOperationObserver` (metrics + activity, nothing when unobserved).
 
-**Ownership.** `UnitOfWork`/`DomainUnitOfWork.Dispose` never dispose the DI-owned context, `IUnitOfWork` or
-DI-resolved repositories; an open transaction is rolled back.
+**Handler registration (`Extensions/DomainEventExtensions.cs`).** Every method skips a handler already registered for
+the interface (also decorated: the decorator factory's target is recognized). Open generic handlers over their event
+type are registered as open generics, other open shapes skipped; decorators (constructor takes the interface they
+implement) are never scanned as handlers. `AddDomainEventHandlersWithDecorator` closes open decorators per event
+(constraint violation → undecorated), validates at registration, nests a second decorator.
+
+**Ownership.** Each context has `IUnitOfWork<TContext>` (`UnitOfWork<TContext>`); the first configured context's is
+also the untyped `IUnitOfWork` (same instance) and `DbContext` (`TryAdd`), which domain repositories/`IDomainUnitOfWork`
+use. `UnitOfWork`/`DomainUnitOfWork.Dispose` never dispose the DI-owned context, `IUnitOfWork` or DI-resolved
+repositories; an open transaction is rolled back.
 
 ## Rules
 

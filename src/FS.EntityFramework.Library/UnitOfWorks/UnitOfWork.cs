@@ -333,21 +333,42 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// <summary>
     /// Execute operation in transaction.
     /// </summary>
-    public async Task<TKey> ExecuteInTransactionAsync<TKey>(Func<Task<TKey>> operation) where TKey : IEquatable<TKey>
+    [Obsolete("Use ExecuteInTransactionAsync(Func<CancellationToken, Task<TResult>>, CancellationToken): it passes a cancellation token and does not constrain the result type.")]
+    public Task<TKey> ExecuteInTransactionAsync<TKey>(Func<Task<TKey>> operation) where TKey : IEquatable<TKey>
     {
-        await BeginTransactionAsync();
+        ArgumentNullException.ThrowIfNull(operation);
+        return ExecuteInTransactionAsync(_ => operation(), CancellationToken.None);
+    }
+
+    /// <inheritdoc />
+    public async Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        await ExecuteInTransactionAsync(async token =>
+        {
+            await operation(token);
+            return true;
+        }, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<TResult> ExecuteInTransactionAsync<TResult>(Func<CancellationToken, Task<TResult>> operation, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        await BeginTransactionAsync(cancellationToken);
         try
         {
-            var result = await operation();
-            await CommitTransactionAsync();
+            var result = await operation(cancellationToken);
+            await CommitTransactionAsync(cancellationToken);
             return result;
         }
         catch
         {
             // CommitTransactionAsync already rolled back and ended the transaction when it failed: rolling back
-            // again would throw "No transaction in progress" and hide the original exception
+            // again would throw "No transaction in progress" and hide the original exception. The rollback is not
+            // canceled (as in CommitTransactionAsync): a canceled rollback would leave the transaction open.
             if (_currentTransaction != null)
-                await RollbackTransactionAsync();
+                await RollbackTransactionAsync(CancellationToken.None);
             throw;
         }
     }

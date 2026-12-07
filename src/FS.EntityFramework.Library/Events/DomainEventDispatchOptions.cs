@@ -2,8 +2,8 @@ namespace FS.EntityFramework.Library.Events;
 
 /// <summary>
 /// Dispatch policies for domain events, set with <c>WithDomainEvents(options =&gt; ...)</c> or
-/// <c>WithDispatchOptions(...)</c>. The defaults are the behavior of earlier versions: one dispatch pass, handlers of
-/// one event in parallel in registration order, handler failures isolated.
+/// <c>WithDispatchOptions(...)</c>. By default one dispatch pass runs handlers sequentially in registration order;
+/// handler failures are isolated.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -15,10 +15,10 @@ namespace FS.EntityFramework.Library.Events;
 public sealed class DomainEventDispatchOptions
 {
     /// <summary>
-    /// Runs the handlers of one event concurrently (default <see langword="true"/>). With <see langword="false"/> each
-    /// handler finishes before the next one starts. Events are always dispatched one after the other.
+    /// Runs handlers of one event concurrently (default <see langword="false"/>). Set to <see langword="true"/> only
+    /// when handlers do not use the shared scoped <c>DbContext</c>. Events are always dispatched one after another.
     /// </summary>
-    public bool RunHandlersInParallel { get; set; } = true;
+    public bool RunHandlersInParallel { get; set; }
 
     /// <summary>
     /// What a failing <see cref="IDomainEventHandler{TDomainEvent}"/> does (default

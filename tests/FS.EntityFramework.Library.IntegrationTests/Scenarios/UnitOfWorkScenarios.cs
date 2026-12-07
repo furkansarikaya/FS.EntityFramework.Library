@@ -47,18 +47,18 @@ public abstract class UnitOfWorkScenarios(DatabaseServer server) : ProviderTest(
         var uow = host.UnitOfWork;
         var logs = uow.GetRepository<LogEntry, int>();
 
-        var id = await uow.ExecuteInTransactionAsync(async () =>
+        var id = await uow.ExecuteInTransactionAsync(async token =>
         {
-            await logs.AddAsync(new LogEntry { Id = 1, Level = "kept" }, saveChanges: true, Ct);
+            await logs.AddAsync(new LogEntry { Id = 1, Level = "kept" }, saveChanges: true, token);
             return 1;
-        });
+        }, Ct);
         Assert.Equal(1, id);
 
-        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteInTransactionAsync<int>(async () =>
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteInTransactionAsync<int>(async token =>
         {
-            await logs.AddAsync(new LogEntry { Id = 2, Level = "discarded" }, saveChanges: true, Ct);
+            await logs.AddAsync(new LogEntry { Id = 2, Level = "discarded" }, saveChanges: true, token);
             throw new InvalidOperationException("business failure");
-        }));
+        }, Ct));
         Assert.Equal("business failure", failure.Message);
 
         AssertIds([1], await host.FreshContext().LogEntries.Select(l => l.Id).ToListAsync(Ct));
@@ -177,3 +177,4 @@ public abstract class UnitOfWorkScenarios(DatabaseServer server) : ProviderTest(
 public sealed class PostgresUnitOfWorkTests(DatabaseServers servers) : UnitOfWorkScenarios(servers.Postgres);
 
 public sealed class SqlServerUnitOfWorkTests(DatabaseServers servers) : UnitOfWorkScenarios(servers.SqlServer);
+

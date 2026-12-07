@@ -100,6 +100,20 @@ public sealed class TenantHardeningTests
     }
 
     [Fact]
+    public async Task HardDeleteAsync_by_id_bypasses_only_the_soft_delete_filter_not_the_tenant_filter()
+    {
+        // HardDeleteAsync(id) finds soft-deleted rows (regression), but never another tenant's row
+        using var host = Seeded();
+        var deletedId = host.All<Invoice>().Single(i => i.Number == "A-deleted").Id;
+
+        await Repository(host, B).HardDeleteAsync(deletedId, saveChanges: true, Ct);
+        Assert.Contains(host.All<Invoice>(), i => i.Id == deletedId); // tenant B cannot see A's row
+
+        await Repository(host, A).HardDeleteAsync(deletedId, saveChanges: true, Ct);
+        Assert.DoesNotContain(host.All<Invoice>(), i => i.Id == deletedId); // soft deleted, still purged
+    }
+
+    [Fact]
     public async Task With_optimistic_concurrency_a_disconnected_aggregate_write_is_a_ConcurrencyConflictException()
     {
         using var host = TenantHost.Build<TenantDbContext>(b => b.WithMultiTenancy<TestTenant>().WithOptimisticConcurrency());

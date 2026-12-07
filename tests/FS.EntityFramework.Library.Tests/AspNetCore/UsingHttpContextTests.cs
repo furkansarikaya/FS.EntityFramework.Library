@@ -40,6 +40,23 @@ public sealed class UsingHttpContextTests
     }
 
     [Fact]
+    public async Task Claims_of_unauthenticated_identities_are_ignored()
+    {
+        // Regression: the claim was read from any identity, also one without an authentication type (as the tenant
+        // UsingClaim() source already refused)
+        using var host = TestHost.Build(b => b.WithAudit().UsingHttpContext());
+        var unauthenticated = new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "spoofed")]);
+        Assert.False(unauthenticated.IsAuthenticated);
+
+        Assert.Null(await SaveAs(host, new ClaimsPrincipal(unauthenticated)));
+        // An unauthenticated identity listed first does not hide the authenticated one, nor supply its claim
+        Assert.Equal("user-7", await SaveAs(host, new ClaimsPrincipal([unauthenticated,
+            new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "user-7")], "test")])));
+        Assert.Null(await SaveAs(host, new ClaimsPrincipal([unauthenticated,
+            new ClaimsIdentity([new Claim(ClaimTypes.Email, "a@b.c")], "test")])));
+    }
+
+    [Fact]
     public async Task A_custom_claim_type_can_be_used()
     {
         using var host = TestHost.Build(b => b.WithAudit().UsingHttpContext("sub"));
