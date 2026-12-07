@@ -173,11 +173,12 @@ public sealed class SearchAndComparisonTests : IDisposable
     [Fact]
     public async Task An_unmapped_element_type_from_a_raw_SQL_query_has_no_known_fields()
     {
-        // Fail closed (approved): a type that is neither mapped nor read from a Select has no fields, even with setters
+        // Fail closed (approved): a type that is neither mapped nor read from a Select has no fields, even with setters.
+        // The test model excludes properties, so the raw SQL query is closed as a whole: the search matches nothing too
         var raw = _host.FreshContext().Database.SqlQuery<RawCustomer>($"SELECT \"Name\", \"Email\" FROM \"Customers\"");
 
         Assert.Empty(await raw.ApplyFilter(Where("Name", "eq", "Ann")).ToListAsync(Ct));
-        Assert.Equal(2, (await raw.ApplyFilter(new FilterModel { SearchTerm = "Ann" }).ToListAsync(Ct)).Count);
+        Assert.Empty(await raw.ApplyFilter(new FilterModel { SearchTerm = "Ann" }).ToListAsync(Ct));
         var sorted = raw.ApplySort(new FilterModel { Sorts = [new SortItem("Name", SortDirection.Descending)] });
         Assert.Same(raw.Expression, sorted.Expression); // the sort is ignored
         Assert.Equal(2, (await sorted.ToListAsync(Ct)).Count);

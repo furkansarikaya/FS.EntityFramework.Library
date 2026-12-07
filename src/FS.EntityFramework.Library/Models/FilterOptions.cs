@@ -32,6 +32,11 @@ namespace FS.EntityFramework.Library.Models;
 /// properties mapped in the model, never <c>[NotMapped]</c>, shadow or navigation members), or exactly the properties
 /// listed in <see cref="SearchableProperties"/>.
 /// </para>
+/// <para>
+/// <see cref="FilterableProperties"/> and <see cref="SortableProperties"/> optionally restrict filter and sort paths;
+/// null allows all mapped paths and an empty list allows none. Properties configured with
+/// <c>ExcludeFromFiltering()</c> are always excluded from filtering, sorting and search when an EF model is available; a query with a projection that touches such a property anywhere cannot be filtered, sorted or searched at all.
+/// </para>
 /// </remarks>
 public sealed class FilterOptions
 {
@@ -49,13 +54,11 @@ public sealed class FilterOptions
     /// </summary>
     public int MaxNavigationDepth
     {
-        get => _maxNavigationDepth;
-        init => _maxNavigationDepth = value >= 1
+        get;
+        init => field = value >= 1
             ? value
             : throw new ArgumentOutOfRangeException(nameof(MaxNavigationDepth), value, "MaxNavigationDepth must be at least 1.");
-    }
-
-    private readonly int _maxNavigationDepth = 2;
+    } = 2;
 
     /// <summary>
     /// The properties <see cref="FilterModel.SearchTerm"/> searches, or <see langword="null"/> (default) for every string
@@ -65,6 +68,41 @@ public sealed class FilterOptions
     /// columns such as password hashes or tokens out of a search that untrusted input can drive.
     /// </summary>
     public IReadOnlyList<string>? SearchableProperties { get; init; }
+
+    /// <summary>Allowed filter field paths, matched against the complete path (including dots); null allows all mapped fields.</summary>
+    public IReadOnlyList<string>? FilterableProperties { get; init; }
+
+    /// <summary>Allowed sort field paths, matched against the complete path (including dots); null allows all mapped fields.</summary>
+    public IReadOnlyList<string>? SortableProperties { get; init; }
+
+    /// <summary>Maximum number of filter items across top-level filters and groups; null means unlimited.</summary>
+    public int? MaxFilterItems
+    {
+        get;
+        init => field = value is null or >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(MaxFilterItems));
+    }
+
+    /// <summary>Maximum number of sort items in <see cref="FilterModel.Sorts"/>; null means unlimited.</summary>
+    public int? MaxSortItems
+    {
+        get;
+        init => field = value is null or >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(MaxSortItems));
+    }
+
+    /// <summary>Maximum number of values in an In or NotIn filter; null means unlimited.</summary>
+    public int? MaxInValues
+    {
+        get;
+        init => field = value is null or >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(MaxInValues));
+    }
+
+    /// <summary>Maximum accepted page size for <c>GetPagedWithFilterAsync</c>; null means unlimited.</summary>
+    /// <remarks>Filter paging throws <see cref="ArgumentOutOfRangeException"/> when <c>pageSize</c> exceeds this value.</remarks>
+    public int? MaxPageSize
+    {
+        get;
+        init => field = value is null or >= 1 ? value : throw new ArgumentOutOfRangeException(nameof(MaxPageSize));
+    }
 
     /// <summary>
     /// The <see cref="System.DateTimeKind"/> of <see cref="DateTime"/> filter values. Values are always parsed as UTC
@@ -80,13 +118,11 @@ public sealed class FilterOptions
     /// <exception cref="ArgumentOutOfRangeException">The value is <see cref="DateTimeKind.Local"/> or undefined.</exception>
     public DateTimeKind DateTimeKind
     {
-        get => _dateTimeKind;
-        init => _dateTimeKind = value is DateTimeKind.Utc or DateTimeKind.Unspecified
+        get;
+        init => field = value is DateTimeKind.Utc or DateTimeKind.Unspecified
             ? value
             : throw new ArgumentOutOfRangeException(nameof(DateTimeKind), value, "DateTimeKind must be Utc or Unspecified.");
-    }
-
-    private readonly DateTimeKind _dateTimeKind = DateTimeKind.Utc;
+    } = DateTimeKind.Utc;
 
     /// <summary>A copy with nested paths enabled up to <paramref name="maxDepth"/> hops.</summary>
     internal FilterOptions WithNestedPaths(int maxDepth) => new()
@@ -94,6 +130,12 @@ public sealed class FilterOptions
         AllowNestedPaths = true,
         MaxNavigationDepth = maxDepth,
         SearchableProperties = SearchableProperties,
+        FilterableProperties = FilterableProperties,
+        SortableProperties = SortableProperties,
+        MaxFilterItems = MaxFilterItems,
+        MaxInValues = MaxInValues,
+        MaxSortItems = MaxSortItems,
+        MaxPageSize = MaxPageSize,
         DateTimeKind = DateTimeKind
     };
 }

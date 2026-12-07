@@ -46,10 +46,17 @@ public class Category : BaseEntity<int>
 }
 
 /// <summary>long key.</summary>
-public class Customer : BaseEntity<long>
+/// <summary>Reads the excluded hash through an interface.</summary>
+public interface IHasHash
+{
+    string PasswordHash { get; }
+}
+
+public class Customer : BaseEntity<long>, IHasHash
 {
     public string Name { get; set; } = string.Empty;
     public string? Email { get; set; }
+    public string PasswordHash { get; set; } = string.Empty;
     public List<Order> Orders { get; set; } = [];
 
     /// <summary>A get-only CLR property: not mapped by EF Core.</summary>
@@ -261,3 +268,10 @@ public sealed class ShipmentShipped(Guid shipmentId) : DomainEvent
 public sealed class ShipmentPinged : DomainEvent;
 
 public sealed class FixedTimeEvent(DateTime occurredOn) : DomainEvent(occurredOn);
+
+/// <summary>Entity whose only string property is excluded from filtering.</summary>
+public class Vault
+{
+    public int Id { get; set; }
+    public string Secret { get; set; } = string.Empty;
+}

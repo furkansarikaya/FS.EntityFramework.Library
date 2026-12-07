@@ -32,7 +32,7 @@ public sealed class DomainRepositoryTests : IDisposable
     internal static void SeedOrders(TestDbContext db)
     {
         Seed.Products(db);
-        var ada = new Customer { Name = "Ada", Email = "ada@example.com" };
+        var ada = new Customer { Name = "Ada", Email = "ada@example.com", PasswordHash = "stored-secret-hash" };
         var o1 = new Order(O1) { Number = "A-1", Priority = 1, Customer = ada, ShippingAddress = new Address("Main St", "Izmir") };
         o1.Lines.Add(new OrderLine { ProductId = 1, Quantity = 2, Tags = [new LineTag { Label = "red" }, new LineTag { Label = "big" }] });
         o1.Lines.Add(new OrderLine { ProductId = 2, Quantity = 1 });

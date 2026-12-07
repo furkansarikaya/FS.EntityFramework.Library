@@ -131,6 +131,13 @@ public static class QueryableExtensions
         if (string.IsNullOrEmpty(filter.SearchTerm) && filter.Filters.Count == 0 && filter.FilterGroups.Count == 0)
             return query;
         var model = FilterPathResolver.FindModel(query);
+        if (FilterPathResolver.IsClosed(query, model))
+        {
+            // validate the request limits as for any other query, then match nothing
+            FilterExpressionBuilder.BuildFilterExpression<T>(filter, options, model);
+            return query.Where(_ => false);
+        }
+
         var filterExpression = FilterExpressionBuilder.BuildFilterExpression<T>(filter, options, model,
             FilterPathResolver.FindProjectionMembers(query, model));
         query = query.Where(filterExpression);
@@ -172,7 +179,13 @@ public static class QueryableExtensions
             return query;
 
         options ??= FilterOptions.Default;
+        if (options.MaxSortItems is int maxSortItems && filter.Sorts.Count > maxSortItems)
+            throw new ArgumentException("The filter contains more sort items than the configured limit.", nameof(filter));
+
         var model = FilterPathResolver.FindModel(query);
+        if (FilterPathResolver.IsClosed(query, model))
+            return query;
+
         var projectionMembers = FilterPathResolver.FindProjectionMembers(query, model);
 
         IOrderedQueryable<T>? orderedQuery = null;
@@ -184,7 +197,7 @@ public static class QueryableExtensions
 
             // Build: x => x.Property (a dotted path walks mapped reference navigations when FilterOptions allows it)
             var parameter = Expression.Parameter(typeof(T), "x");
-            var propertyAccess = FilterPathResolver.Resolve(parameter, sort.Field, options, model, projectionMembers);
+            var propertyAccess = FilterPathResolver.Resolve(parameter, sort.Field, options, model, projectionMembers, forSort: true);
 
             if (propertyAccess == null)
                 continue;

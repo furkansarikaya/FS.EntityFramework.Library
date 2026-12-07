@@ -14,6 +14,7 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
 {
     public int CurrentTenant { get; set; } = 1;
 
+    public DbSet<Vault> Vaults => Set<Vault>();
     public DbSet<Product> Products => Set<Product>();
     public DbSet<Category> Categories => Set<Category>();
     public DbSet<Customer> Customers => Set<Customer>();
@@ -39,13 +40,16 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
         {
             b.HasQueryFilter("Tenant", o => o.Tenant == CurrentTenant);
             b.OwnsOne(o => o.ShippingAddress);
-            b.ComplexProperty(o => o.BillingAddress);
+            b.ComplexProperty(o => o.BillingAddress, address => address.Property(a => a.City).ExcludeFromFiltering());
             b.HasMany(o => o.Lines).WithOne().HasForeignKey(l => l.OrderId);
             b.HasMany(o => o.Notes).WithOne().HasForeignKey(n => n.OrderId);
             b.HasMany(o => o.Comments).WithOne().HasForeignKey(c => c.OrderId);
             b.HasOne(o => o.Customer).WithMany(c => c.Orders).HasForeignKey(o => o.CustomerId);
             b.Ignore(o => o.DomainEvents);
         });
+        modelBuilder.Entity<Customer>().Property(customer => customer.PasswordHash).ExcludeFromFiltering();
+        modelBuilder.Entity<Vault>().Property(v => v.Secret).ExcludeFromFiltering();
+        modelBuilder.Entity<Customer>().Property<string?>("ShadowSecret").ExcludeFromFiltering();
         modelBuilder.Entity<OrderLine>().HasMany(l => l.Tags).WithOne().HasForeignKey(t => t.OrderLineId);
         modelBuilder.Entity<LineTag>();
         modelBuilder.Entity<OrderLine>().HasMany(l => l.Remarks).WithOne().HasForeignKey(r => r.OrderLineId);

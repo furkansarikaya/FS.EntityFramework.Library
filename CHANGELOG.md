@@ -20,6 +20,17 @@ Packages:
 | `FS.EntityFramework.Library.AspNetCore` | **New.** Hosts `UsingHttpContext()`, moved out of the core package. |
 | `FS.EntityFramework.Library.UlidGenerator` | Depends on core 11.0.0 and `Ulid` 1.4.1. |
 
+### Added
+
+- Dynamic filtering now supports `FilterableProperties` and `SortableProperties`, request limits for filter items,
+  sort items, `in` values and page size, and `ExcludeFromFiltering()` model configuration. Defaults preserve the existing behavior.
+
+### Security
+
+- Added opt-in filter/sort field allow-lists and limits for untrusted dynamic filter input. Mapped properties marked
+  with `ExcludeFromFiltering()` are omitted from filtering, sorting and search, including default all-fields behavior. A query with a projection (or raw SQL) that touches such a property
+  anywhere cannot be filtered, sorted or searched (see `docs/configuration/filtering.md`).
+
 ### Breaking changes
 
 - **Metrics follow the OpenTelemetry conventions.** Before: `repository.operations`, `events.dispatch.duration` (ms),

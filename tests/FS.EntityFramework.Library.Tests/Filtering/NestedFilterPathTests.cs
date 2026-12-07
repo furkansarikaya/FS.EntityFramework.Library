@@ -52,7 +52,7 @@ public sealed class NestedFilterPathTests : IDisposable
         Assert.Equal(["A-1"], await Orders(Where("Customer.Email", "sw", "ada@"), Nested));
         Assert.Equal(["A-1"], await Orders(Where("customer.name", "eq", "Ada"), Nested)); // case-insensitive
         Assert.Equal(["A-1"], await Orders(Where("ShippingAddress.City", "eq", "Izmir"), Nested)); // owned reference
-        Assert.Equal(["A-1", "A-3"], await Orders(Where("BillingAddress.City", "isempty", null), Nested)); // complex property
+        Assert.Equal(["A-1", "A-3"], await Orders(Where("BillingAddress.Street", "isempty", null), Nested)); // complex property
 
         // Depth 2 (OrderLine -> Product -> Category) is within the default limit, and above a limit of 1
         var lines = _host.Db.OrderLines;

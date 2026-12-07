@@ -56,6 +56,72 @@ Values are bound as **SQL parameters** (`in`/`notin` as a single collection para
 text: one query plan serves every value, and values appear in logs only with sensitive data logging on. `%` and `_`
 in `contains`/`startswith`/`endswith` values are matched literally.
 
+## Security limits and allow-lists
+
+`FilterOptions` can restrict client controlled fields and request size. `FilterableProperties` and
+`SortableProperties` accept complete field paths (for example, `Customer.Email`); `null` preserves the default of all
+mapped fields, while an empty list rejects every field. A rejected filter matches no rows and a rejected sort is
+skipped. **`FilterableProperties` does not restrict `SearchTerm`**: search is controlled only by `SearchableProperties`
+(and by `ExcludeFromFiltering()`), so set both when you restrict the fields.
+
+```csharp
+var options = new FilterOptions
+{
+    FilterableProperties = ["Number", "Priority", "Customer.Email"],
+    SortableProperties = ["Number", "CreatedAt"],
+    SearchableProperties = ["Number"],
+    MaxFilterItems = 12,
+    MaxInValues = 100,
+    MaxSortItems = 3,
+    MaxPageSize = 200
+};
+```
+
+`MaxFilterItems` counts top-level conditions and conditions in groups. `MaxInValues` limits values in each `in` or
+`notin` condition, `MaxSortItems` the number of sort items. Exceeding any of them throws `ArgumentException` with a generic message. `MaxPageSize` is enforced by
+both `GetPagedWithFilterAsync` overloads and throws `ArgumentOutOfRangeException` when the requested page is too large.
+
+Exclude sensitive mapped properties in `OnModelCreating` with `builder.Property(x => x.Secret).ExcludeFromFiltering()`.
+The annotation excludes a property from direct filtering, sorting, and search, including when the corresponding
+allow-lists are `null`. It also applies to nested paths (`Customer.PasswordHash`) and to queries that project the
+property into a DTO or an anonymous type, including a renamed member (`new { H = c.PasswordHash }`). For a property
+of a complex type, configure it on the complex property builder:
+
+```csharp
+builder.ComplexProperty(o => o.BillingAddress, a => a.Property(x => x.City).ExcludeFromFiltering());
+```
+
+The exclusion is read from the EF Core model, so it does not apply to a plain in-memory `IQueryable` (for example
+`list.AsQueryable()`), which has no model; use the allow-lists there.
+
+A query that contains a projection or combination (`Select`, `SelectMany`, `Join`, `GroupJoin`, `GroupBy`, or a set
+operator such as `Concat` and `Union`) and touches an excluded property anywhere (any member access in any argument,
+inner lambda or captured query, `EF.Property` with an excluded name, or `EF.Property` with a name that is not a constant)
+cannot be filtered, sorted or searched: every filter matches no rows, sorts are skipped and the search matches nothing,
+because the source of its fields can no longer be traced. Queries captured in variables or held by field/property chains or constants are scanned too (only those chains are
+read, by reflection, never by running user code). Everything else that may produce a query inside the query (an array or
+list element, a coalesce, a conditional, an invocation, a user method, a collection of queries) is not evaluated and
+closes the query; LINQ, `EF` and EF Core's own operators (recognised by type identity and signing key, not by name) do not.
+A raw SQL query (`FromSql`, `FromSqlRaw`, `FromSqlInterpolated`, `SqlQuery`, `SqlQueryRaw`) can select any column under any
+name, so it is closed whenever the model excludes a property. A `SqlQuery`/`SqlQueryRaw` root carries no model; it is
+closed once any model in the process has called `ExcludeFromFiltering()` (a process-wide flag that only turns on when the
+annotation is configured) and stays filterable before that. A query without a projection, or a projection that never touches an excluded property, keeps
+the normal rules. A search whose candidate string properties are all excluded matches nothing.
+
+A captured collection of collections (`List<List<string>>`, `string[][]`) may carry queries and closes the query as
+well: capture a flat list instead.
+
+**A closed query returns no rows** for any filter: it does not throw. Request limits (`MaxFilterItems`, ...) are still
+validated. The check is deliberately conservative and has false positives: a `Where` that uses an excluded property
+followed by a clean projection (`Customers.Where(c => c.PasswordHash != "").Select(c => new { c.Name })`) is closed, and
+members are matched by name and CLR type, so a same-named member of another type assignable to or from the excluded
+property's type, or a type mapped both as owned and as complex type with one excluded member, can be rejected. Filter
+before adding the condition, or move the excluded-property condition out of the query, to avoid it.
+
+`FilterExpressionBuilder.BuildFilterExpression` does not see the query, so it does not apply the projection rule (only
+`ApplyFilter` and `ApplySort` do). With a model that excludes properties it makes every condition false when the element
+type is not mapped.
+
 ## Operators
 
 | `FilterOperator` | String (alias) | Value |

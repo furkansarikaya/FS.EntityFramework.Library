@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using System.Runtime.CompilerServices;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using FS.EntityFramework.Library.Models;
@@ -32,10 +33,16 @@ internal static partial class FilterPathResolver
     /// For an EF Core query over a projection (an element type that is not mapped), the members its last <c>Select</c>
     /// assigns (<see cref="FindProjectionMembers"/>); <see langword="null"/> when unknown.
     /// </param>
+    /// <param name="forSort">Check <see cref="FilterOptions.SortableProperties"/> instead of <see cref="FilterOptions.FilterableProperties"/>.</param>
+    /// <param name="enforceAllowList">Apply the filter/sort allow-list (false for search, which has its own list).</param>
     internal static MemberExpression? Resolve(Expression instance, string? path, FilterOptions options, IModel? model,
-        IReadOnlySet<string>? projectionMembers = null)
+        IReadOnlySet<string>? projectionMembers = null, bool forSort = false, bool enforceAllowList = true)
     {
         if (string.IsNullOrEmpty(path) || path.Length > MaxPathLength)
+            return null;
+
+        var allowList = enforceAllowList ? forSort ? options.SortableProperties : options.FilterableProperties : null;
+        if (allowList != null && !allowList.Contains(path, StringComparer.OrdinalIgnoreCase))
             return null;
 
         var match = FieldPathRegex().Match(path);
@@ -66,13 +73,17 @@ internal static partial class FilterPathResolver
 
             if (mapped != null)
             {
+                var mappedProperty = mapped.FindProperty(property.Name);
+                if (IsExcluded(mapped, property.Name))
+                    return null;
+
                 if (i < segments.Count - 1)
                 {
                     mapped = FindReferenceTarget(mapped, property);
                     if (mapped == null)
                         return null;
                 }
-                else if (mapped.FindProperty(property.Name) is not { PropertyInfo: not null })
+                else if (mappedProperty is not { PropertyInfo: not null })
                 {
                     return null; // the last segment must be a mapped scalar property with a CLR property
                 }
@@ -132,14 +143,14 @@ internal static partial class FilterPathResolver
                 call.Arguments.Count == 2 && StripQuotes(call.Arguments[1]) is LambdaExpression { Parameters.Count: 1 } selector &&
                 selector.ReturnType == elementType)
             {
-                return selector.Body switch
+                IEnumerable<string>? assigned = selector.Body switch
                 {
                     MemberInitExpression init => init.Bindings.OfType<MemberAssignment>().Select(b => b.Member.Name)
-                        .Concat(init.NewExpression.Members?.Select(m => m.Name) ?? [])
-                        .ToHashSet(StringComparer.Ordinal),
-                    NewExpression created => (created.Members?.Select(m => m.Name) ?? []).ToHashSet(StringComparer.Ordinal),
-                    _ => Unrecognised()
+                        .Concat(init.NewExpression.Members?.Select(m => m.Name) ?? []),
+                    NewExpression created => created.Members?.Select(m => m.Name) ?? [],
+                    _ => null
                 };
+                return assigned == null ? Unrecognised() : assigned.ToHashSet(StringComparer.Ordinal);
             }
 
             // Operators that keep the element type, from any class (Where, OrderBy, Skip, AsNoTracking, TagWith, ...)
@@ -149,6 +160,313 @@ internal static partial class FilterPathResolver
         }
 
         return Unrecognised();
+    }
+
+    private static bool IsExcluded(ITypeBase type, string propertyName) =>
+        Equals(type.FindProperty(propertyName)?.FindAnnotation(FilterModelBuilderExtensions.FilterableAnnotation)?.Value, false);
+
+    private static readonly ConditionalWeakTable<IModel, List<(Type Type, string Name)>> ExcludedMembersByModel = new();
+
+    private static List<(Type Type, string Name)> ExcludedMembers(IModel model) =>
+        ExcludedMembersByModel.GetValue(model, CollectExcludedMembers);
+
+    private static List<(Type Type, string Name)> CollectExcludedMembers(IModel model)
+    {
+        var result = new List<(Type, string)>();
+        void Collect(ITypeBase type)
+        {
+            foreach (var property in type.GetDeclaredProperties())
+            {
+                if (Equals(property.FindAnnotation(FilterModelBuilderExtensions.FilterableAnnotation)?.Value, false))
+                    result.Add((type.ClrType, property.Name));
+            }
+
+            foreach (var complex in type.GetDeclaredComplexProperties())
+                Collect(complex.ComplexType);
+        }
+
+        foreach (var entityType in model.GetEntityTypes())
+            Collect(entityType);
+        return result;
+    }
+
+    /// <summary>
+    /// Whether the query cannot be filtered, sorted or searched with <see cref="FilterModel"/> input. Rule: a query whose
+    /// tree contains a projection or combination (<c>Select</c>, <c>SelectMany</c>, <c>Join</c>, <c>GroupJoin</c>,
+    /// <c>GroupBy</c>, a set operator) anywhere AND touches a property excluded from filtering anywhere (any member
+    /// access, <c>EF.Property</c> with an excluded name, or with a name that is not a constant) is closed: the source of
+    /// its fields can no longer be traced, so nothing is allowed (fail-closed). Queries without a projection, and
+    /// queries without a model, use the model-based resolution.
+    /// </summary>
+    internal static bool IsClosed(IQueryable query, IModel? model)
+    {
+        var finder = new RawSqlFinder();
+        finder.Visit(query.Expression);
+
+        // A raw SQL SqlQuery root carries no model, so nothing is known about its exclusions: it fails closed when any
+        // property was excluded from filtering anywhere in the process (ExclusionTracker), otherwise it is filterable.
+        if (model == null && finder.SqlQueryRoot != null)
+            return ExclusionTracker.Seen;
+
+        if (model == null)
+            return false;
+        var excluded = ExcludedMembers(model);
+        if (excluded.Count == 0)
+            return false;
+        if (finder.RawSql)
+            return true;
+
+        var scanner = new QueryScanner(excluded);
+        scanner.Visit(query.Expression);
+        return scanner.HasProjection && scanner.TouchesExcluded;
+    }
+
+    private static readonly HashSet<string> RawSqlOperators =
+        ["FromSql", "FromSqlRaw", "FromSqlInterpolated", "FromSqlOnQueryable", "SqlQuery", "SqlQueryRaw"];
+
+    private static bool IsRawSqlRoot(Expression node) =>
+        node.NodeType == ExpressionType.Extension && node.GetType() is { Name: "FromSqlQueryRootExpression" or "SqlQueryRootExpression" } type &&
+        IsEfCoreSigned(type.Assembly);
+
+    /// <summary>Finds raw SQL roots and operators (by name, in EF Core signed assemblies; no reference to a provider package).</summary>
+    private sealed class RawSqlFinder : ExpressionVisitor
+    {
+        public bool RawSql { get; private set; }
+        public Expression? SqlQueryRoot { get; private set; }
+
+        public override Expression? Visit(Expression? node)
+        {
+            if (node != null && IsRawSqlRoot(node))
+            {
+                RawSql = true;
+                if (node.GetType().Name == "SqlQueryRootExpression")
+                    SqlQueryRoot = node;
+            }
+
+            return base.Visit(node);
+        }
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            if (RawSqlOperators.Contains(node.Method.Name) && node.Method.DeclaringType is { } type && IsEfCoreSigned(type.Assembly))
+                RawSql = true;
+            return base.VisitMethodCall(node);
+        }
+    }
+
+    /// <summary>Whether the model has any property excluded from filtering.</summary>
+    internal static bool HasExclusions(IModel? model) => model != null && ExcludedMembers(model).Count > 0;
+
+    /// <summary>Whether <paramref name="name"/> of the mapped type <paramref name="type"/> is excluded from filtering.</summary>
+    internal static bool IsExcludedProperty(IModel? model, Type type, string name) =>
+        model?.FindEntityType(type) is { } entityType && IsExcluded(entityType, name);
+
+    private static readonly HashSet<string> ProjectionOperators =
+    [
+        nameof(Queryable.Select), nameof(Queryable.SelectMany), nameof(Queryable.Join), nameof(Queryable.GroupJoin),
+        nameof(Queryable.GroupBy), nameof(Queryable.Concat), nameof(Queryable.Union), nameof(Queryable.Intersect),
+        nameof(Queryable.Except), nameof(Queryable.Zip), "LeftJoin", "RightJoin"
+    ];
+
+    /// <summary>
+    /// Whether <paramref name="method"/> is an operator of the query itself (not user code): LINQ, <c>EF</c>, EF Core's own
+    /// extensions and the operators of Microsoft-signed EF Core provider assemblies (<c>AsSplitQuery</c>, ...). Decided by
+    /// type identity and the assembly's public key token, never by a name a user assembly can choose.
+    /// </summary>
+    internal static bool IsQueryOperator(MethodInfo method)
+    {
+        var declaring = method.DeclaringType;
+        if (declaring == null)
+            return false;
+        if (declaring == typeof(Queryable) || declaring == typeof(Enumerable) || declaring == typeof(EF) ||
+            declaring == typeof(EntityFrameworkQueryableExtensions) || declaring.Assembly == typeof(DbContext).Assembly)
+            return true;
+
+        return IsEfCoreSigned(declaring.Assembly);
+    }
+
+    /// <summary>Whether <paramref name="assembly"/> is signed with the same key as EF Core (by token, never by name).</summary>
+    private static bool IsEfCoreSigned(Assembly assembly)
+    {
+        var token = assembly.GetName().GetPublicKeyToken();
+        var efToken = typeof(DbContext).Assembly.GetName().GetPublicKeyToken();
+        return token is { Length: > 0 } && efToken is { Length: > 0 } && token.AsSpan().SequenceEqual(efToken);
+    }
+
+    private sealed class QueryScanner(List<(Type Type, string Name)> excluded) : ExpressionVisitor
+    {
+        private readonly HashSet<object> _seen = new(ReferenceEqualityComparer.Instance);
+
+        public bool HasProjection { get; private set; }
+        public bool TouchesExcluded { get; private set; }
+
+        private bool Matches(Type owner, Type? declaring, string name)
+        {
+            foreach (var (type, excludedName) in excluded)
+            {
+                if (excludedName == name &&
+                    (type.IsAssignableFrom(owner) ||
+                     declaring != null && (type.IsAssignableFrom(declaring) || declaring.IsAssignableFrom(type))))
+                    return true;
+            }
+
+            return false;
+        }
+
+        private void VisitQueryable(object? value)
+        {
+            if (value is IQueryable queryable && _seen.Add(queryable))
+                Visit(queryable.Expression);
+        }
+
+        public override Expression? Visit(Expression? node)
+        {
+            if (node != null && MustExamine(node))
+                Examine(node);
+            return base.Visit(node);
+        }
+
+        private static bool IsQueryLike(Type type) =>
+            typeof(IQueryable).IsAssignableFrom(type) ||
+            type != typeof(string) && type != typeof(byte[]) && typeof(System.Collections.IEnumerable).IsAssignableFrom(type);
+
+        /// <summary>
+        /// Whether <paramref name="type"/> is a collection whose elements are queries or enumerables (<c>IQueryable&lt;T&gt;[]</c>,
+        /// <c>List&lt;IEnumerable&lt;T&gt;&gt;</c>): it may carry queries that cannot be told from its static type.
+        /// </summary>
+        private static bool HoldsQueries(Type type)
+        {
+            if (typeof(IQueryable).IsAssignableFrom(type))
+                return false; // a query itself, scanned through its expression
+            var element = type.IsArray
+                ? type.GetElementType()
+                : type.GetInterfaces().Append(type)
+                    .FirstOrDefault(t => t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IEnumerable<>))?.GenericTypeArguments[0];
+            return element != null && IsQueryLike(element);
+        }
+
+        /// <summary>
+        /// Default is fail-closed: every node of a query-like type is examined unless it is a lambda parameter, a member chain
+        /// of one, a known query operator, or part of the tree's own construction (its children are visited anyway).
+        /// </summary>
+        private static bool MustExamine(Expression node)
+        {
+            if (!IsQueryLike(node.Type))
+                return false;
+
+            return node switch
+            {
+                ParameterExpression => false,
+                // the tree's own structure: the query root, and constructions whose children are visited on their own
+                { NodeType: ExpressionType.Extension or ExpressionType.NewArrayInit or ExpressionType.NewArrayBounds
+                    or ExpressionType.New or ExpressionType.ListInit or ExpressionType.MemberInit or ExpressionType.Quote } => false,
+                MethodCallExpression call when FilterPathResolver.IsQueryOperator(call.Method) => false,
+                _ => true
+            };
+        }
+
+        /// <summary>
+        /// A query held by a closure, a field or property chain or a constant is part of the executed query: its expression
+        /// is scanned too. Only constants and field/property chains are evaluated (by reflection, never user methods or
+        /// compiled code). Anything else that may produce a query (an array index, a user method, an invocation, a
+        /// conditional, a coalesce, ...) is not evaluated: it fails closed.
+        /// </summary>
+        private void Examine(Expression node)
+        {
+            if (IsParameterChain(node))
+                return; // a member of an entity or DTO row
+
+            if (HoldsQueries(node.Type) || !TryEvaluateChain(node, out var value))
+            {
+                TouchesExcluded = true;
+                return;
+            }
+
+            VisitQueryable(value);
+        }
+
+        private static bool IsParameterChain(Expression node) => node switch
+        {
+            ParameterExpression => true,
+            MemberExpression { Expression: { } inner } => IsParameterChain(inner),
+            UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked or ExpressionType.TypeAs, Operand: var operand } => IsParameterChain(operand),
+            _ => false
+        };
+
+        private static bool TryEvaluateChain(Expression node, out object? value)
+        {
+            value = null;
+            try
+            {
+                switch (node)
+                {
+                    case ConstantExpression constant:
+                        value = constant.Value;
+                        return true;
+                    case MemberExpression { Member: FieldInfo field } member:
+                        return TryEvaluateOwner(member, out var fieldOwner) && Read(() => field.GetValue(fieldOwner), out value);
+                    case MemberExpression { Member: PropertyInfo { GetMethod: not null } property } member:
+                        return TryEvaluateOwner(member, out var propertyOwner) && Read(() => property.GetValue(propertyOwner), out value);
+                    case UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked or ExpressionType.TypeAs } unary:
+                        return TryEvaluateChain(unary.Operand, out value);
+                    default:
+                        return false;
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static bool TryEvaluateOwner(MemberExpression member, out object? owner)
+        {
+            owner = null;
+            if (member.Expression == null)
+                return true; // static member
+            return TryEvaluateChain(member.Expression, out owner) && owner != null;
+        }
+
+        private static bool Read(Func<object?> read, out object? value)
+        {
+            value = read();
+            return true;
+        }
+
+        protected override Expression VisitMember(MemberExpression node)
+        {
+            if (node.Expression != null && node.Member is PropertyInfo or FieldInfo &&
+                Matches(node.Expression.Type, node.Member.DeclaringType, node.Member.Name))
+                TouchesExcluded = true;
+
+            return base.VisitMember(node);
+        }
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            if (node.Method.DeclaringType == typeof(Queryable) && ProjectionOperators.Contains(node.Method.Name))
+                HasProjection = true;
+
+            // EF.Property<T>(entity, name) reads a mapped or shadow property by name: a name that is not a constant
+            // could be any property, so it counts as touching an excluded one
+            if (node.Method.DeclaringType == typeof(EF) && node.Method.Name == nameof(EF.Property) && node.Arguments.Count == 2)
+            {
+                if (node.Arguments[1] is ConstantExpression { Value: string name })
+                {
+                    var entity = node.Arguments[0];
+                    while (entity is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked or ExpressionType.TypeAs } unary)
+                        entity = unary.Operand;
+                    if (Matches(entity.Type, entity.Type, name))
+                        TouchesExcluded = true;
+                }
+                else
+                {
+                    TouchesExcluded = true;
+                }
+            }
+
+            return base.VisitMethodCall(node);
+        }
     }
 
     private static Type? QueryElementType(Type type)
@@ -168,13 +486,15 @@ internal static partial class FilterPathResolver
         type.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), inherit: false) &&
         type.Name.Contains("AnonymousType", StringComparison.Ordinal);
 
-    private static ITypeBase? FindReferenceTarget(ITypeBase type, PropertyInfo property)
+    private static ITypeBase? FindReferenceTarget(ITypeBase type, PropertyInfo property) => FindReferenceTarget(type, property.Name);
+
+    private static ITypeBase? FindReferenceTarget(ITypeBase type, string name)
     {
         if (type is IEntityType entityType &&
-            entityType.FindNavigation(property.Name) is { IsCollection: false, PropertyInfo: not null } navigation)
+            entityType.FindNavigation(name) is { IsCollection: false, PropertyInfo: not null } navigation)
             return navigation.TargetEntityType;
 
-        if (type.FindComplexProperty(property.Name) is { IsCollection: false, PropertyInfo: not null } complex)
+        if (type.FindComplexProperty(name) is { IsCollection: false, PropertyInfo: not null } complex)
             return complex.ComplexType;
 
         return null; // collection navigations, unmapped and shadow members

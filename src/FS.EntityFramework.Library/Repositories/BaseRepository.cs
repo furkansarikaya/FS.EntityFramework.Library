@@ -442,6 +442,7 @@ public class BaseRepository<TEntity, TKey>(
         CancellationToken cancellationToken = default)
     {
         IQueryablePaginateExtensions.Skip(pageIndex, pageSize, 0, nameof(pageIndex), nameof(pageSize));
+        ValidateFilterPageSize(pageSize); // argument validation, before (and outside) the measured operation
         return await Measure("get_paged_with_filter", async () =>
         {
             var query = GetQueryable(disableTracking);
@@ -691,6 +692,7 @@ public class BaseRepository<TEntity, TKey>(
         CancellationToken cancellationToken = default)
     {
         IQueryablePaginateExtensions.Skip(pageIndex, pageSize, 0, nameof(pageIndex), nameof(pageSize));
+        ValidateFilterPageSize(pageSize); // argument validation, before (and outside) the measured operation
         return await Measure("get_paged_with_filter", async () =>
         {
             var filterOptions = ResolveFilterOptions();
@@ -703,6 +705,13 @@ public class BaseRepository<TEntity, TKey>(
 
             return await query.Select(selector).ToPaginateAsync(pageIndex, pageSize, 0, cancellationToken);
         });
+    }
+
+    private void ValidateFilterPageSize(int pageSize)
+    {
+        var maximum = ResolveFilterOptions().MaxPageSize;
+        if (maximum is int limit && pageSize > limit)
+            throw new ArgumentOutOfRangeException(nameof(pageSize), pageSize, "The page size exceeds the configured maximum.");
     }
 
     /// <inheritdoc />

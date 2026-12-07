@@ -93,6 +93,12 @@ public static partial class FilterExpressionBuilder
     /// <remarks>
     /// A field that is invalid, not allowed by <paramref name="options"/> or unknown never throws: its condition is
     /// <see langword="false"/>. An invalid operator throws <see cref="ArgumentException"/>.
+    /// <para>
+    /// This overload does not see the query, so the rule for queries that contain a projection (a query touching a
+    /// property excluded with <c>ExcludeFromFiltering()</c> cannot be filtered) is applied only by
+    /// <c>ApplyFilter</c>/<c>ApplySort</c>. When <paramref name="model"/> has excluded properties and
+    /// <typeparamref name="T"/> is not mapped in it (a projection type), every condition is <see langword="false"/>.
+    /// </para>
     /// </remarks>
     public static Expression<Func<T, bool>> BuildFilterExpression<T>(FilterModel filter, FilterOptions? options, IModel? model) =>
         BuildFilterExpression<T>(filter, options, model, projectionMembers: null);
@@ -106,9 +112,19 @@ public static partial class FilterExpressionBuilder
     {
         ArgumentNullException.ThrowIfNull(filter);
         var paths = new PathContext(options ?? FilterOptions.Default, model, projectionMembers);
+        var filterItemCount = filter.Filters.Count + filter.FilterGroups.Sum(group => group.Filters.Count);
+        if (paths.Options.MaxFilterItems is int maxFilterItems && filterItemCount > maxFilterItems)
+            throw new ArgumentException("The filter contains more items than the configured limit.", nameof(filter));
 
         // Parametre ifadesi oluştur (x => ...)
         var parameter = Expression.Parameter(typeof(T), "x");
+
+        // An unmapped element type with no known projection in a model that excludes properties: the source of its
+        // fields is unknown, so nothing may be filtered (fail-closed)
+        if (projectionMembers == null && model != null && model.FindEntityType(typeof(T)) == null &&
+            FilterPathResolver.HasExclusions(model) &&
+            (!string.IsNullOrEmpty(filter.SearchTerm) || filter.Filters.Count > 0 || filter.FilterGroups.Count > 0))
+            return Expression.Lambda<Func<T, bool>>(Expression.Constant(false), parameter);
 
         // Başlangıç olarak "true" ifadesini kullan
         Expression body = Expression.Constant(true);
@@ -174,7 +190,7 @@ public static partial class FilterExpressionBuilder
         var candidates = paths.Options.SearchableProperties
                          ?? typeof(T).GetProperties().Where(p => p.PropertyType == typeof(string)).Select(p => p.Name).ToList();
         var stringProperties = candidates
-            .Select(name => FilterPathResolver.Resolve(parameter, name, paths.Options, paths.Model, paths.ProjectionMembers))
+            .Select(name => FilterPathResolver.Resolve(parameter, name, paths.Options, paths.Model, paths.ProjectionMembers, enforceAllowList: false))
             .Where(access => access != null && access.Type == typeof(string))
             .DistinctBy(access => access!.ToString())
             .ToList();
@@ -182,8 +198,10 @@ public static partial class FilterExpressionBuilder
         // Nothing searchable. With an allow-list (SearchableProperties) the search fails closed and matches nothing: a
         // container-wide list that names none of this entity's properties must not turn a search into "everything".
         // Without one (an entity with no string property) the term does not filter, as before.
+        // Candidates that exist but were all dropped because they are excluded from filtering also fail closed.
         if (stringProperties.Count == 0)
-            return Expression.Constant(paths.Options.SearchableProperties == null);
+            return Expression.Constant(paths.Options.SearchableProperties == null &&
+                                       !candidates.Any(name => FilterPathResolver.IsExcludedProperty(paths.Model, typeof(T), name)));
 
         // One parameter for the term, shared by every property
         var searchValue = AsParameter(searchTerm, typeof(string));
@@ -253,6 +271,10 @@ public static partial class FilterExpressionBuilder
             throw new ArgumentException(
                 $"Invalid filter operator: '{filterItem.Operator}'. Valid operators: {string.Join(", ", OperatorAliases.Keys)}");
         }
+
+        if (SetOperators.Contains(canonicalOperator) && paths.Options.MaxInValues is int maximumValues &&
+            (filterItem.Value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Length > maximumValues)
+            throw new ArgumentException("The set filter contains more values than the configured limit.", nameof(filterItem));
 
         // Find the property: validated and resolved under the field-path policy (FilterOptions); never throws
         var propertyExpression = FilterPathResolver.Resolve(parameter, filterItem.Field, paths.Options, paths.Model, paths.ProjectionMembers);
