@@ -6,6 +6,7 @@ using FS.EntityFramework.Library.UnitOfWorks;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace FS.EntityFramework.Library.FluentConfiguration;
 
@@ -48,22 +49,40 @@ public static class FluentDependencyInjection
 
     /// <summary>
     /// Completes the fluent configuration: attaches the library's interceptors and ID generation to the context
-    /// registered with <c>AddDbContext</c>, <c>AddDbContextPool</c> or <c>AddDbContextFactory</c>.
+    /// registered with <c>AddDbContext</c>, <c>AddDbContextPool</c>, <c>AddDbContextFactory</c> or
+    /// <c>AddPooledDbContextFactory</c>.
     /// </summary>
     /// <param name="builder">The FS.EntityFramework builder</param>
     /// <returns>The service collection for further configuration</returns>
     /// <remarks>
     /// <para>
-    /// The library adds an EF Core options configuration (<see cref="IDbContextOptionsConfiguration{TContext}"/>) that
-    /// appends stateless interceptors to the options, and wraps the context registration so that every resolved
-    /// context remembers the DI scope that resolved it. The interceptors resolve the scoped
+    /// The library registers one EF Core options configuration (<see cref="IDbContextOptionsConfiguration{TContext}"/>)
+    /// that adds a single stateless save interceptor to the options (after the interceptors of the
+    /// <c>AddDbContext</c> options action, before those of <c>OnConfiguring</c>; the application's interceptors are
+    /// left exactly as configured), and wraps the context registration so that every context resolved from the
+    /// container remembers the DI scope that resolved it. The interceptor resolves the scoped
     /// <see cref="AuditInterceptor"/>, <see cref="DomainEventInterceptor"/> and <see cref="IdGenerationInterceptor"/>
-    /// from that scope on every call, so pooled contexts (<c>AddDbContextPool</c>) stay pooled and singleton options
-    /// never capture scoped services.
+    /// from that scope on every call, so pooled contexts stay pooled and singleton options never capture scoped
+    /// services. Per-context library state (pending hard delete, recorded scope) is cleared when a pooled context
+    /// goes back to the pool.
     /// </para>
     /// <para>
-    /// Contexts that are not resolved from the container as the context type (created with
-    /// <c>new</c>, or with <c>IDbContextFactory&lt;TContext&gt;.CreateDbContext()</c>) are not intercepted, as in 10.x.
+    /// Contexts created by <c>IDbContextFactory&lt;TContext&gt;.CreateDbContext()</c>, or with <c>new</c> from options
+    /// resolved from the container, and singleton contexts (resolved from the root provider) have no recorded scope: for each save interceptor call and each generated key the
+    /// library creates a new scope of the context's application service provider and disposes it right after, so
+    /// audit, domain events (handlers run in that short-lived scope) and ID generation work as for resolved contexts,
+    /// except that scoped services (for example a scoped current-user service) are fresh instances of that new scope.
+    /// A context created with <c>new</c> from options built without the container (no application service provider)
+    /// gets none of it: no audit values, no domain event dispatch, no ID generation (EF Core assigns random
+    /// <see cref="Guid"/> keys; ULID and string keys must be set by the application).
+    /// </para>
+    /// <para>
+    /// Calling <c>Build()</c> again for the same context type does not add anything twice: it refreshes the options
+    /// configuration with the generators registered by then and keeps the single context wrapper.
+    /// </para>
+    /// <para>
+    /// A context registered by implementation type (<c>AddDbContext</c>) stays a container-activated registration, so
+    /// <c>ValidateOnBuild</c> still checks its constructor dependencies.
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The context type is not registered.</exception>
@@ -77,14 +96,21 @@ public static class FluentDependencyInjection
     // ===== MAIN CONFIGURATION METHODS =====
 
     /// <summary>
-    /// Registers the options configuration and wraps the context registration (see <see cref="Build"/>).
+    /// Key of the inner registration that keeps a context registered by implementation type activated by the
+    /// container (constructor selection and <c>ValidateOnBuild</c> exactly as registered).
+    /// </summary>
+    private static readonly object InnerRegistrationKey = new();
+
+    /// <summary>
+    /// Registers the options configuration and wraps the context registration (see <see cref="Build"/>). Idempotent.
     /// </summary>
     /// <param name="builder">The FS.EntityFramework builder containing service configuration</param>
     private static void ConfigureDbContext(IFSEntityFrameworkBuilder builder)
     {
+        var services = builder.Services;
         var dbContextType = builder.DbContextType;
 
-        var existingRegistration = builder.Services.LastOrDefault(x => x.ServiceType == dbContextType && !x.IsKeyedService);
+        var existingRegistration = services.LastOrDefault(x => x.ServiceType == dbContextType && !x.IsKeyedService);
         if (existingRegistration == null)
         {
             throw new InvalidOperationException(
@@ -92,40 +118,85 @@ public static class FluentDependencyInjection
                 "Register it with AddDbContext<T>() or AddDbContextPool<T>() before calling AddFSEntityFramework<T>().Build().");
         }
 
-        // Options: interceptors + ID generation, applied by EF Core for every way the options are built
+        // Options: interceptor bridge + state reset + ID generation, applied by EF Core for every way the options are
+        // built. A second Build() replaces the library's configuration in place instead of adding another one.
         var configurationType = typeof(FSDbContextOptionsConfiguration<>).MakeGenericType(dbContextType);
         var optionsConfigurationType = typeof(IDbContextOptionsConfiguration<>).MakeGenericType(dbContextType);
-        builder.Services.AddSingleton(optionsConfigurationType,
-            Activator.CreateInstance(configurationType, GetGeneratedKeyTypes(builder.Services))!);
+        var configuration = new ServiceDescriptor(
+            optionsConfigurationType,
+            Activator.CreateInstance(configurationType, GetGeneratedKeyTypes(services), GetLoggingLifetime(services))!);
+        var existingConfiguration = services.FirstOrDefault(d =>
+            d.ServiceType == optionsConfigurationType && !d.IsKeyedService && d.ImplementationInstance?.GetType() == configurationType);
+        if (existingConfiguration != null)
+            services[services.IndexOf(existingConfiguration)] = configuration;
+        else
+            services.Add(configuration);
 
-        // Context: same registration (lifetime, pooling, activation), plus the scope that resolved it
-        var index = builder.Services.IndexOf(existingRegistration);
-        builder.Services[index] = new ServiceDescriptor(
-            dbContextType,
-            serviceProvider =>
-            {
-                var context = CreateFromRegistration(existingRegistration, serviceProvider);
-                if (context is DbContext dbContext)
-                    DbContextServiceScopes.Attach(dbContext, serviceProvider);
-                return context;
-            },
-            existingRegistration.Lifetime);
+        services.TryAddTransient<DbContextScopeTracker>();
+
+        // Context: same registration (lifetime, pooling, activation), plus the scope that resolved it. Wrapped once.
+        if (existingRegistration.ImplementationFactory?.Target is ContextRegistrationWrapper)
+            return;
+
+        var index = services.IndexOf(existingRegistration);
+        ContextRegistrationWrapper wrapper;
+        if (existingRegistration.ImplementationType != null)
+        {
+            // Keep the container's own activation (and ValidateOnBuild) through a keyed inner registration
+            services.Add(new ServiceDescriptor(dbContextType, InnerRegistrationKey, existingRegistration.ImplementationType, existingRegistration.Lifetime));
+            wrapper = new ContextRegistrationWrapper(sp => sp.GetRequiredKeyedService(dbContextType, InnerRegistrationKey), existingRegistration.Lifetime);
+        }
+        else if (existingRegistration.ImplementationFactory != null)
+        {
+            wrapper = new ContextRegistrationWrapper(existingRegistration.ImplementationFactory, existingRegistration.Lifetime);
+        }
+        else
+        {
+            var instance = existingRegistration.ImplementationInstance!;
+            wrapper = new ContextRegistrationWrapper(_ => instance, existingRegistration.Lifetime);
+        }
+
+        services[index] = new ServiceDescriptor(dbContextType, wrapper.Create, existingRegistration.Lifetime);
     }
 
     /// <summary>
-    /// Creates the context exactly as the original registration would: its factory (for example the pool lease of
-    /// <c>AddDbContextPool</c>), its instance, or its implementation type activated by the container's rules.
+    /// Factory of the wrapped context registration: creates the context exactly as the original registration would
+    /// (its factory, for example the pool lease of <c>AddDbContextPool</c>; its instance; or container activation of
+    /// its implementation type) and records the scope that resolved it (not for singleton contexts, which are
+    /// resolved from the root provider).
     /// </summary>
-    private static object CreateFromRegistration(ServiceDescriptor registration, IServiceProvider serviceProvider)
+    private sealed class ContextRegistrationWrapper(Func<IServiceProvider, object> create, ServiceLifetime lifetime)
     {
-        if (registration.ImplementationFactory != null)
-            return registration.ImplementationFactory(serviceProvider);
+        public object Create(IServiceProvider serviceProvider)
+        {
+            var context = create(serviceProvider);
+            if (context is DbContext dbContext)
+            {
+                // A new lease or instance starts without library state (also covers UseInternalServiceProvider, where
+                // the pool reset service of the library is not registered)
+                Extensions.DbContextSoftDeleteExtensions.ClearState(dbContext);
 
-        if (registration.ImplementationInstance != null)
-            return registration.ImplementationInstance;
+                // A singleton context is resolved from the root provider, which has no scope to record: it is served
+                // like a factory-created context (a short-lived scope per call)
+                if (lifetime == ServiceLifetime.Singleton)
+                    return context;
 
-        return ActivatorUtilities.CreateInstance(serviceProvider, registration.ImplementationType!);
+                var tracker = serviceProvider.GetService<DbContextScopeTracker>();
+                if (tracker != null)
+                    tracker.Track(dbContext, serviceProvider);
+                else
+                    DbContextServiceScopes.Attach(dbContext, serviceProvider);
+            }
+
+            return context;
+        }
     }
+
+    /// <summary>
+    /// Returns the lifetime of the registered <see cref="IDbContextLoggingConfiguration"/>, or <see langword="null"/>.
+    /// </summary>
+    private static ServiceLifetime? GetLoggingLifetime(IServiceCollection services) =>
+        services.LastOrDefault(d => d.ServiceType == typeof(IDbContextLoggingConfiguration) && !d.IsKeyedService)?.Lifetime;
 
     /// <summary>
     /// Returns the key types for which an <see cref="IIdGenerator{TKey}"/> is registered, provided the ID generation
