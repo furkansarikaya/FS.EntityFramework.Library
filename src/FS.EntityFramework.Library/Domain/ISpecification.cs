@@ -133,13 +133,27 @@ public interface ISpecification<T>
     int? Limit { get; }
 
     /// <summary>
-    /// Gets a value indicating whether query filters should be ignored
+    /// Gets a value indicating whether soft-deleted entities should be included, i.e. whether the
+    /// <see cref="FS.EntityFramework.Library.Common.SoftDeleteQueryFilter.Name"/> query filter is ignored.
+    /// Other named query filters (for example tenant filters) stay active; use <see cref="IgnoreAllQueryFilters"/>
+    /// to disable every filter.
     /// </summary>
     bool IgnoreQueryFilters { get; }
 
     /// <summary>
-    /// Gets a value indicating whether split query should be used
+    /// Gets a value indicating whether every global query filter (soft delete, tenant and any other filter)
+    /// should be ignored. Defaults to <see langword="false"/>.
     /// </summary>
+    bool IgnoreAllQueryFilters => false;
+
+    /// <summary>
+    /// Gets a value indicating whether split query should be used (relational providers only).
+    /// </summary>
+    /// <remarks>
+    /// Since EF Core 11 a split query throws <c>DbQueryConcurrencyException</c> when the data changes between the
+    /// individual SQL queries, instead of silently returning incomplete related collections. The library does not
+    /// catch it: retry the operation, use a single query, or run it in a serializable/snapshot transaction.
+    /// </remarks>
     bool AsSplitQuery { get; }
 
     /// <summary>

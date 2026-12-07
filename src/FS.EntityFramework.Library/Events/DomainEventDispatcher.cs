@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -12,15 +11,21 @@ public class DomainEventDispatcher : IDomainEventDispatcher
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly FSEntityFrameworkMetrics? _metrics;
+    private readonly TimeProvider _timeProvider;
 
     /// <summary>
     /// Initializes a new instance of the DomainEventDispatcher class
     /// </summary>
-    /// <param name="serviceProvider">Service provider for resolving handlers</param>
+    /// <param name="serviceProvider">
+    /// Service provider for resolving handlers, the optional <see cref="FSEntityFrameworkMetrics"/> and the
+    /// <see cref="TimeProvider"/> used to measure dispatch duration (falls back to <see cref="TimeProvider.System"/>).
+    /// </param>
     public DomainEventDispatcher(IServiceProvider serviceProvider)
     {
+        ArgumentNullException.ThrowIfNull(serviceProvider);
         _serviceProvider = serviceProvider;
         _metrics = serviceProvider.GetService<FSEntityFrameworkMetrics>();
+        _timeProvider = serviceProvider.GetTimeProviderOrSystem();
     }
 
     /// <summary>
@@ -33,7 +38,7 @@ public class DomainEventDispatcher : IDomainEventDispatcher
     {
         var domainEventType = domainEvent.GetType();
         var eventTypeName = domainEventType.Name;
-        var sw = _metrics != null ? Stopwatch.StartNew() : null;
+        var startTimestamp = _metrics != null ? _timeProvider.GetTimestamp() : 0L;
 
         var handlerType = typeof(IDomainEventHandler<>).MakeGenericType(domainEventType);
 
@@ -64,7 +69,7 @@ public class DomainEventDispatcher : IDomainEventDispatcher
         await Task.WhenAll(tasks);
 
         _metrics?.RecordEventDispatched(eventTypeName);
-        if (sw != null) _metrics?.RecordEventDispatchDuration(eventTypeName, sw.Elapsed.TotalMilliseconds);
+        _metrics?.RecordEventDispatchDuration(eventTypeName, _timeProvider.GetElapsedTime(startTimestamp).TotalMilliseconds);
     }
 
     /// <summary>
@@ -99,5 +104,36 @@ public class DomainEventDispatcher : IDomainEventDispatcher
         {
             await DispatchAsync(domainEvent, cancellationToken);
         }
+    }
+
+    /// <summary>
+    /// Synchronous dispatch used by <c>SaveChanges()</c>. Handlers are asynchronous and are never run by blocking
+    /// on their tasks, so this method only succeeds when none of the events has a registered handler.
+    /// </summary>
+    /// <param name="domainEvents">The pending domain events.</param>
+    /// <exception cref="InvalidOperationException">
+    /// At least one event has a registered <see cref="IDomainEventHandler{TDomainEvent}"/>. No handler has been
+    /// invoked; call <c>SaveChangesAsync()</c> instead.
+    /// </exception>
+    public void Dispatch(IReadOnlyList<IDomainEvent> domainEvents)
+    {
+        ArgumentNullException.ThrowIfNull(domainEvents);
+
+        // Check every event before doing anything, so the operation is all-or-nothing
+        foreach (var domainEvent in domainEvents)
+        {
+            var handlerType = typeof(IDomainEventHandler<>).MakeGenericType(domainEvent.GetType());
+            var handler = _serviceProvider.GetServices(handlerType).FirstOrDefault(h => h != null);
+            if (handler != null)
+            {
+                throw new InvalidOperationException(
+                    $"Domain event '{domainEvent.GetType().Name}' has an asynchronous handler ('{handler.GetType().Name}') " +
+                    "and cannot be dispatched by the synchronous SaveChanges(). Call SaveChangesAsync() instead. " +
+                    "Nothing was saved and the domain events are still pending on their entities.");
+            }
+        }
+
+        foreach (var domainEvent in domainEvents)
+            _metrics?.RecordEventDispatched(domainEvent.GetType().Name);
     }
 }

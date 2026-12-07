@@ -71,6 +71,11 @@ public interface IDomainRepository<TAggregate, in TKey>
     /// <param name="specification">The specification to apply</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>Collection of aggregates matching the specification</returns>
+    /// <remarks>
+    /// When the specification enables split queries (<see cref="ISpecification{T}.AsSplitQuery"/>) on a relational
+    /// provider, EF Core 11 throws <c>Microsoft.EntityFrameworkCore.DbQueryConcurrencyException</c> if the data changes
+    /// between the split SQL queries. The exception is not caught by the library.
+    /// </remarks>
     Task<IEnumerable<TAggregate>> FindAsync(ISpecification<TAggregate> specification, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -97,6 +102,11 @@ public interface IDomainRepository<TAggregate, in TKey>
     /// <param name="specification">The specification to apply.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The first matching aggregate or null if none found.</returns>
+    /// <remarks>
+    /// When the specification enables split queries (<see cref="ISpecification{T}.AsSplitQuery"/>) on a relational
+    /// provider, EF Core 11 throws <c>Microsoft.EntityFrameworkCore.DbQueryConcurrencyException</c> if the data changes
+    /// between the split SQL queries. The exception is not caught by the library.
+    /// </remarks>
     Task<TAggregate?> FirstOrDefaultAsync(
         ISpecification<TAggregate> specification,
         CancellationToken cancellationToken = default);
@@ -109,6 +119,11 @@ public interface IDomainRepository<TAggregate, in TKey>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The single matching aggregate or null if none found.</returns>
     /// <exception cref="InvalidOperationException">Thrown when more than one aggregate matches.</exception>
+    /// <remarks>
+    /// When the specification enables split queries (<see cref="ISpecification{T}.AsSplitQuery"/>) on a relational
+    /// provider, EF Core 11 throws <c>Microsoft.EntityFrameworkCore.DbQueryConcurrencyException</c> if the data changes
+    /// between the split SQL queries. The exception is not caught by the library.
+    /// </remarks>
     Task<TAggregate?> SingleOrDefaultAsync(
         ISpecification<TAggregate> specification,
         CancellationToken cancellationToken = default);
@@ -140,6 +155,11 @@ public interface IDomainRepository<TAggregate, in TKey>
     /// <param name="selector">A projection expression defining the transformation.</param>
     /// <param name="cancellationToken">A token to cancel the asynchronous operation.</param>
     /// <returns>A collection of projected results matching the specification.</returns>
+    /// <remarks>
+    /// When the specification enables split queries (<see cref="ISpecification{T}.AsSplitQuery"/>) on a relational
+    /// provider, EF Core 11 throws <c>Microsoft.EntityFrameworkCore.DbQueryConcurrencyException</c> if the data changes
+    /// between the split SQL queries. The exception is not caught by the library.
+    /// </remarks>
     Task<IEnumerable<TResult>> FindAsync<TResult>(
         ISpecification<TAggregate> specification,
         Expression<Func<TAggregate, TResult>> selector,
@@ -156,6 +176,11 @@ public interface IDomainRepository<TAggregate, in TKey>
     /// <exception cref="InvalidOperationException">
     /// Thrown when the specification does not have a selector or the selector type doesn't match TResult.
     /// </exception>
+    /// <remarks>
+    /// When the specification enables split queries (<see cref="ISpecification{T}.AsSplitQuery"/>) on a relational
+    /// provider, EF Core 11 throws <c>Microsoft.EntityFrameworkCore.DbQueryConcurrencyException</c> if the data changes
+    /// between the split SQL queries. The exception is not caught by the library.
+    /// </remarks>
     Task<IEnumerable<TResult>> FindWithSelectorAsync<TResult>(
         ISpecification<TAggregate> specification,
         CancellationToken cancellationToken = default);
@@ -168,6 +193,11 @@ public interface IDomainRepository<TAggregate, in TKey>
     /// <param name="selector">A projection expression defining the transformation.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The projected result or null if none found.</returns>
+    /// <remarks>
+    /// When the specification enables split queries (<see cref="ISpecification{T}.AsSplitQuery"/>) on a relational
+    /// provider, EF Core 11 throws <c>Microsoft.EntityFrameworkCore.DbQueryConcurrencyException</c> if the data changes
+    /// between the split SQL queries. The exception is not caught by the library.
+    /// </remarks>
     Task<TResult?> FirstOrDefaultAsync<TResult>(
         ISpecification<TAggregate> specification,
         Expression<Func<TAggregate, TResult>> selector,
@@ -183,6 +213,11 @@ public interface IDomainRepository<TAggregate, in TKey>
     /// <param name="specification">The specification to apply.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A paginated result with items and metadata.</returns>
+    /// <remarks>
+    /// When the specification enables split queries (<see cref="ISpecification{T}.AsSplitQuery"/>) on a relational
+    /// provider, EF Core 11 throws <c>Microsoft.EntityFrameworkCore.DbQueryConcurrencyException</c> if the data changes
+    /// between the split SQL queries. The exception is not caught by the library.
+    /// </remarks>
     Task<Paging.IPaginate<TAggregate>> FindPagedAsync(
         ISpecification<TAggregate> specification,
         CancellationToken cancellationToken = default);
@@ -195,6 +230,11 @@ public interface IDomainRepository<TAggregate, in TKey>
     /// <param name="selector">A projection expression defining the transformation.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A paginated result with projected items and metadata.</returns>
+    /// <remarks>
+    /// When the specification enables split queries (<see cref="ISpecification{T}.AsSplitQuery"/>) on a relational
+    /// provider, EF Core 11 throws <c>Microsoft.EntityFrameworkCore.DbQueryConcurrencyException</c> if the data changes
+    /// between the split SQL queries. The exception is not caught by the library.
+    /// </remarks>
     Task<Paging.IPaginate<TResult>> FindPagedAsync<TResult>(
         ISpecification<TAggregate> specification,
         Expression<Func<TAggregate, TResult>> selector,

@@ -5,6 +5,7 @@ namespace FS.EntityFramework.Library.GuidV7.Generators;
 /// <summary>
 /// GUID Version 7 generator with custom timestamp support
 /// </summary>
+[Obsolete("Use GuidV7Generator with a TimeProvider instead (new GuidV7Generator(timeProvider), or register a TimeProvider in the service collection and call WithGuidV7()).")]
 public class TimestampedGuidV7Generator : IIdGenerator<Guid>
 {
     private readonly Func<DateTimeOffset> _timestampProvider;
@@ -13,8 +14,10 @@ public class TimestampedGuidV7Generator : IIdGenerator<Guid>
     /// Initializes a new instance with custom timestamp provider
     /// </summary>
     /// <param name="timestampProvider">Function to provide timestamp for GUID generation</param>
+    /// <exception cref="ArgumentNullException"><paramref name="timestampProvider"/> is <see langword="null"/>.</exception>
     public TimestampedGuidV7Generator(Func<DateTimeOffset> timestampProvider)
     {
+        ArgumentNullException.ThrowIfNull(timestampProvider);
         _timestampProvider = timestampProvider;
     }
     

@@ -81,9 +81,10 @@ public abstract class AggregateRoot<TKey> : Common.BaseEntity<TKey>, IAggregateR
 public abstract class AggregateRoot : AggregateRoot<Guid>
 {
     /// <summary>
-    /// Initializes a new instance with a new Guid identifier
+    /// Initializes a new instance with a new version 7 Guid identifier whose timestamp comes from
+    /// <see cref="TimeProvider.System"/>. Use <see cref="AggregateRoot(Guid)"/> for a deterministic identifier.
     /// </summary>
-    protected AggregateRoot() : base(Guid.CreateVersion7())
+    protected AggregateRoot() : base(Guid.CreateVersion7(TimeProvider.System.GetUtcNow()))
     {
     }
 

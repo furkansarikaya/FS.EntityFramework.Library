@@ -1,5 +1,5 @@
-using System.Collections.Concurrent;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using FS.EntityFramework.Library.Abstractions;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
@@ -18,14 +18,17 @@ public class IdGenerationInterceptor : SaveChangesInterceptor
     private readonly FSEntityFrameworkMetrics? _metrics;
 
     /// <summary>
-    /// Cache for BaseEntity type hierarchy lookups
+    /// Per entity CLR type: its closed <c>BaseEntity&lt;TKey&gt;</c> base type and its <c>Id</c> property.
+    /// A <see cref="ConditionalWeakTable{TKey,TValue}"/> so collectible (unloadable) assemblies are not kept alive.
     /// </summary>
-    private static readonly ConcurrentDictionary<Type, Type?> BaseEntityTypeCache = new();
+    private static readonly ConditionalWeakTable<Type, EntityIdMetadata> EntityIdMetadataCache = new();
 
     /// <summary>
-    /// Cache for Id PropertyInfo lookups
+    /// Cached reflection results for one entity CLR type.
     /// </summary>
-    private static readonly ConcurrentDictionary<Type, PropertyInfo?> IdPropertyCache = new();
+    /// <param name="BaseEntityType">The closed <c>BaseEntity&lt;TKey&gt;</c> type, or <see langword="null"/>.</param>
+    /// <param name="IdProperty">The public <c>Id</c> property, or <see langword="null"/>.</param>
+    private sealed record EntityIdMetadata(Type? BaseEntityType, PropertyInfo? IdProperty);
 
     /// <summary>
     /// Initializes the interceptor with the ID generator factory
@@ -77,11 +80,14 @@ public class IdGenerationInterceptor : SaveChangesInterceptor
             var entity = entry.Entity;
             var entityType = entity.GetType();
 
-            var baseEntityType = BaseEntityTypeCache.GetOrAdd(entityType, static t => GetBaseEntityType(t));
+            var metadata = EntityIdMetadataCache.GetValue(
+                entityType,
+                static t => new EntityIdMetadata(GetBaseEntityType(t), t.GetProperty("Id")));
+            var baseEntityType = metadata.BaseEntityType;
             if (baseEntityType == null) continue;
 
             var keyType = baseEntityType.GetGenericArguments()[0];
-            var idProperty = IdPropertyCache.GetOrAdd(entityType, static t => t.GetProperty("Id"));
+            var idProperty = metadata.IdProperty;
 
             if (idProperty == null) continue;
 
@@ -109,7 +115,7 @@ public class IdGenerationInterceptor : SaveChangesInterceptor
     /// </summary>
     /// <param name="type">The entity type to examine</param>
     /// <returns>The BaseEntity type or null if not found</returns>
-    private static Type? GetBaseEntityType(Type type)
+    internal static Type? GetBaseEntityType(Type type)
     {
         var current = type;
         while (current != null)

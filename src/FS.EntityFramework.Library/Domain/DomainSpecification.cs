@@ -85,14 +85,26 @@ public abstract class DomainSpecification<T> : ISpecification<T>
     public int? Limit { get; private set; }
 
     /// <summary>
-    /// Gets a value indicating whether the specification should ignore query filters (e.g., soft delete filters).
+    /// Gets a value indicating whether soft-deleted entities are included, i.e. whether the
+    /// <see cref="FS.EntityFramework.Library.Common.SoftDeleteQueryFilter.Name"/> query filter is ignored.
+    /// Other named query filters (for example tenant filters) stay active.
     /// </summary>
     public bool IgnoreQueryFilters { get; private set; }
+
+    /// <summary>
+    /// Gets a value indicating whether every global query filter (soft delete, tenant and any other filter) is ignored.
+    /// </summary>
+    public bool IgnoreAllQueryFilters { get; private set; }
 
     /// <summary>
     /// Gets a value indicating whether the query should be split into multiple queries.
     /// Useful for complex includes that might cause cartesian explosion.
     /// </summary>
+    /// <remarks>
+    /// Since EF Core 11 a split query throws <c>DbQueryConcurrencyException</c> when the data changes between the
+    /// individual SQL queries, instead of silently returning incomplete related collections. The library does not
+    /// catch it: retry the operation, use a single query, or run it in a serializable/snapshot transaction.
+    /// </remarks>
     public bool AsSplitQuery { get; private set; }
 
     /// <summary>
@@ -552,8 +564,10 @@ public abstract class DomainSpecification<T> : ISpecification<T>
     // ===== QUERY FILTER CONTROL =====
 
     /// <summary>
-    /// Configures this specification to ignore global query filters (e.g., soft delete filters).
-    /// Use this when you need to access all entities including filtered ones.
+    /// Configures this specification to include soft-deleted entities by ignoring only the
+    /// <see cref="FS.EntityFramework.Library.Common.SoftDeleteQueryFilter.Name"/> query filter.
+    /// Every other named query filter (for example a tenant filter) stays active.
+    /// Use <see cref="ApplyIgnoreAllQueryFilters"/> to disable every filter.
     /// </summary>
     /// <returns>The specification instance for method chaining</returns>
     /// <example>
@@ -568,12 +582,31 @@ public abstract class DomainSpecification<T> : ISpecification<T>
         return this;
     }
 
+    /// <summary>
+    /// Configures this specification to ignore every global query filter: the soft delete filter and all of the
+    /// application's own filters (for example tenant filters). Prefer <see cref="ApplyIgnoreQueryFilters"/> when
+    /// you only need soft-deleted rows.
+    /// </summary>
+    /// <returns>The specification instance for method chaining</returns>
+    protected DomainSpecification<T> ApplyIgnoreAllQueryFilters()
+    {
+        IgnoreQueryFilters = true;
+        IgnoreAllQueryFilters = true;
+        return this;
+    }
+
     // ===== SPLIT QUERY =====
 
     /// <summary>
     /// Configures this specification to use split queries for complex includes.
     /// Prevents cartesian explosion when loading multiple collections.
     /// </summary>
+    /// <remarks>
+    /// Applies to relational providers only; other providers ignore it. Since EF Core 11 a split query throws
+    /// <c>DbQueryConcurrencyException</c> when the data changes between its SQL queries (earlier versions silently
+    /// returned incomplete related collections). The library does not catch it: retry the operation, use a single
+    /// query, or run it in a serializable/snapshot transaction.
+    /// </remarks>
     /// <returns>The specification instance for method chaining</returns>
     /// <example>
     /// <code>

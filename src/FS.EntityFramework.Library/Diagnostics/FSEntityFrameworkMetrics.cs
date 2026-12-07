@@ -1,4 +1,5 @@
 using System.Diagnostics.Metrics;
+using System.Reflection;
 
 namespace FS.EntityFramework.Library.Diagnostics;
 
@@ -12,6 +13,12 @@ public sealed class FSEntityFrameworkMetrics : IDisposable
     /// The meter name used for all FS.EntityFramework.Library metrics
     /// </summary>
     public const string MeterName = "FS.EntityFramework.Library";
+
+    /// <summary>
+    /// The meter version: the library's informational version without the source revision suffix
+    /// (for example <c>11.0.0</c>), or the assembly version when no informational version is present.
+    /// </summary>
+    internal static readonly string MeterVersion = GetMeterVersion();
 
     private readonly Meter _meter;
 
@@ -40,7 +47,7 @@ public sealed class FSEntityFrameworkMetrics : IDisposable
     /// </summary>
     public FSEntityFrameworkMetrics()
     {
-        _meter = new Meter(MeterName, "10.0.3");
+        _meter = new Meter(MeterName, MeterVersion);
 
         _repositoryOperations = _meter.CreateCounter<long>(
             "repository.operations",
@@ -91,6 +98,19 @@ public sealed class FSEntityFrameworkMetrics : IDisposable
             "events.dispatch.duration",
             unit: "ms",
             description: "Duration of domain event dispatch in milliseconds");
+    }
+
+    private static string GetMeterVersion()
+    {
+        var assembly = typeof(FSEntityFrameworkMetrics).Assembly;
+        var informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrEmpty(informational))
+        {
+            var plus = informational.IndexOf('+');
+            return plus >= 0 ? informational[..plus] : informational;
+        }
+
+        return assembly.GetName().Version?.ToString() ?? "0.0.0";
     }
 
     /// <summary>

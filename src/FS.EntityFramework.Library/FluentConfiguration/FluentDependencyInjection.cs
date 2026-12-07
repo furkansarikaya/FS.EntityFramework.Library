@@ -1,3 +1,7 @@
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using FS.EntityFramework.Library.ValueGeneration;
+using FS.EntityFramework.Library.Abstractions;
+using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Interceptors;
 using FS.EntityFramework.Library.UnitOfWorks;
 using Microsoft.EntityFrameworkCore;
@@ -19,9 +23,17 @@ public static class FluentDependencyInjection
     /// <typeparam name="TContext">The DbContext type</typeparam>
     /// <param name="services">The service collection</param>
     /// <returns>The fluent configuration builder for further configuration</returns>
+    /// <remarks>
+    /// Registers <see cref="TimeProvider.System"/> as <see cref="TimeProvider"/> unless one is already registered.
+    /// Register your own <see cref="TimeProvider"/> (before or after this call, with <c>AddSingleton</c>) to control
+    /// every timestamp and duration the library produces.
+    /// </remarks>
     public static IFSEntityFrameworkBuilder AddFSEntityFramework<TContext>(this IServiceCollection services)
         where TContext : DbContext
     {
+        // Clock used by audit, repositories, metrics and ID generators; replaceable by the application/tests
+        services.TryAddSystemTimeProvider();
+
         // Register core Unit of Work
         services.AddScoped<IUnitOfWork, UnitOfWork>(provider =>
         {
@@ -75,12 +87,30 @@ public static class FluentDependencyInjection
         // Remove existing registration and add enhanced version
         builder.Services.Remove(existingRegistration);
 
+        // Key types with a registered IIdGenerator<TKey>: their BaseEntity keys are generated on Add()
+        var generatedKeyTypes = GetGeneratedKeyTypes(builder.Services);
+
         // Register enhanced DbContext factory that applies interceptors
         builder.Services.Add(new ServiceDescriptor(
             dbContextType,
             serviceProvider => CreateDbContextWithGuaranteedInterceptors(
-                serviceProvider, dbContextType, existingRegistration),
+                serviceProvider, dbContextType, existingRegistration, generatedKeyTypes),
             existingRegistration.Lifetime));
+    }
+
+    /// <summary>
+    /// Returns the key types for which an <see cref="IIdGenerator{TKey}"/> is registered, provided the ID generation
+    /// interceptor is registered too (<c>WithIdGeneration()</c>, <c>WithGuidV7()</c>, <c>WithUlid()</c>).
+    /// </summary>
+    private static IReadOnlySet<Type> GetGeneratedKeyTypes(IServiceCollection services)
+    {
+        if (!services.Any(d => d.ServiceType == typeof(IdGenerationInterceptor)))
+            return new HashSet<Type>();
+
+        return services
+            .Where(d => d.ServiceType.IsGenericType && d.ServiceType.GetGenericTypeDefinition() == typeof(IIdGenerator<>))
+            .Select(d => d.ServiceType.GetGenericArguments()[0])
+            .ToHashSet();
     }
 
     /// <summary>
@@ -91,16 +121,18 @@ public static class FluentDependencyInjection
     /// <param name="serviceProvider">The service provider for dependency resolution</param>
     /// <param name="dbContextType">The DbContext type to create</param>
     /// <param name="originalRegistration">The original service registration for fallback</param>
+    /// <param name="generatedKeyTypes">Key types with a registered <c>IIdGenerator&lt;TKey&gt;</c></param>
     /// <returns>A DbContext instance with interceptors guaranteed to be applied</returns>
     private static object CreateDbContextWithGuaranteedInterceptors(
         IServiceProvider serviceProvider,
         Type dbContextType,
-        ServiceDescriptor originalRegistration)
+        ServiceDescriptor originalRegistration,
+        IReadOnlySet<Type> generatedKeyTypes)
     {
         try
         {
             // Strategy 1: Enhance DbContextOptions with interceptors (covers 90% of use cases)
-            var optionsStrategy = TryCreateWithOptionsStrategy(serviceProvider, dbContextType);
+            var optionsStrategy = TryCreateWithOptionsStrategy(serviceProvider, dbContextType, generatedKeyTypes);
             if (optionsStrategy.Success && optionsStrategy.DbContext != null)
             {
                 return optionsStrategy.DbContext;
@@ -148,10 +180,12 @@ public static class FluentDependencyInjection
     /// </summary>
     /// <param name="serviceProvider">Service provider for dependency resolution</param>
     /// <param name="dbContextType">The DbContext type to create</param>
+    /// <param name="generatedKeyTypes">Key types with a registered <c>IIdGenerator&lt;TKey&gt;</c></param>
     /// <returns>Result indicating success and the created DbContext if successful</returns>
     private static (bool Success, object? DbContext) TryCreateWithOptionsStrategy(
         IServiceProvider serviceProvider,
-        Type dbContextType)
+        Type dbContextType,
+        IReadOnlySet<Type> generatedKeyTypes)
     {
         try
         {
@@ -172,6 +206,13 @@ public static class FluentDependencyInjection
 
             // Apply available interceptors - this is the core functionality
             ApplyRegisteredInterceptors(optionsBuilder, serviceProvider);
+
+            // Generate BaseEntity keys on Add() with the registered IIdGenerator<TKey> (provider-agnostic convention)
+            if (generatedKeyTypes.Count > 0)
+            {
+                ((IDbContextOptionsBuilderInfrastructure)optionsBuilder)
+                    .AddOrUpdateExtension(new IdGenerationOptionsExtension(generatedKeyTypes));
+            }
 
             // Create DbContext instance with enhanced options
             var dbContext = CreateDbContextInstanceSafely(dbContextType, optionsBuilder.Options, serviceProvider);

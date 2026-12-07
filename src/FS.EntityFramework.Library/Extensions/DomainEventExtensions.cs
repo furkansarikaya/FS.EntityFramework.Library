@@ -18,6 +18,7 @@ public static class DomainEventExtensions
     /// <returns>The service collection for chaining</returns>
     public static IServiceCollection AddDomainEvents(this IServiceCollection services)
     {
+        services.TryAddSystemTimeProvider();
         services.AddScoped<IDomainEventDispatcher, DomainEventDispatcher>();
         services.AddScoped<DomainEventInterceptor>();
         return services;
@@ -32,6 +33,7 @@ public static class DomainEventExtensions
     public static IServiceCollection AddDomainEvents<TDispatcher>(this IServiceCollection services)
         where TDispatcher : class, IDomainEventDispatcher
     {
+        services.TryAddSystemTimeProvider();
         services.AddScoped<IDomainEventDispatcher, TDispatcher>();
         services.AddScoped<DomainEventInterceptor>();
         return services;

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Linq.Expressions;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
@@ -17,7 +16,15 @@ namespace FS.EntityFramework.Library.Repositories;
 /// </summary>
 /// <typeparam name="TEntity">The entity type that inherits from BaseEntity</typeparam>
 /// <typeparam name="TKey">The type of the entity's primary key</typeparam>
-public class BaseRepository<TEntity, TKey>(DbContext context, FSEntityFrameworkMetrics? metrics = null) : IRepository<TEntity, TKey>
+/// <param name="context">The Entity Framework context instance</param>
+/// <param name="metrics">Optional metrics instance (null when metrics are not enabled)</param>
+/// <param name="timeProvider">
+/// Clock used to measure operation durations for metrics. Defaults to <see cref="TimeProvider.System"/>.
+/// </param>
+public class BaseRepository<TEntity, TKey>(
+    DbContext context,
+    FSEntityFrameworkMetrics? metrics = null,
+    TimeProvider? timeProvider = null) : IRepository<TEntity, TKey>
     where TEntity : BaseEntity<TKey>
     where TKey : IEquatable<TKey>
 {
@@ -25,6 +32,11 @@ public class BaseRepository<TEntity, TKey>(DbContext context, FSEntityFrameworkM
     /// The Entity Framework context instance
     /// </summary>
     protected readonly DbContext Context = context;
+
+    /// <summary>
+    /// The clock used to measure operation durations.
+    /// </summary>
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     /// <summary>
     /// The DbSet for the entity type
@@ -85,7 +97,7 @@ public class BaseRepository<TEntity, TKey>(DbContext context, FSEntityFrameworkM
     /// <returns>The added entity</returns>
     public virtual async Task<TEntity> AddAsync(TEntity entity, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
-        var sw = metrics != null ? Stopwatch.StartNew() : null;
+        var startTimestamp = metrics != null ? _timeProvider.GetTimestamp() : 0L;
         try
         {
             await DbSet.AddAsync(entity, cancellationToken);
@@ -101,7 +113,7 @@ public class BaseRepository<TEntity, TKey>(DbContext context, FSEntityFrameworkM
         }
         finally
         {
-            if (sw != null) metrics?.RecordRepositoryDuration("add", sw.Elapsed.TotalMilliseconds);
+            metrics?.RecordRepositoryDuration("add", _timeProvider.GetElapsedTime(startTimestamp).TotalMilliseconds);
         }
     }
 
@@ -155,7 +167,7 @@ public class BaseRepository<TEntity, TKey>(DbContext context, FSEntityFrameworkM
     /// <param name="cancellationToken">Cancellation token</param>
     public async Task HardDeleteAsync(TEntity entity, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
-        context.EnableBypassSoftDelete();
+        Context.EnableBypassSoftDelete();
         Context.Remove(entity);
         if (saveChanges)
             await SaveChangesAsync(cancellationToken);
@@ -198,8 +210,8 @@ public class BaseRepository<TEntity, TKey>(DbContext context, FSEntityFrameworkM
     /// </summary>
     public virtual async Task RestoreAsync(TKey id, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
-        // We need to ignore query filters to find soft-deleted entities
-        var entity = await DbSet.IgnoreQueryFilters()
+        // Ignore only the library's soft delete filter: the application's own named filters (tenants, ...) stay active
+        var entity = await DbSet.IgnoreQueryFilters([SoftDeleteQueryFilter.Name])
             .FirstOrDefaultAsync(e => e.Id.Equals(id), cancellationToken);
 
         if (entity != null)
@@ -741,7 +753,7 @@ public class BaseRepository<TEntity, TKey>(DbContext context, FSEntityFrameworkM
 
         return new CursorPaginate<TResult, TCursor>
         {
-            Items = items.Select(x => x.Result).ToList(),
+            Items = items.Select(x => x.Value).ToList(),
             Size = pageSize,
             HasNext = hasNext,
             HasPrevious = afterCursor != null,
@@ -750,7 +762,7 @@ public class BaseRepository<TEntity, TKey>(DbContext context, FSEntityFrameworkM
         };
     }
 
-    private static Expression<Func<TEntity, (TResult Result, TCursor Cursor)>> BuildCombinedSelector<TResult, TCursor>(
+    private static Expression<Func<TEntity, (TResult Value, TCursor Cursor)>> BuildCombinedSelector<TResult, TCursor>(
         Expression<Func<TEntity, TResult>> selector,
         Expression<Func<TEntity, TCursor>> cursorSelector)
     {
@@ -763,7 +775,7 @@ public class BaseRepository<TEntity, TKey>(DbContext context, FSEntityFrameworkM
         var tupleConstructor = tupleType.GetConstructor([typeof(TResult), typeof(TCursor)])!;
         var newTuple = Expression.New(tupleConstructor, resultBody, cursorBody);
 
-        return Expression.Lambda<Func<TEntity, (TResult Result, TCursor Cursor)>>(newTuple, parameter);
+        return Expression.Lambda<Func<TEntity, (TResult Value, TCursor Cursor)>>(newTuple, parameter);
     }
 
     private class ParameterReplacer(ParameterExpression newParameter) : ExpressionVisitor

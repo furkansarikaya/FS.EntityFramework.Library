@@ -21,52 +21,23 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
     private readonly Interfaces.IRepository<TAggregate, TKey> _efRepository;
     private readonly DbContext _context;
 
-    private static readonly MethodInfo? _asSplitQueryMethod;
-    private static readonly MethodInfo? _tagWithMethod;
-
     /// <summary>
-    /// Static constructor to detect AsSplitQuery and TagWith availability at runtime
-    /// This allows the library to work with both relational and non-relational providers
+    /// <c>RelationalQueryableExtensions.AsSplitQuery&lt;TAggregate&gt;</c>, or <see langword="null"/> when
+    /// Microsoft.EntityFrameworkCore.Relational is not loaded (non-relational provider). Resolved by reflection so
+    /// the core package does not depend on the relational package.
     /// </summary>
-    static DomainRepository()
+    private static readonly MethodInfo? AsSplitQueryMethod = FindAsSplitQueryMethod();
+
+    private static MethodInfo? FindAsSplitQueryMethod()
     {
-        // Try to find AsSplitQuery method via reflection
-        // This makes the library compatible with all EF Core providers
-        try
-        {
-            var relationalExtensionsType = Type.GetType(
-                "Microsoft.EntityFrameworkCore.RelationalQueryableExtensions, Microsoft.EntityFrameworkCore.Relational");
+        var relationalExtensionsType = Type.GetType(
+            "Microsoft.EntityFrameworkCore.RelationalQueryableExtensions, Microsoft.EntityFrameworkCore.Relational",
+            throwOnError: false);
 
-            if (relationalExtensionsType != null)
-            {
-                _asSplitQueryMethod = relationalExtensionsType.GetMethod(
-                    "AsSplitQuery",
-                    BindingFlags.Public | BindingFlags.Static,
-                    null,
-                    [typeof(IQueryable<>).MakeGenericType(typeof(TAggregate))],
-                    null);
-            }
-        }
-        catch
-        {
-            // AsSplitQuery not available - will be silently ignored
-            _asSplitQueryMethod = null;
-        }
-
-        // Try to find TagWith method
-        try
-        {
-            _tagWithMethod = typeof(EntityFrameworkQueryableExtensions).GetMethod(
-                "TagWith",
-                BindingFlags.Public | BindingFlags.Static,
-                null,
-                [typeof(IQueryable<>).MakeGenericType(typeof(TAggregate)), typeof(string)],
-                null);
-        }
-        catch
-        {
-            _tagWithMethod = null;
-        }
+        return relationalExtensionsType?
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .FirstOrDefault(m => m is { Name: "AsSplitQuery", IsGenericMethodDefinition: true } && m.GetParameters().Length == 1)?
+            .MakeGenericMethod(typeof(TAggregate));
     }
 
     /// <summary>
@@ -155,8 +126,7 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
     {
         var query = _context.Set<TAggregate>().AsQueryable();
 
-        if (specification.IgnoreQueryFilters)
-            query = query.IgnoreQueryFilters();
+        query = ApplyQueryFilterSettings(query, specification);
 
         query = query.Where(specification.ToExpression());
 
@@ -181,8 +151,7 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
     {
         var query = _context.Set<TAggregate>().AsQueryable();
 
-        if (specification.IgnoreQueryFilters)
-            query = query.IgnoreQueryFilters();
+        query = ApplyQueryFilterSettings(query, specification);
 
         query = query.Where(specification.ToExpression());
 
@@ -219,10 +188,7 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         }
 
         // 1. Apply query filters setting
-        if (specification.IgnoreQueryFilters)
-        {
-            query = query.IgnoreQueryFilters();
-        }
+        query = ApplyQueryFilterSettings(query, specification);
 
         // 2. Apply query tag for debugging
         if (!string.IsNullOrWhiteSpace(specification.QueryTag))
@@ -430,34 +396,39 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
     }
 
     /// <summary>
+    /// Applies the specification's query filter settings: <see cref="Domain.ISpecification{T}.IgnoreAllQueryFilters"/>
+    /// disables every filter, <see cref="Domain.ISpecification{T}.IgnoreQueryFilters"/> disables only the
+    /// soft delete filter (<see cref="SoftDeleteQueryFilter.Name"/>) so application filters such as tenants stay active.
+    /// </summary>
+    private static IQueryable<TAggregate> ApplyQueryFilterSettings(IQueryable<TAggregate> query, Domain.ISpecification<TAggregate> specification)
+    {
+        if (specification.IgnoreAllQueryFilters)
+            return query.IgnoreQueryFilters();
+
+        return specification.IgnoreQueryFilters
+            ? query.IgnoreQueryFilters([SoftDeleteQueryFilter.Name])
+            : query;
+    }
+
+    /// <summary>
     /// Applies split query optimization if available in the current EF Core provider.
     /// This method uses reflection to ensure compatibility with both relational and non-relational providers.
     /// Split query prevents cartesian explosion when loading multiple collections.
     /// </summary>
+    /// <remarks>
+    /// Only the query is configured here; nothing is caught. Since EF Core 11 executing a split query throws
+    /// <c>DbQueryConcurrencyException</c> when the data changes between its SQL queries, and that exception
+    /// reaches the caller unchanged.
+    /// </remarks>
     /// <param name="query">The query to apply split query to</param>
-    /// <returns>The query with split query applied, or the original query if not supported</returns>
+    /// <returns>The query with split query applied, or the original query if the provider is not relational</returns>
     private static IQueryable<TAggregate> ApplySplitQueryIfAvailable(IQueryable<TAggregate> query)
     {
-        if (_asSplitQueryMethod == null)
-        {
-            // AsSplitQuery is not available (non-relational provider or old EF version)
-            // Return query unchanged
+        if (AsSplitQueryMethod == null)
             return query;
-        }
 
-        try
-        {
-            // Invoke AsSplitQuery via reflection
-            var genericMethod = _asSplitQueryMethod.MakeGenericMethod(typeof(TAggregate));
-            var result = genericMethod.Invoke(null, [query]);
-            return (IQueryable<TAggregate>)result!;
-        }
-        catch
-        {
-            // If invocation fails for any reason, return original query
-            // This ensures the library continues to work even if split query fails
-            return query;
-        }
+        return (IQueryable<TAggregate>)AsSplitQueryMethod.Invoke(
+            null, BindingFlags.DoNotWrapExceptions, binder: null, [query], culture: null)!;
     }
 
     /// <summary>
@@ -739,8 +710,7 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
     {
         IQueryable<TAggregate> query = _context.Set<TAggregate>();
 
-        if (specification.IgnoreQueryFilters)
-            query = query.IgnoreQueryFilters();
+        query = ApplyQueryFilterSettings(query, specification);
 
         query = query.Where(specification.ToExpression());
 

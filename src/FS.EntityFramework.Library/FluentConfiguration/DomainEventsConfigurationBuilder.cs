@@ -1,10 +1,10 @@
+using FS.EntityFramework.Library.Common;
 using System.Reflection;
 using FS.EntityFramework.Library.Attributes;
 using FS.EntityFramework.Library.Events;
 using FS.EntityFramework.Library.Extensions;
 using FS.EntityFramework.Library.Interceptors;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 
 namespace FS.EntityFramework.Library.FluentConfiguration;
 
@@ -14,8 +14,7 @@ namespace FS.EntityFramework.Library.FluentConfiguration;
 /// </summary>
 internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuilder
 {
-    private bool _dispatcherConfigured = false;
-    private bool _explicitDispatcherChoice = false; // Track if user made explicit choice
+    private bool _dispatcherConfigured;
     
     /// <summary>
     /// Initializes a new instance of the DomainEventsConfigurationBuilder class
@@ -43,11 +42,10 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
         Builder.Services.AddScoped<DomainEventInterceptor>();
         
         _dispatcherConfigured = true;
-        _explicitDispatcherChoice = true; // User explicitly chose default
         
         // Add configuration metadata for logging and debugging
         Builder.Services.AddSingleton<IDomainEventsConfigurationInfo>(
-            new DomainEventsConfigurationInfo("DefaultDispatcher", true));
+            new DomainEventsConfigurationInfo("DefaultDispatcher", true, GetConfigurationTime()));
         
         return this;
     }
@@ -66,11 +64,10 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
         Builder.Services.AddScoped<DomainEventInterceptor>();
         
         _dispatcherConfigured = true;
-        _explicitDispatcherChoice = true; // User explicitly chose custom
         
         // Add configuration metadata
         Builder.Services.AddSingleton<IDomainEventsConfigurationInfo>(
-            new DomainEventsConfigurationInfo(typeof(TDispatcher).Name, true));
+            new DomainEventsConfigurationInfo(typeof(TDispatcher).Name, true, GetConfigurationTime()));
         
         return this;
     }
@@ -182,15 +179,8 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
                 "Example: .WithDomainEvents().UsingDefaultDispatcher().Complete()");
         }
 
-        // Provide helpful information about the configuration
-        var serviceProvider = Builder.Services.BuildServiceProvider();
-        var logger = serviceProvider.CreateScope().ServiceProvider.GetService<ILogger<DomainEventsConfigurationBuilder>>();
-
-        if (logger == null || !_explicitDispatcherChoice) return Builder;
-        var configInfo = serviceProvider.GetService<IDomainEventsConfigurationInfo>();
-        logger.LogInformation("Domain events configured with dispatcher: {DispatcherType}", 
-            configInfo?.DispatcherType ?? "Unknown");
-
+        // No log here: logging would need a service provider, and building one at configuration time creates a
+        // second container (duplicate singletons). The choice is available at runtime via IDomainEventsConfigurationInfo.
         return Builder;
     }
 
@@ -210,6 +200,13 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
         }
     }
     
+    /// <summary>
+    /// The configuration timestamp (UTC) from the <see cref="TimeProvider"/> registered so far,
+    /// or <see cref="TimeProvider.System"/>.
+    /// </summary>
+    private DateTime GetConfigurationTime() =>
+        Builder.Services.GetRegisteredTimeProviderOrSystem().GetUtcNow().UtcDateTime;
+
     /// <summary>
     /// Helper method to check for dispatcher conflicts
     /// </summary>
@@ -231,17 +228,29 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
 /// </summary>
 public interface IDomainEventsConfigurationInfo
 {
+    /// <summary>
+    /// Gets the name of the configured dispatcher type.
+    /// </summary>
     string DispatcherType { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether the dispatcher was chosen explicitly.
+    /// </summary>
     bool IsExplicitChoice { get; }
+
+    /// <summary>
+    /// Gets when (UTC) the dispatcher was configured, according to the <see cref="TimeProvider"/> registered as an
+    /// instance at that point (<see cref="TimeProvider.System"/> otherwise).
+    /// </summary>
     DateTime ConfiguredAt { get; }
 }
 
 /// <summary>
 /// Implementation of domain events configuration information
 /// </summary>
-internal class DomainEventsConfigurationInfo(string dispatcherType, bool isExplicitChoice) : IDomainEventsConfigurationInfo
+internal class DomainEventsConfigurationInfo(string dispatcherType, bool isExplicitChoice, DateTime configuredAt) : IDomainEventsConfigurationInfo
 {
     public string DispatcherType { get; } = dispatcherType;
     public bool IsExplicitChoice { get; } = isExplicitChoice;
-    public DateTime ConfiguredAt { get; } = DateTime.UtcNow;
+    public DateTime ConfiguredAt { get; } = configuredAt;
 }

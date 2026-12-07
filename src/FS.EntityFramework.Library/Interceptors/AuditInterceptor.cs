@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
 using FS.EntityFramework.Library.Extensions;
@@ -18,20 +19,43 @@ public class AuditInterceptor : SaveChangesInterceptor
     private readonly FSEntityFrameworkMetrics? _metrics;
 
     /// <summary>
-    /// Cache for PropertyInfo lookups to avoid repeated reflection calls per save operation
+    /// Cache for PropertyInfo lookups to avoid repeated reflection calls per save operation.
+    /// Keyed by <see cref="Type"/> through a <see cref="ConditionalWeakTable{TKey,TValue}"/> so that
+    /// collectible (unloadable) assemblies are not kept alive by this cache.
     /// </summary>
-    private static readonly ConcurrentDictionary<(Type EntityType, string PropertyName), PropertyInfo?> PropertyCache = new();
+    private static readonly ConditionalWeakTable<Type, ConcurrentDictionary<string, PropertyInfo?>> PropertyCache = new();
 
     /// <summary>
     /// Creates audit interceptor with user provider function
     /// </summary>
     /// <param name="getCurrentUser">Function to get current user identifier</param>
-    /// <param name="getCurrentTime">Function to get current time (optional, defaults to UTC now)</param>
+    /// <param name="getCurrentTime">
+    /// Legacy override for the audit timestamp. When <see langword="null"/> (the default) the timestamp is
+    /// <c>timeProvider.GetUtcNow().UtcDateTime</c>. Prefer passing (or registering) a <see cref="TimeProvider"/>;
+    /// when both are supplied this function wins.
+    /// </param>
     /// <param name="metrics">Optional metrics instance for recording audit operations</param>
-    public AuditInterceptor(Func<string?> getCurrentUser, Func<DateTime>? getCurrentTime = null, FSEntityFrameworkMetrics? metrics = null)
+    /// <param name="timeProvider">
+    /// The clock used for <c>CreatedAt</c>, <c>UpdatedAt</c> and <c>DeletedAt</c>.
+    /// Defaults to <see cref="TimeProvider.System"/>. Audit timestamps are always UTC
+    /// (<see cref="DateTimeKind.Utc"/>).
+    /// </param>
+    public AuditInterceptor(
+        Func<string?> getCurrentUser,
+        Func<DateTime>? getCurrentTime = null,
+        FSEntityFrameworkMetrics? metrics = null,
+        TimeProvider? timeProvider = null)
     {
         _getCurrentUser = getCurrentUser;
-        _getCurrentTime = getCurrentTime ?? (() => DateTime.UtcNow);
+        if (getCurrentTime != null)
+        {
+            _getCurrentTime = getCurrentTime;
+        }
+        else
+        {
+            var clock = timeProvider ?? TimeProvider.System;
+            _getCurrentTime = () => clock.GetUtcNow().UtcDateTime;
+        }
         _metrics = metrics;
     }
 
@@ -140,11 +164,11 @@ public class AuditInterceptor : SaveChangesInterceptor
             entry.Property(e => e.DeletedAt).IsModified = true;
             entry.Property(e => e.DeletedBy).IsModified = true;
             
-            // EF7+ support
+            // Complex properties are not part of a soft delete update
             foreach (var complex in entry.ComplexProperties)
                 complex.IsModified = false;
 
-            // Fallback: for EF6/EF7 if ComplexProperties is empty
+            // Neither are references to other entities
             foreach (var reference in entry.References)
                 reference.IsModified = false;
 
@@ -162,8 +186,8 @@ public class AuditInterceptor : SaveChangesInterceptor
     /// <param name="value">The value</param>
     private static void SetProperty(object entity, Type entityType, string propertyName, object? value)
     {
-        var cacheKey = (entityType, propertyName);
-        var property = PropertyCache.GetOrAdd(cacheKey, static key => key.EntityType.GetProperty(key.PropertyName));
+        var properties = PropertyCache.GetValue(entityType, static _ => new ConcurrentDictionary<string, PropertyInfo?>());
+        var property = properties.GetOrAdd(propertyName, static (name, type) => type.GetProperty(name), entityType);
         if (property != null && property.CanWrite)
         {
             property.SetValue(entity, value);

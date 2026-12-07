@@ -1,3 +1,4 @@
+using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
 using FS.EntityFramework.Library.Interceptors;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,22 +24,35 @@ internal class AuditConfigurationBuilder : IAuditConfigurationBuilder
     /// </summary>
     public IFSEntityFrameworkBuilder Builder { get; }
 
-    /// <summary>
-    /// Configures the user provider using a delegate function
-    /// </summary>
-    /// <param name="getCurrentUser">Function to get the current user identifier</param>
-    /// <param name="getCurrentTime">Optional function to get the current time (defaults to UTC now)</param>
-    /// <returns>The parent builder for method chaining</returns>
+    /// <inheritdoc />
+    public IFSEntityFrameworkBuilder UsingUserProvider(Func<IServiceProvider, string?> getCurrentUser)
+    {
+        ArgumentNullException.ThrowIfNull(getCurrentUser);
+
+        Builder.Services.AddScoped<AuditInterceptor>(provider => new AuditInterceptor(
+            () => getCurrentUser(provider),
+            metrics: provider.GetService<FSEntityFrameworkMetrics>(),
+            timeProvider: provider.GetService<TimeProvider>()));
+
+        return Builder;
+    }
+
+    /// <inheritdoc />
+    [Obsolete(TimeProviderDefaults.AuditTimeFunctionObsoleteMessage)]
     public IFSEntityFrameworkBuilder UsingUserProvider(
         Func<IServiceProvider, string?> getCurrentUser,
         Func<IServiceProvider, DateTime>? getCurrentTime = null)
     {
+        ArgumentNullException.ThrowIfNull(getCurrentUser);
+
         Builder.Services.AddScoped<AuditInterceptor>(provider =>
         {
-            var userProvider = () => getCurrentUser(provider);
-            Func<DateTime>? timeProvider = getCurrentTime != null ? () => getCurrentTime(provider) : null;
-            var metrics = provider.GetService<FSEntityFrameworkMetrics>();
-            return new AuditInterceptor(userProvider, timeProvider, metrics);
+            Func<DateTime>? timeFunction = getCurrentTime != null ? () => getCurrentTime(provider) : null;
+            return new AuditInterceptor(
+                () => getCurrentUser(provider),
+                timeFunction,
+                provider.GetService<FSEntityFrameworkMetrics>(),
+                provider.GetService<TimeProvider>());
         });
 
         return Builder;
@@ -55,8 +69,10 @@ internal class AuditConfigurationBuilder : IAuditConfigurationBuilder
         Builder.Services.AddScoped<AuditInterceptor>(provider =>
         {
             var userContext = provider.GetRequiredService<TUserContext>();
-            var metrics = provider.GetService<FSEntityFrameworkMetrics>();
-            return new AuditInterceptor(() => userContext.CurrentUser, metrics: metrics);
+            return new AuditInterceptor(
+                () => userContext.CurrentUser,
+                metrics: provider.GetService<FSEntityFrameworkMetrics>(),
+                timeProvider: provider.GetService<TimeProvider>());
         });
 
         return Builder;
@@ -69,11 +85,10 @@ internal class AuditConfigurationBuilder : IAuditConfigurationBuilder
     /// <returns>The parent builder for method chaining</returns>
     public IFSEntityFrameworkBuilder UsingStaticUser(string userId)
     {
-        Builder.Services.AddScoped<AuditInterceptor>(provider =>
-        {
-            var metrics = provider.GetService<FSEntityFrameworkMetrics>();
-            return new AuditInterceptor(() => userId, metrics: metrics);
-        });
+        Builder.Services.AddScoped<AuditInterceptor>(provider => new AuditInterceptor(
+            () => userId,
+            metrics: provider.GetService<FSEntityFrameworkMetrics>(),
+            timeProvider: provider.GetService<TimeProvider>()));
 
         return Builder;
     }

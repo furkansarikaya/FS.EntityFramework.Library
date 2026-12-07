@@ -5,6 +5,7 @@ namespace FS.EntityFramework.Library.UlidGenerator.Generators;
 /// <summary>
 /// ULID generator with custom timestamp support
 /// </summary>
+[Obsolete("Use UlidGenerator with a TimeProvider instead (new UlidGenerator(timeProvider), or register a TimeProvider in the service collection and call WithUlid()).")]
 public class TimestampedUlidGenerator : IIdGenerator<Ulid>
 {
     private readonly Func<DateTimeOffset> _timestampProvider;
@@ -13,8 +14,10 @@ public class TimestampedUlidGenerator : IIdGenerator<Ulid>
     /// Initializes a new instance with custom timestamp provider
     /// </summary>
     /// <param name="timestampProvider">Function to provide timestamp for ULID generation</param>
+    /// <exception cref="ArgumentNullException"><paramref name="timestampProvider"/> is <see langword="null"/>.</exception>
     public TimestampedUlidGenerator(Func<DateTimeOffset> timestampProvider)
     {
+        ArgumentNullException.ThrowIfNull(timestampProvider);
         _timestampProvider = timestampProvider;
     }
     

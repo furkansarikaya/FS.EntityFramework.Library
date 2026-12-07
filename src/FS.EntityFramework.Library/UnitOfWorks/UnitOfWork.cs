@@ -25,6 +25,12 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     private readonly FSEntityFrameworkMetrics? _metrics = serviceProvider.GetService<FSEntityFrameworkMetrics>();
 
     /// <summary>
+    /// Clock for cache bookkeeping and for repositories created by this unit of work
+    /// (the registered <see cref="TimeProvider"/>, or <see cref="TimeProvider.System"/>).
+    /// </summary>
+    private readonly TimeProvider _timeProvider = serviceProvider.GetTimeProviderOrSystem();
+
+    /// <summary>
     /// Thread-safe repository cache with proper lifecycle management.
     /// Uses weak references to prevent memory leaks and supports safe disposal.
     /// </summary>
@@ -34,7 +40,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     /// Lock object for thread-safe repository creation when cache misses occur.
     /// Prevents multiple threads from creating the same repository simultaneously.
     /// </summary>
-    private readonly object _repositoryCreationLock = new();
+    private readonly Lock _repositoryCreationLock = new();
 
     /// <summary>
     /// The current database transaction (if any)
@@ -369,7 +375,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
             var repository = CreateRepositoryInstance<TEntity, TKey>();
 
             // Cache the repository with metadata for lifecycle management
-            var cacheEntry = new RepositoryCacheEntry(repository, DateTime.UtcNow);
+            var cacheEntry = new RepositoryCacheEntry(repository, _timeProvider.GetUtcNow().UtcDateTime);
             _repositoryCache.TryAdd(cacheKey, cacheEntry);
 
             return repository;
@@ -394,7 +400,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
             var specificRepository = serviceProvider.GetService<IRepository<TEntity, TKey>>();
             return specificRepository ??
                    // Fall back to generic repository
-                   new BaseRepository<TEntity, TKey>(context, _metrics);
+                   new BaseRepository<TEntity, TKey>(context, _metrics, _timeProvider);
         }
         catch (Exception ex)
         {
@@ -502,7 +508,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
             }
 
             // Cache the successfully resolved repository
-            var cacheEntry = new RepositoryCacheEntry(repository, DateTime.UtcNow);
+            var cacheEntry = new RepositoryCacheEntry(repository, _timeProvider.GetUtcNow().UtcDateTime);
             _repositoryCache.TryAdd(cacheKey, cacheEntry);
 
             return repository;
