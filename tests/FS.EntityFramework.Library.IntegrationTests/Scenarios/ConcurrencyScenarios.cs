@@ -1,0 +1,57 @@
+using Microsoft.EntityFrameworkCore;
+
+namespace FS.EntityFramework.Library.IntegrationTests.Scenarios;
+
+/// <summary>
+/// Optimistic concurrency. The library has no concurrency token of its own; it must work with the ones applications
+/// map: the provider's native row version (SQL Server <c>rowversion</c>, PostgreSQL <c>xmin</c>) and
+/// <see cref="FS.EntityFramework.Library.Common.AggregateRoot{TKey}.Version"/> mapped as a concurrency token.
+/// </summary>
+public abstract class ConcurrencyScenarios(DatabaseServer server) : ProviderTest(server)
+{
+    [Fact]
+    public async Task Native_row_version_detects_a_lost_update_through_the_repository()
+    {
+        await SeedAsync(db => db.Tickets.Add(new Ticket { Id = 1, Title = "original" }));
+
+        // Two requests (own scopes, own connections) read the same row without tracking, then both write it back
+        var first = Host().UnitOfWork.GetRepository<Ticket, int>();
+        var second = Host().UnitOfWork.GetRepository<Ticket, int>();
+        var fresh = (await first.GetByIdAsync(1, cancellationToken: Ct))!;
+        var stale = (await second.GetByIdAsync(1, cancellationToken: Ct))!;
+
+        fresh.Title = "first wins";
+        await first.UpdateAsync(fresh, saveChanges: true, Ct);
+
+        stale.Title = "second loses";
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => second.UpdateAsync(stale, saveChanges: true, Ct));
+
+        await using var db = NewContext();
+        Assert.Equal("first wins", (await db.Tickets.SingleAsync(Ct)).Title);
+    }
+
+    [Fact]
+    public async Task AggregateRoot_version_as_concurrency_token_detects_a_concurrent_change()
+    {
+        var id = Guid.Parse("0190d000-0000-7000-8000-00000000000d");
+        await SeedAsync(db => db.Orders.Add(new Order(id) { Number = "V-1" }));
+
+        var a = Host().Db;
+        var b = Host().Db;
+        var orderA = await a.Orders.SingleAsync(Ct);
+        var orderB = await b.Orders.SingleAsync(Ct);
+
+        orderA.Place(); // raises an event: Version 1 -> 2
+        await a.SaveChangesAsync(Ct);
+
+        orderB.Place(); // also 1 -> 2, but the stored version is 2 now
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => b.SaveChangesAsync(Ct));
+
+        await using var db = NewContext();
+        Assert.Equal(2, (await db.Orders.SingleAsync(Ct)).Version);
+    }
+}
+
+public sealed class PostgresConcurrencyTests(DatabaseServers servers) : ConcurrencyScenarios(servers.Postgres);
+
+public sealed class SqlServerConcurrencyTests(DatabaseServers servers) : ConcurrencyScenarios(servers.SqlServer);

@@ -1,0 +1,196 @@
+using FS.EntityFramework.Library.Extensions;
+using FS.EntityFramework.Library.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace FS.EntityFramework.Library.IntegrationTests.Scenarios;
+
+/// <summary>
+/// FilterExpressionBuilder (ApplyFilter) translated to real SQL: every operator, every value type, nested navigation
+/// paths, LIKE escaping and the null semantics of NOT IN.
+/// <para>
+/// Case semantics (documented provider difference, not a library choice): Contains/StartsWith/EndsWith/Equals become
+/// plain SQL comparisons, so they follow the column collation. SQL Server's default collation
+/// (SQL_Latin1_General_CP1_CI_AS) ignores case; PostgreSQL's default collation is deterministic and case-sensitive.
+/// </para>
+/// Tenant 1 live items: Alpha(1), beta(2), Gamma(3), "Sale 50% off"(6), "Sale 500 off"(7).
+/// </summary>
+public abstract class FilterScenarios(DatabaseServer server) : ProviderTest(server)
+{
+    private async Task<int[]> Ids(params FilterItem[] filters) => await Ids(new FilterModel { Filters = [.. filters] });
+
+    private async Task<int[]> Ids(FilterModel filter)
+    {
+        var host = Host();
+        return await host.Db.Items.ApplyFilter(filter).OrderBy(i => i.Id).Select(i => i.Id).ToArrayAsync(Ct);
+    }
+
+    private int[] CaseInsensitiveOnly(params int[] ids) => Server.CaseInsensitiveStringComparison ? ids : [];
+
+    public override async ValueTask InitializeAsync()
+    {
+        await base.InitializeAsync();
+        await SeedAsync(Seed.Items);
+    }
+
+    [Fact]
+    public async Task Equals_and_NotEquals_on_strings_follow_the_collation()
+    {
+        AssertIds([1], await Ids(new FilterItem("Name", FilterOperator.Equals, "Alpha")));
+        AssertIds(CaseInsensitiveOnly(1), await Ids(new FilterItem("Name", FilterOperator.Equals, "ALPHA")));
+        AssertIds([2, 3, 6, 7], await Ids(new FilterItem("Name", FilterOperator.NotEquals, "Alpha")));
+    }
+
+    [Fact]
+    public async Task Contains_StartsWith_EndsWith_case_semantics_per_provider()
+    {
+        AssertIds([6, 7], await Ids(new FilterItem("Name", FilterOperator.Contains, "ale")));
+        // "Alpha" matches "al" only when case is ignored; "Sale ..." matches on both
+        AssertIds(Server.CaseInsensitiveStringComparison ? [1, 6, 7] : [6, 7], await Ids(new FilterItem("Name", FilterOperator.Contains, "al")));
+        AssertIds(CaseInsensitiveOnly(1, 6, 7), await Ids(new FilterItem("Name", FilterOperator.Contains, "AL")));
+
+        AssertIds([3], await Ids(new FilterItem("Name", FilterOperator.StartsWith, "G")));
+        AssertIds(CaseInsensitiveOnly(3), await Ids(new FilterItem("Name", FilterOperator.StartsWith, "g")));
+
+        AssertIds([1, 2, 3], await Ids(new FilterItem("Name", FilterOperator.EndsWith, "a")));
+        AssertIds(CaseInsensitiveOnly(1, 2, 3), await Ids(new FilterItem("Name", FilterOperator.EndsWith, "A")));
+    }
+
+    [Fact]
+    public async Task LIKE_wildcards_in_values_are_matched_literally()
+    {
+        AssertIds([6], await Ids(new FilterItem("Name", FilterOperator.Contains, "50%")));
+        AssertIds([6], await Ids(new FilterItem("Name", FilterOperator.StartsWith, "Sale 50%")));
+        AssertIds([6], await Ids(new FilterItem("Description", FilterOperator.Contains, "_")));
+        AssertIds([6], await Ids(new FilterItem("Description", FilterOperator.EndsWith, "_a")));
+    }
+
+    [Fact]
+    public async Task Comparison_operators_on_decimal_and_int()
+    {
+        AssertIds([3], await Ids(new FilterItem("Price", FilterOperator.Equals, "30.25")));
+        AssertIds([2, 3], await Ids(new FilterItem("Price", FilterOperator.GreaterThan, "10.5")));
+        AssertIds([1, 2, 3], await Ids(new FilterItem("Price", FilterOperator.GreaterThanOrEqual, "10.5")));
+        AssertIds([6], await Ids(new FilterItem("Price", FilterOperator.LessThan, "6")));
+        AssertIds([6, 7], await Ids(new FilterItem("Price", FilterOperator.LessThanOrEqual, "6")));
+        AssertIds([1, 3], await Ids(new FilterItem("Stock", FilterOperator.GreaterThanOrEqual, "5")));
+        AssertIds([1, 3], await Ids(new FilterItem("IsActive", FilterOperator.Equals, "true")));
+    }
+
+    [Fact]
+    public async Task In_and_NotIn_on_int_enum_and_string()
+    {
+        AssertIds([2, 3], await Ids(new FilterItem("Stock", FilterOperator.In, "0, 10")));
+        AssertIds([1, 6, 7], await Ids(new FilterItem("Stock", FilterOperator.NotIn, "0,10")));
+
+        AssertIds([3], await Ids(new FilterItem("Status", FilterOperator.Equals, "discontinued")));
+        AssertIds([2, 3, 7], await Ids(new FilterItem("Status", FilterOperator.In, "Draft,Discontinued")));
+        AssertIds([2, 3, 7], await Ids(new FilterItem("Status", FilterOperator.NotIn, "Active")));
+
+        AssertIds([1, 3], await Ids(new FilterItem("Name", FilterOperator.In, "Alpha,Gamma,Nope")));
+    }
+
+    [Fact]
+    public async Task Guid_values_and_NotIn_keeps_null_rows_like_LINQ()
+    {
+        var alpha = Seed.AlphaExternalId.ToString();
+        var beta = Seed.BetaExternalId.ToString();
+
+        AssertIds([1], await Ids(new FilterItem("ExternalId", FilterOperator.Equals, alpha)));
+        AssertIds([1, 2], await Ids(new FilterItem("ExternalId", FilterOperator.In, $"{alpha},{beta}")));
+
+        // !list.Contains(x.ExternalId) is true for NULL in LINQ; EF Core compensates SQL's NOT IN null semantics
+        AssertIds([2, 3, 6, 7], await Ids(new FilterItem("ExternalId", FilterOperator.NotIn, alpha)));
+        AssertIds([2, 6, 7], await Ids(new FilterItem("CategoryId", FilterOperator.NotIn, "1")));
+    }
+
+    [Fact]
+    public async Task Null_and_empty_operators()
+    {
+        AssertIds([2], await Ids(new FilterItem("Description", FilterOperator.IsNull)));
+        AssertIds([1, 3, 6, 7], await Ids(new FilterItem("Description", FilterOperator.IsNotNull)));
+        AssertIds([2, 3], await Ids(new FilterItem("Description", FilterOperator.IsEmpty)));
+        AssertIds([1, 6, 7], await Ids(new FilterItem("Description", FilterOperator.IsNotEmpty)));
+        AssertIds([6, 7], await Ids(new FilterItem("CategoryId", FilterOperator.IsNull)));
+    }
+
+    // Stored DateTime values are UTC (2030-01-01 and 2030-02-01; PostgreSQL timestamptz stores nothing else). A filter
+    // value must mean the same instant on every machine, whatever its time zone.
+
+    [Fact]
+    public async Task DateTime_value_with_UTC_designator()
+    {
+        AssertIds([1], await Ids(new FilterItem("ReleasedAt", FilterOperator.Equals, "2030-01-01T00:00:00Z")));
+        AssertIds([3], await Ids(new FilterItem("ReleasedAt", FilterOperator.GreaterThan, "2030-01-15T00:00:00Z")));
+    }
+
+    [Fact]
+    public async Task DateTime_value_without_designator()
+    {
+        AssertIds([3], await Ids(new FilterItem("ReleasedAt", FilterOperator.GreaterThan, "2030-01-15")));
+        AssertIds([1], await Ids(new FilterItem("ReleasedAt", FilterOperator.LessThan, "2030-01-15T00:00:00")));
+    }
+
+    [Fact]
+    public async Task DateTimeOffset_values_in_UTC_and_with_an_offset()
+    {
+        AssertIds([3], await Ids(new FilterItem("ListedAt", FilterOperator.GreaterThan, "2030-01-15T00:00:00Z")));
+        AssertIds([1], await Ids(new FilterItem("ListedAt", FilterOperator.Equals, "2030-01-01T00:00:00Z")));
+        // The same instant as 2030-02-01T00:00:00Z, written with a +03:00 offset
+        AssertIds([3], await Ids(new FilterItem("ListedAt", FilterOperator.Equals, "2030-02-01T03:00:00+03:00")));
+    }
+
+    [Fact]
+    public async Task Nested_navigation_paths_translate_to_joins()
+    {
+        AssertIds([1, 3], await Ids(new FilterItem("Category.Name", FilterOperator.Equals, "Tools")));
+        AssertIds([2], await Ids(new FilterItem("Category.Department.Name", FilterOperator.Equals, "Toys")));
+        AssertIds([2], await Ids(new FilterItem("category.department.name", FilterOperator.StartsWith, "To")));
+        AssertIds([1, 3], await Ids(new FilterItem("Category.Department.Id", FilterOperator.In, "1")));
+        // Rows without a category: the LEFT JOIN yields NULL, and NULL <> 'Tools' is true under EF Core's C# null semantics
+        AssertIds([2, 6, 7], await Ids(new FilterItem("Category.Name", FilterOperator.NotEquals, "Tools")));
+    }
+
+    [Fact]
+    public async Task Filter_groups_and_search_term()
+    {
+        var model = new FilterModel
+        {
+            Filters = [new FilterItem("Price", FilterOperator.LessThan, "100")],
+            FilterGroups =
+            [
+                new FilterGroup
+                {
+                    Logic = FilterLogic.Or,
+                    Filters = [new FilterItem("Name", FilterOperator.Equals, "Alpha"), new FilterItem("Stock", FilterOperator.Equals, "0")]
+                }
+            ]
+        };
+        AssertIds([1, 2], await Ids(model));
+
+        AssertIds([1], await Ids(new FilterModel { SearchTerm = "item" }));
+        AssertIds(CaseInsensitiveOnly(1), await Ids(new FilterModel { SearchTerm = "ITEM" }));
+    }
+
+    [Fact]
+    public async Task Paged_filter_with_sorts_from_the_model()
+    {
+        var items = Host().UnitOfWork.GetRepository<Item, int>();
+        var filter = new FilterModel
+        {
+            Filters = [new FilterItem("Price", FilterOperator.GreaterThan, "5")],
+            Sorts = [new SortItem("Price", SortDirection.Descending)]
+        };
+
+        var first = await items.GetPagedWithFilterAsync(filter, 0, 2, cancellationToken: Ct);
+        var second = await items.GetPagedWithFilterAsync(filter, 1, 2, cancellationToken: Ct);
+
+        Assert.Equal(4, first.Count);
+        Assert.Equal(2, first.Pages);
+        Assert.Equal([3, 2], first.Items.Select(i => i.Id));
+        Assert.Equal([1, 7], second.Items.Select(i => i.Id));
+    }
+}
+
+public sealed class PostgresFilterTests(DatabaseServers servers) : FilterScenarios(servers.Postgres);
+
+public sealed class SqlServerFilterTests(DatabaseServers servers) : FilterScenarios(servers.SqlServer);
