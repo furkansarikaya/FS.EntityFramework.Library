@@ -10,9 +10,8 @@ metrics, configured through a fluent API (`AddFSEntityFramework<TContext>()…Bu
 
 | Package (`src/`) | Contents | Dependencies |
 |---|---|---|
-| `FS.EntityFramework.Library` | everything except the below | `Microsoft.EntityFrameworkCore` only |
+| `FS.EntityFramework.Library` | everything including GUID v7 generation, except the below | `Microsoft.EntityFrameworkCore` only |
 | `FS.EntityFramework.Library.AspNetCore` | `UsingHttpContext()` | core + `FrameworkReference Microsoft.AspNetCore.App` |
-| `FS.EntityFramework.Library.GuidV7` | `WithGuidV7()`, `ConfigureAsGuidV7` | core |
 | `FS.EntityFramework.Library.UlidGenerator` | `WithUlid()`, `ConfigureUlidEntities`, `ConfigureAsUlid` | core + `Ulid` |
 
 The package major version tracks the target framework: 11.x targets `net11.0` only (EF Core 11; this line), 10.x
@@ -51,7 +50,7 @@ python3 tests/coverage_report.py TestResults/coverage.cobertura.xml --files --mi
 dotnet test --project tests/FS.EntityFramework.Library.IntegrationTests -c Release
 FSEF_SQLSERVER=skip dotnet test --project tests/FS.EntityFramework.Library.IntegrationTests -c Release   # local only
 
-# packaging (all four packages)
+# packaging (all packages)
 for project in src/*/*.csproj; do dotnet pack "$project" -c Release -o artifacts; done
 ```
 

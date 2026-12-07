@@ -12,7 +12,7 @@ tests never need `Task.Delay`.
 ```csharp
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.FluentConfiguration;
-using FS.EntityFramework.Library.GuidV7.Extensions;
+using FS.EntityFramework.Library.GuidV7.Extensions; // namespace retained in core
 using FS.EntityFramework.Library.UnitOfWorks;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;

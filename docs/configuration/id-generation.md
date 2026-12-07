@@ -1,10 +1,10 @@
 # ID generation
 
-The library can generate primary keys in the application instead of the database: time-ordered GUID v7 or ULID from
-the extension packages, or any generator you write.
+The library can generate primary keys in the application instead of the database: time-ordered GUID v7 from core,
+ULID from its extension package, or any generator you write.
 
 ```csharp
-using FS.EntityFramework.Library.GuidV7.Extensions;      // package FS.EntityFramework.Library.GuidV7
+using FS.EntityFramework.Library.GuidV7.Extensions;      // namespace retained in core
 using FS.EntityFramework.Library.UlidGenerator.Extensions; // package FS.EntityFramework.Library.UlidGenerator
 
 services.AddFSEntityFramework<AppDbContext>()
@@ -38,8 +38,9 @@ Everything is set with convention priority, so your explicit configuration wins:
 interceptor instead. Keys you assign yourself are kept (EF Core only generates for the CLR default value), which
 includes the GUID v7 that the non-generic `AggregateRoot` assigns in its constructor.
 
-Generation uses the registered `TimeProvider`, so a `FakeTimeProvider` gives predictable timestamps in tests. Each
-generated key is counted in `interceptor.idgeneration.generated` when [metrics](metrics.md) are on.
+Generation uses the registered singleton `TimeProvider` (a scoped `TimeProvider` is unsupported because the generator
+is singleton), so a `FakeTimeProvider` gives predictable timestamps in tests. Each generated key is counted in
+`interceptor.idgeneration.generated` when [metrics](metrics.md) are on.
 
 Notes:
 
@@ -69,8 +70,8 @@ modelBuilder.Entity<Parcel>().ConfigureAsGuidV7(p => p.Id);   // ValueGeneratedN
 
 ## ULID
 
-`WithUlid()` registers `UlidGenerator` (`Ulid.NewUlid(timeProvider.GetUtcNow())`) for `Ulid` keys. EF Core cannot map
-`Ulid`, so map it to a string in `OnModelCreating`:
+`WithUlid()` registers `UlidGenerator` (`Ulid.NewUlid(timeProvider.GetUtcNow())`) as a singleton for `Ulid` keys. EF Core
+cannot map `Ulid`, so map it to a string in `OnModelCreating`:
 
 ```csharp
 using FS.EntityFramework.Library.UlidGenerator.EntityFramework;
@@ -88,9 +89,15 @@ your entities are added to the model. Per-property mapping is also available:
 `modelBuilder.Entity<Widget>().ConfigureAsUlid(w => w.Id)`. Both store `Ulid.ToString()`, which sorts by creation time
 on every provider.
 
-Ordering has millisecond precision: keys generated in the same millisecond (or while a `FakeTimeProvider` is not
-advanced) share the timestamp and are ordered randomly among themselves. Advance the fake clock between inserts when a
-test depends on key order. The same holds for GUID v7.
+ULID ordering has millisecond precision: keys generated in the same millisecond share the timestamp and are ordered
+randomly among themselves. GUID v7 is randomly ordered within a millisecond by default. Opt into monotonic generation
+with `.WithGuidV7(new GuidV7Options { Monotonic = true })`. The generator then uses the RFC 9562 section 6.2 method 1
+`rand_a` counter, seeded randomly (0 to 0x7FF) in every new millisecond, so at least 2048 ids per millisecond are
+strictly increasing. After that it moves its timestamp one millisecond ahead without waiting, so the embedded time can
+run ahead of the clock during sustained bursts. If the clock moves backwards the last timestamp is kept. Ordering holds
+per generator instance (one singleton per container), not across processes or containers. On SQL Server
+`uniqueidentifier` does not sort by GUID byte order, so v7 keys are not sequential there (see
+[providers](../providers.md#guid-ordering)).
 
 ## Custom generators
 

@@ -20,7 +20,6 @@
 
     <ItemGroup>
         <ProjectReference Include="..\..\src\FS.EntityFramework.Library\FS.EntityFramework.Library.csproj" />
-        <ProjectReference Include="..\..\src\FS.EntityFramework.Library.GuidV7\FS.EntityFramework.Library.GuidV7.csproj" />
         <ProjectReference Include="..\..\src\FS.EntityFramework.Library.UlidGenerator\FS.EntityFramework.Library.UlidGenerator.csproj" />
         <ProjectReference Include="..\..\src\FS.EntityFramework.Library.AspNetCore\FS.EntityFramework.Library.AspNetCore.csproj" />
     </ItemGroup>

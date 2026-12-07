@@ -184,43 +184,145 @@ public sealed class IdGenerationTests
         Assert.Throws<ArgumentNullException>(() => new UlidGenerator.Generators.UlidGenerator(null!));
     }
 
-#pragma warning disable CS0618 // the obsolete generators and overloads are under test
     [Fact]
-    public void Obsolete_timestamped_generators_use_the_timestamp_function()
+    public void Monotonic_guid_v7_is_strictly_increasing_and_has_valid_bits()
     {
-        var at = new DateTimeOffset(2033, 3, 3, 3, 3, 3, TimeSpan.Zero);
-        IIdGenerator guid = new TimestampedGuidV7Generator(() => at);
-        IIdGenerator ulid = new TimestampedUlidGenerator(() => at);
+        var time = new FakeTimeProvider(TestHost.Start);
+        var generator = new GuidV7Generator(time, monotonic: true);
+        var previous = generator.Generate();
+        Span<byte> bytes = stackalloc byte[16];
 
-        Assert.Equal(typeof(Guid), guid.KeyType);
-        Assert.Equal(typeof(Ulid), ulid.KeyType);
-        Assert.Equal(at.ToUnixTimeMilliseconds(), V7Millis((Guid)guid.Generate()));
-        Assert.Equal(at, ((Ulid)ulid.Generate()).Time);
-        Assert.Throws<ArgumentNullException>(() => new TimestampedGuidV7Generator(null!));
-        Assert.Throws<ArgumentNullException>(() => new TimestampedUlidGenerator(null!));
+        for (var i = 0; i < 10_000; i++)
+        {
+            var current = generator.Generate();
+            Assert.True(string.CompareOrdinal(previous.ToString("N"), current.ToString("N")) < 0);
+            Assert.Equal(7, current.Version);
+            current.TryWriteBytes(bytes, bigEndian: true, out _);
+            Assert.Equal(0b10, bytes[8] >> 6);
+            previous = current;
+        }
     }
 
     [Fact]
-    public async Task Obsolete_timestamp_overloads_register_working_generators()
+    public void Monotonic_guid_v7_seeds_rand_a_below_0x800_and_advances_logical_timestamp_on_overflow()
     {
-        var at = new DateTimeOffset(2033, 3, 3, 3, 3, 3, TimeSpan.Zero);
+        var generator = new GuidV7Generator(new FakeTimeProvider(TestHost.Start), monotonic: true);
+        var first = generator.Generate();
+        Assert.InRange(RandA(first), 0, 0x7FF);
+        Assert.Equal(StartMillis, V7Millis(first));
 
-        using (var host = TestHost.Build(b => b.WithGuidV7(() => at)))
-            Assert.Equal(at.ToUnixTimeMilliseconds(), V7Millis(await AddShipment(host)));
-        using (var host = TestHost.Build(b => b.WithGuidV7(sp => sp.GetRequiredService<TimeProvider>().GetUtcNow().AddDays(1))))
-            Assert.Equal(TestHost.Start.AddDays(1).ToUnixTimeMilliseconds(), V7Millis(await AddShipment(host)));
-        using (var host = TestHost.Build(b => b.WithUlid(() => at)))
-            Assert.Equal(at, await AddGadget(host));
-        using (var host = TestHost.Build(b => b.WithUlid(sp => sp.GetRequiredService<TimeProvider>().GetUtcNow().AddDays(1))))
-            Assert.Equal(TestHost.Start.AddDays(1), await AddGadget(host));
+        // At least 2048 ids fit in the millisecond; the counter then hits 0xFFF and the logical timestamp advances.
+        var previous = first;
+        var current = first;
+        for (var i = 0; i < 0x1000 && V7Millis(current) == StartMillis; i++)
+        {
+            previous = current;
+            current = generator.Generate();
+        }
 
+        Assert.Equal(StartMillis + 1, V7Millis(current));
+        Assert.Equal(0xFFF, RandA(previous));
+        Assert.InRange(RandA(current), 0, 0x7FF);
+        Assert.True(string.CompareOrdinal(previous.ToString("N"), current.ToString("N")) < 0);
+    }
+
+    [Fact]
+    public void Monotonic_guid_v7_keeps_increasing_when_the_clock_moves_backwards()
+    {
+        var time = new SettableTimeProvider(TestHost.Start.AddMilliseconds(50));
+        var generator = new GuidV7Generator(time, monotonic: true);
+        var before = generator.Generate();
+
+        time.Now = TestHost.Start;
+        var after = generator.Generate();
+
+        Assert.True(string.CompareOrdinal(before.ToString("N"), after.ToString("N")) < 0);
+        Assert.Equal(StartMillis + 50, V7Millis(after));
+        Assert.Equal(7, after.Version);
+    }
+
+    [Fact]
+    public void Monotonic_guid_v7_follows_the_clock_when_it_advances()
+    {
+        var time = new FakeTimeProvider(TestHost.Start);
+        var generator = new GuidV7Generator(time, monotonic: true);
+        var first = generator.Generate();
+        time.Advance(TimeSpan.FromMilliseconds(3));
+        var second = generator.Generate();
+
+        Assert.True(string.CompareOrdinal(first.ToString("N"), second.ToString("N")) < 0);
+        Assert.Equal(StartMillis + 3, V7Millis(second));
+    }
+
+    [Fact]
+    public void Monotonic_guid_v7_is_unique_and_valid_under_concurrency()
+    {
+        var generator = new GuidV7Generator(new FakeTimeProvider(TestHost.Start), monotonic: true);
+        var ids = new Guid[8_000];
+
+        Parallel.For(0, ids.Length, i => ids[i] = generator.Generate());
+
+        Assert.Equal(ids.Length, ids.Distinct().Count());
+        Assert.All(ids, id => Assert.Equal(7, id.Version));
+        Assert.All(ids, id =>
+        {
+            Span<byte> bytes = stackalloc byte[16];
+            id.TryWriteBytes(bytes, bigEndian: true, out _);
+            Assert.Equal(0b10, bytes[8] >> 6);
+        });
+    }
+
+    [Fact]
+    public void Guid_v7_default_path_uses_the_injected_time_provider()
+    {
+        var time = new FakeTimeProvider(TestHost.Start);
+        var generator = new GuidV7Generator(time);
+
+        Assert.Equal(StartMillis, V7Millis(generator.Generate()));
+        time.Advance(TimeSpan.FromMilliseconds(17));
+        Assert.Equal(StartMillis + 17, V7Millis(generator.Generate()));
+    }
+
+    [Fact]
+    public void WithGuidV7_registers_a_singleton_generator()
+    {
+        using var host = TestHost.Build(b => b.WithGuidV7());
+        using var scope = host.Services.CreateScope();
+
+        Assert.Same(host.Services.GetRequiredService<IIdGenerator<Guid>>(),
+            scope.ServiceProvider.GetRequiredService<IIdGenerator<Guid>>());
+    }
+
+    [Fact]
+    public void WithGuidV7_options_object_carries_monotonic_into_the_container()
+    {
+        using var host = TestHost.Build(b => b.WithGuidV7(new GuidV7Options { Monotonic = true }));
+        var generator = host.Services.GetRequiredService<IIdGenerator<Guid>>();
+
+        // The clock does not advance: only the monotonic counter keeps these ordered.
+        var ids = Enumerable.Range(0, 200).Select(_ => generator.Generate()).ToArray();
+
+        for (var i = 1; i < ids.Length; i++)
+            Assert.True(string.CompareOrdinal(ids[i - 1].ToString("N"), ids[i].ToString("N")) < 0);
+    }
+
+    [Fact]
+    public void WithGuidV7_rejects_null_options()
+    {
         var builder = new ServiceCollection().AddFSEntityFramework<TestDbContext>();
-        Assert.Throws<ArgumentNullException>(() => builder.WithGuidV7((Func<DateTimeOffset>)null!));
-        Assert.Throws<ArgumentNullException>(() => builder.WithGuidV7((Func<IServiceProvider, DateTimeOffset>)null!));
-        Assert.Throws<ArgumentNullException>(() => builder.WithUlid((Func<DateTimeOffset>)null!));
-        Assert.Throws<ArgumentNullException>(() => builder.WithUlid((Func<IServiceProvider, DateTimeOffset>)null!));
+
+        Assert.Throws<ArgumentNullException>(() => builder.WithGuidV7((GuidV7Options)null!));
     }
-#pragma warning restore CS0618
+
+    [Fact]
+    public void WithUlid_registers_singleton_generator()
+    {
+        using var host = TestHost.Build(b => b.WithUlid());
+        using var scope = host.Services.CreateScope();
+
+        Assert.Same(host.Services.GetRequiredService<IIdGenerator<Ulid>>(),
+            scope.ServiceProvider.GetRequiredService<IIdGenerator<Ulid>>());
+    }
 
     private static async Task<Guid> AddShipment(TestHarness host)
     {
@@ -230,12 +332,18 @@ public sealed class IdGenerationTests
         return shipment.Id;
     }
 
-    private static async Task<DateTimeOffset> AddGadget(TestHarness host)
+    private static int RandA(Guid id)
     {
-        var gadget = new Gadget { Name = "g" };
-        host.Db.Gadgets.Add(gadget);
-        await host.Db.SaveChangesAsync(Ct);
-        return gadget.Id.Time;
+        Span<byte> bytes = stackalloc byte[16];
+        id.TryWriteBytes(bytes, bigEndian: true, out _);
+        return ((bytes[6] & 0x0F) << 8) | bytes[7];
+    }
+
+    private sealed class SettableTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     [Fact]

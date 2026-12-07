@@ -62,7 +62,9 @@ When comparing values read back in tests, round to the provider's precision (mic
 
 Do not rely on `ORDER BY Id` for creation order on SQL Server; sort by `CreatedAt` or another timestamp. ULID keys are
 stored as 26-character strings (`character varying(26)` / `nvarchar(26)`) and sort by creation time on both servers,
-to the millisecond: keys from the same millisecond are in random order among themselves (GUID v7 too).
+to the millisecond: keys from the same millisecond are in random order among themselves (GUID v7 too, unless
+`WithGuidV7(new GuidV7Options { Monotonic = true })` is used, which orders them per generator instance; on SQL Server
+that still does not make `ORDER BY` follow creation time).
 
 ## Other provider behavior verified by the integration suite
 

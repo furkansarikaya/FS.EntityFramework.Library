@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 namespace FS.EntityFramework.Library.IntegrationTests.Scenarios;
 
 /// <summary>
-/// Guid v7 keys (GuidV7 package) and Ulid keys stored as strings (UlidGenerator package) on real columns.
+/// Guid v7 keys (core package) and Ulid keys stored as strings (UlidGenerator package) on real columns.
 /// <para>
 /// Ordering (documented provider difference): PostgreSQL <c>uuid</c> compares bytes in RFC 4122 order, so ORDER BY a
 /// Guid v7 key follows creation time. SQL Server <c>uniqueidentifier</c> compares bytes 10-15 first, which in a v7 Guid

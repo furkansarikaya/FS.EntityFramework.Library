@@ -8,13 +8,16 @@ All notable changes to FS.EntityFramework.Library are documented here. The forma
 Targets `net11.0` and EF Core 11 only. Projects on .NET 10 keep using the 10.x packages. Every breaking change below
 has a step in the [upgrade guide](docs/migration/upgrading.md).
 
-All four packages are released together as 11.0.0:
+All packages are released together as 11.0.0. Maintainer note: after publishing, deprecate
+`FS.EntityFramework.Library.GuidV7` on nuget.org (legacy/other, "merged into FS.EntityFramework.Library 11.0.0") and
+publish no further versions of it.
+
+Packages:
 
 | Package | Notes |
 |---|---|
 | `FS.EntityFramework.Library` | Core. Depends only on `Microsoft.EntityFrameworkCore` 11.0.0 (provider agnostic). |
 | `FS.EntityFramework.Library.AspNetCore` | **New.** Hosts `UsingHttpContext()`, moved out of the core package. |
-| `FS.EntityFramework.Library.GuidV7` | Depends on core 11.0.0. |
 | `FS.EntityFramework.Library.UlidGenerator` | Depends on core 11.0.0 and `Ulid` 1.4.1. |
 
 ### Breaking changes
@@ -154,6 +157,16 @@ All four packages are released together as 11.0.0:
   option.
 - **Binary compatibility.** Constructors gained a trailing optional `TimeProvider? timeProvider = null`
   (`AuditInterceptor`, `BaseRepository<TEntity, TKey>`). Recompile against 11.0.0; source is unchanged.
+- **GUID v7 is part of the core package; the `FS.EntityFramework.Library.GuidV7` package is gone.** Before: a separate
+  NuGet package with `WithGuidV7()`, `WithGuidV7(Func<DateTimeOffset>)`, `WithGuidV7(Func<IServiceProvider, DateTimeOffset>)`,
+  `TimestampedGuidV7Generator`, and in `FS.EntityFramework.Library.UlidGenerator` `WithUlid(Func<DateTimeOffset>)`,
+  `WithUlid(Func<IServiceProvider, DateTimeOffset>)` and `TimestampedUlidGenerator` (none of them obsolete in 10.x). Now:
+  `WithGuidV7()`, `WithGuidV7(GuidV7Options)`, `ConfigureAsGuidV7` and `GuidV7Generator` ship in core with unchanged
+  namespaces; the `Func` overloads and timestamped generators are removed (compile errors, not silent rebinding).
+  Migration: `dotnet remove package FS.EntityFramework.Library.GuidV7` (keeping it causes CS0433 duplicate types),
+  register a singleton `TimeProvider` and call `WithGuidV7()` / `WithUlid()`. Generators are singletons now (a scoped
+  `TimeProvider` is unsupported). New opt-in `WithGuidV7(new GuidV7Options { Monotonic = true })` for strictly
+  increasing ids per generator instance.
 
 ### Added
 
@@ -230,26 +243,28 @@ All four packages are released together as 11.0.0:
   container hands out a context.
 - `IdGeneratorValueGenerator` throws `InvalidOperationException` naming the entity, key type and fix when no
   `IIdGenerator<TKey>` can be resolved (before: a random v4 Guid or the default value).
-- Every public and protected member of the four packages has XML documentation (the packages ship it for
+- Every public and protected member of the packages has XML documentation (the packages ship it for
   IntelliSense); CS1591 is no longer suppressed, so an undocumented public member fails the CI build.
 - Static caches keyed by `Type` use `ConditionalWeakTable` (collectible assemblies can unload); `UnitOfWork` uses
   `System.Threading.Lock`.
-- `FS.EntityFramework.Library.GuidV7` and `.UlidGenerator` always build against the core project of the same version
+- `FS.EntityFramework.Library.UlidGenerator` always builds against the core project of the same version
   (Release builds used to pin core 10.0.5 and with it an older EF Core).
 - `UnitOfWork.GetRepository<TRepository>()`: the AppDomain-wide repository type scan for the error message runs only in
   DEBUG builds of the library.
 - Domain events are dispatched in `SavingChanges`, before the rows are written and inside the current transaction
   (unchanged; now documented). The default dispatcher isolates handler exceptions (counted in
   `events.handler.errors`), so a failing handler does not prevent the save.
+- GUID v7 generation moved into the core package; `GuidV7Generator` takes a `TimeProvider` and an optional monotonic mode
+  (`GuidV7Options.Monotonic`, RFC 9562 method 1: random 11-bit seed per millisecond, at least 2048 ids per millisecond,
+  then the logical timestamp moves one millisecond ahead without waiting; ordering is per generator instance).
+  Default generation is `Guid.CreateVersion7(TimeProvider.GetUtcNow())`.
+- GUID v7 and ULID generators are registered as singletons; a scoped `TimeProvider` is unsupported.
 
 ### Deprecated
 
 - `IAuditConfigurationBuilder.UsingUserProvider(getCurrentUser, getCurrentTime)` and
   `AddGenericUnitOfWorkWithAudit<TContext>(services, getCurrentUser, getCurrentTime)`: register a `TimeProvider` instead.
   Calls with one argument bind to the new overloads without a warning.
-- `WithGuidV7(Func<DateTimeOffset>)`, `WithGuidV7(Func<IServiceProvider, DateTimeOffset>)`, `TimestampedGuidV7Generator`,
-  `WithUlid(Func<DateTimeOffset>)`, `WithUlid(Func<IServiceProvider, DateTimeOffset>)`, `TimestampedUlidGenerator`:
-  register a `TimeProvider` and call `WithGuidV7()` / `WithUlid()`.
 
 ### Fixed
 
@@ -366,6 +381,8 @@ SQL Server) and covered by a regression test:
 
 ### Removed
 
+- The `FS.EntityFramework.Library.GuidV7` package (merged into core), `TimestampedGuidV7Generator`,
+  `TimestampedUlidGenerator` and the `WithGuidV7(Func...)` / `WithUlid(Func...)` overloads (see Breaking changes).
 - The `net10.0` target. 10.x stays available on nuget.org; the `release/10.x` branch receives security fixes only.
 - `IAuditConfigurationBuilder.UsingHttpContext(string)` from the core package (now an extension method in
   `FS.EntityFramework.Library.AspNetCore`).

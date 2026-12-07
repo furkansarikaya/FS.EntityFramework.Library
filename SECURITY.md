@@ -36,7 +36,7 @@ Please give us a reasonable time to release a fix before disclosing the issue pu
 
 ## Scope
 
-In scope: the `FS.EntityFramework.Library`, `FS.EntityFramework.Library.GuidV7`, `FS.EntityFramework.Library.UlidGenerator`
+In scope: the `FS.EntityFramework.Library`, `FS.EntityFramework.Library.UlidGenerator`
 and `FS.EntityFramework.Library.AspNetCore` NuGet packages and the code in this repository (for example filter
 expression handling, soft-delete / audit interceptors and repository query construction).
 
