@@ -66,6 +66,11 @@ to the millisecond: keys from the same millisecond are in random order among the
 `WithGuidV7(new GuidV7Options { Monotonic = true })` is used, which orders them per generator instance; on SQL Server
 that still does not make `ORDER BY` follow creation time).
 
+The [transactional outbox](configuration/outbox.md) therefore orders messages by `OccurredAt`, which it keeps strictly
+increasing (whole microseconds) per process, and uses the GUID only as a tie-break; the integration suite checks that
+the write order is kept on both servers. Across processes the order follows the servers' clocks, so clock skew can
+reorder messages written by different machines.
+
 ## Other provider behavior verified by the integration suite
 
 - **Named query filters** (`"FS.SoftDelete"` plus an application `"Tenant"` filter) combine on both servers;

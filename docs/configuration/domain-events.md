@@ -28,8 +28,11 @@ public class Order : AggregateRoot<Guid>
 }
 ```
 
-`DomainEvent` sets `OccurredOn` (UTC) and `EventId`, a GUID v7 whose timestamp is `OccurredOn`. The parameterless
-constructor uses `TimeProvider.System`; pass the time explicitly for deterministic events:
+`DomainEvent` sets `OccurredOn` (UTC) and `EventId`, a GUID v7 whose timestamp is `OccurredOn`. Both have public
+`init` accessors (for deserialization): an `OccurredOn` set that way is normalized to UTC (`Local` converted,
+`Unspecified` treated as UTC), and an `EventId` set by the application (an id from elsewhere, for idempotency) is kept
+as is and need not embed `OccurredOn`. The parameterless constructor uses `TimeProvider.System`; pass the time
+explicitly for deterministic events:
 
 ```csharp
 public sealed class OrderShipped(Guid orderId, DateTime shippedAt) : DomainEvent(shippedAt)
@@ -93,7 +96,9 @@ The default `DomainEventDispatcher` dispatches events one after another in the o
 one event run concurrently. It resolves handlers from the scope that resolved the context. **It isolates handler
 failures**: an exception from one handler is logged as an error through `ILogger<DomainEventDispatcher>` (with the
 exception the handler threw), counted in `fs.efcore.domain_event.handler.errors` (with [metrics](metrics.md) on), and does not stop
-the other handlers or the save. If you need a failing handler to abort the save, write a custom
+the other handlers or the save. A handler that cannot be resolved (its constructor or a dependency throws) is
+isolated the same way (logged, counted, the save goes on); since the container resolves the handlers of an event
+together, all handlers of that event are skipped for that dispatch. If you need a failing handler to abort the save, write a custom
 dispatcher that rethrows (`UsingCustomDispatcher<T>()`).
 
 Contexts that no DI scope resolved (created by `IDbContextFactory<TContext>`, with `new` from container options, or
@@ -103,8 +108,10 @@ instances of scoped services, including a different `DbContext`: entities it add
 save explicitly. (10.x dispatched no events at all for these contexts.)
 
 Because dispatch happens before the database write, a handler must not assume the save succeeded. For work that must
-only happen after a commit (sending e-mail, publishing to a broker), record an outbox entry in the handler, or publish
-from your own code after `SaveChangesAsync` returns.
+only happen after a commit (sending e-mail, publishing to a broker), raise an `IIntegrationEvent` and let the
+[transactional outbox](outbox.md) write it in the same transaction and publish it afterwards, or publish from your own
+code after `SaveChangesAsync` returns. An integration event is a domain event too: its handlers still run during the
+save.
 
 ## Synchronous `SaveChanges()`
 

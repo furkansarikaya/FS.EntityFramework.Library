@@ -1,5 +1,6 @@
 using FS.EntityFramework.Library.FluentConfiguration;
 using FS.EntityFramework.Library.Infrastructure;
+using FS.EntityFramework.Library.Outbox;
 using FS.EntityFramework.Library.ValueGeneration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -11,7 +12,8 @@ namespace FS.EntityFramework.Library.Interceptors;
 /// <summary>
 /// Stateless bridge that <c>Build()</c> adds once to the context options. On every call it resolves the library's
 /// interceptors (<see cref="AuditInterceptor"/>, <see cref="SoftDeleteInterceptor"/>,
-/// <see cref="DomainEventInterceptor"/>, <see cref="IdGenerationInterceptor"/>, including registered subclasses) and
+/// <see cref="DomainEventInterceptor"/>, <see cref="IdGenerationInterceptor"/>, including registered subclasses), the
+/// outbox writer (<c>WithOutbox()</c>) and
 /// the scoped or transient interceptors registered with <c>WithInterceptor&lt;T&gt;()</c>, and forwards every
 /// <see cref="ISaveChangesInterceptor"/> member to them. One instance can therefore live in pooled or singleton
 /// options without capturing scoped services.
@@ -26,11 +28,13 @@ namespace FS.EntityFramework.Library.Interceptors;
 /// <para>
 /// Order: the synchronous <c>SaveChanges()</c> runs the domain event interceptor first, so when synchronous dispatch
 /// is refused the library has changed nothing (no audit values, no soft delete conversion); then audit, soft delete,
-/// aggregate versions (<c>WithOptimisticConcurrency()</c>), ID generation. The asynchronous save runs audit, soft
-/// delete, domain events, aggregate versions, ID generation. With <c>WithMultiTenancy()</c> the tenant write guard
-/// (<see cref="TenantWriteGuard"/>) runs right after audit and once more after ID generation (before the change history,
-/// so a rejected save records no trail rows), so entities that domain
-/// event handlers add or change are stamped and checked too. Versions come after soft delete (a soft delete is a write)
+/// outbox write, aggregate versions (<c>WithOptimisticConcurrency()</c>), ID generation. The asynchronous save runs
+/// audit, soft delete, domain events, outbox write, aggregate versions, ID generation. The outbox also captures the
+/// pending integration events just before the domain events (which clear them): the asynchronous save adds their rows
+/// there, the synchronous one only serializes them (nothing changes before its guard) and adds them in the write. With
+/// <c>WithMultiTenancy()</c> the tenant write guard (<see cref="TenantWriteGuard"/>) runs right after audit and once
+/// more after ID generation (before the change history, so a rejected save records no trail rows), so entities that
+/// domain event handlers add or change are stamped and checked too. Versions come after soft delete (a soft delete is a write)
 /// and after event handlers (aggregates they change are written too). The other members are forwarded in the
 /// asynchronous order. The <c>WithOptimisticConcurrency()</c> conflict translation is not part of the bridge: it is
 /// <see cref="ConcurrencyTranslationInterceptor"/>, added after the singleton <c>WithInterceptor&lt;T&gt;()</c>
@@ -66,15 +70,21 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
         var audit = services.Get<AuditInterceptor>();
         var softDelete = services.Get<SoftDeleteInterceptor>();
         var events = services.Get<DomainEventInterceptor>();
+        var outbox = services.Get<OutboxWriter>() is { } writer ? new OutboxSaveSteps(writer, synchronousSaving) : null;
         var ids = services.Get<IdGenerationInterceptor>();
         var versions = FindConcurrency(context) is { IncrementVersionOnModify: true } ? AggregateVersionInterceptor.Instance : null;
         var tenant = services.Get<TenantOptions>() != null ? new TenantWriteGuard(services.Services) : null;
 
+        // The outbox captures the pending integration events before the event interceptor clears them (async: adds
+        // their rows; sync: only serializes, the events guard must find nothing changed) and writes the rest after it
+        if (synchronousSaving && outbox != null) list.Add(outbox.Capture);
         if (synchronousSaving && events != null) list.Add(events);
         if (audit != null) list.Add(audit);
         if (tenant != null) list.Add(tenant);
         if (softDelete != null) list.Add(softDelete);
+        if (!synchronousSaving && outbox != null) list.Add(outbox.Capture);
         if (!synchronousSaving && events != null) list.Add(events);
+        if (outbox != null) list.Add(outbox.Write);
         if (versions != null) list.Add(versions);
         if (ids != null) list.Add(ids);
 

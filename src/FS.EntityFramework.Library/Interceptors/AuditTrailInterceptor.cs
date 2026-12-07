@@ -187,6 +187,7 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
         {
             if (entry.State is not (EntityState.Added or EntityState.Modified or EntityState.Deleted)) continue;
             if (entry.Metadata.ClrType == typeof(AuditTrailEntry)) continue;
+            if (entry.Metadata.ClrType == typeof(Outbox.OutboxMessage)) continue; // infrastructure: written, claimed, completed
 
             var root = entry;
             NamePath? path = null;

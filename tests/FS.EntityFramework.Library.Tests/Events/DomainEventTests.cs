@@ -94,6 +94,50 @@ public sealed class DomainEventTests
     }
 
     [Fact]
+    public async Task A_handler_that_cannot_be_resolved_is_isolated_like_a_failing_handler()
+    {
+        // Regression: GetServices ran outside the isolation, so a throwing handler constructor failed the save
+        var logs = new LogCapture();
+        using var host = TestHost.Build(b => b.WithDomainEvents().UsingDefaultDispatcher().Complete(),
+            services: s => s.AddSingleton<ILoggerProvider>(logs)
+                .AddScoped<IDomainEventHandler<OrderPlaced>>(_ => throw new InvalidOperationException("handler constructor failed")));
+        var order = new Order { Number = "E-R" };
+        order.Place();
+
+        host.Db.Orders.Add(order);
+        await host.Db.SaveChangesAsync(Ct);
+
+        var error = Assert.Single(logs.Errors<DomainEventDispatcher>());
+        Assert.Equal("handler constructor failed", error.Exception!.GetBaseException().Message);
+        Assert.Equal(1, await host.FreshContext().Orders.CountAsync(Ct));
+    }
+
+    [Fact]
+    public async Task A_handler_that_cannot_be_resolved_skips_the_handlers_of_that_event_and_is_counted()
+    {
+        // Isolation policy: the container resolves an event's handlers together; a throwing constructor skips them
+        // (logged, counted in handler.errors) and the save goes on
+        var logs = new LogCapture();
+        using var host = TestHost.Build(b => b.WithMetrics().WithDomainEvents().UsingDefaultDispatcher()
+                .WithHandler<OrderPlaced, OrderPlacedHandler>()
+                .Complete(),
+            services: s => s.AddSingleton<ILoggerProvider>(logs)
+                .AddScoped<IDomainEventHandler<OrderPlaced>>(_ => throw new InvalidOperationException("handler constructor failed")));
+        using var metrics = new MetricsCollector(host.Root.GetRequiredService<FS.EntityFramework.Library.Diagnostics.FSEntityFrameworkMetrics>());
+        var order = new Order { Number = "E-R2" };
+        order.Place();
+
+        host.Db.Orders.Add(order);
+        await host.Db.SaveChangesAsync(Ct);
+
+        Assert.Equal("handler constructor failed", Assert.Single(logs.Errors<DomainEventDispatcher>()).Exception!.GetBaseException().Message);
+        Assert.Empty(host.Events.Entries); // the resolvable handler of the same event is skipped too
+        Assert.Equal(1, metrics.Sum("fs.efcore.domain_event.handler.errors",
+            ("fs.efcore.handler.type", typeof(IDomainEventHandler<OrderPlaced>).FullName)));
+        Assert.Equal(1, await host.FreshContext().Orders.CountAsync(Ct));
+    }
+
+    [Fact]
     public async Task Handler_failures_are_logged_as_errors_with_the_exception_the_handler_threw()
     {
         // Regression: failures went to Debug.WriteLine only (invisible in Release), and a synchronous throw reached the

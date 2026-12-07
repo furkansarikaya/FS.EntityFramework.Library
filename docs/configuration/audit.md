@@ -142,7 +142,7 @@ Indexes: (`EntityType`, `EntityKey`) and `At`.
   entities whose keys differ only in masked properties then have the same `EntityKey`, so they can no longer be told
   apart or linked to their entity.
 - `[AuditIgnore]` is found on overridden properties (declared on the base property), fields and complex properties.
-- An update that changes only left-out properties produces no entry. `AuditTrailEntry` rows are never recorded.
+- An update that changes only left-out properties produces no entry. `AuditTrailEntry` rows and [outbox](outbox.md) `OutboxMessage` rows are never recorded.
 - `UserId`, `At` and `CorrelationId` are read once per save: every entry of a save has the same values.
 
 | Option | Effect |

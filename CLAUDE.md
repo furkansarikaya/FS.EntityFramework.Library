@@ -83,14 +83,15 @@ Merge into `main` before tagging: README.md and the package release notes link t
   `RemoveDbContext<T>(removeConfigurationOnly: true)` after `Build()`.
 
 **Interceptors (`Interceptors/`).** One bridge, `ScopedSaveChangesInterceptor`, is added to the options and calls the
-scoped audit, soft delete, domain-event, aggregate-version, ID-generation and audit-trail logic, then the
+scoped audit, soft delete, domain-event, outbox, aggregate-version, ID-generation and audit-trail logic, then the
 scoped/transient `WithInterceptor<T>()` save interceptors. Order: interceptors from the options action → the bridge →
 singleton `WithInterceptor<T>()` interceptors → `ConcurrencyTranslationInterceptor` (`WithOptimisticConcurrency()`) →
-interceptors added in `OnConfiguring`. Inside the bridge, async is audit → tenant guard → soft delete → events →
-versions → ids → tenant guard → audit trail → app; sync is the events guard first (it throws for pending events with
-handlers before anything is modified) → audit → tenant guard → soft delete → versions → ids → tenant guard → audit
-trail → app. The tenant guard (`WithMultiTenancy()`) runs twice so entities added by event handlers are stamped and
-checked, and before the trail so a rejected save produces no trail rows.
+interceptors added in `OnConfiguring`. Inside the bridge, async is audit → tenant guard → soft delete → outbox capture
+→ events → outbox write → versions → ids → tenant guard → audit trail → app; sync is outbox prepare (serializes only)
+→ the events guard (it throws for pending events with handlers before anything is modified) → audit → tenant guard →
+soft delete → outbox write → versions → ids → tenant guard → audit trail → app. The tenant guard
+(`WithMultiTenancy()`) runs twice so entities added by event handlers are stamped and checked, and before the trail so
+a rejected save produces no trail rows.
 
 **Change history (`Interceptors/AuditTrailInterceptor.cs`, `Audit/`).** Opt-in (`WithAudit().WithChangeHistory()`).
 Captures in `SavingChanges` after the other bridge steps (it sees stamps, soft delete/restore, versions, generated
@@ -119,6 +120,23 @@ tenant (ordinal); written `TenantId`s must be valid even under `BypassTenantChec
 tenant comparisons. `Build()` throws without a tenant source. `AuditTrailEntry` is an
 `ITenantEntity`: the trail sets its `TenantId` (entity's, else current) and the convention filters it. EF Core 11 compiled models
 reject query filters.
+
+**Transactional outbox (`Outbox/`).** Opt-in `WithOutbox()` + `modelBuilder.ApplyOutbox()` (table name via the
+`Relational:TableName`/`Relational:Schema` annotations, no relational reference). `IIntegrationEvent : IDomainEvent`.
+`OutboxWriter` (scoped) runs as bridge steps: capture (before the event interceptor, which clears events and may
+throw; async adds the rows, sync only serializes so the guard finds nothing changed), write (after it) adds the
+prepared rows and those of handler-raised events, complete (`SavedChanges`) removes saved events from their entities.
+Written events are remembered per context (CWT: event → row + source entity; reset on pool return); an event whose
+row is still tracked is never written twice, one whose row left the tracker is written again, and an unsaved row whose
+source entity is Detached is detached at the next save (no phantom message; a Deleted source keeps its row).
+Everything is serialized before anything changes. `WithOutbox()` is RUC/RDC-annotated unconditionally (JsonTypeInfo;
+reflection resolver unless the options carry one). `DomainEventInterceptor` is unchanged. Type keys only
+(`RegisterType<T>(key)`/`IOutboxTypeResolver`). `OccurredAt` is µs-truncated and strictly increasing per
+`TimeProvider` (CWT state), so ordering never relies on GUID order (SQL Server). `OutboxProcessor<TContext>`
+(singleton, scope per run) claims with a fresh `LockId` concurrency token + `LockedUntil` lease (`ClaimCount++`,
+counts towards `MaxAttempts`); completion/failure keep `LockId` (no ABA); failures set `LockedUntil` to the retry time
+(`RetryDelay`, clamped to 0..1 day, default on throw); conflicts are skipped (`lease_lost` metric). `RequeueDeadLetteredAsync` (ExecuteUpdate) and
+`PurgeProcessedAsync` (ExecuteDelete). At least once; no hosting dependency.
 
 **Soft delete.** The query filter is a named filter `"FS.SoftDelete"` (`SoftDeleteQueryFilter.Name`), applied by
 `modelBuilder.ApplySoftDeleteQueryFilters()` or `FSDbContext` + `WithSoftDelete()`. Bypasses (`IncludeDeleted`,

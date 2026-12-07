@@ -246,6 +246,30 @@ Packages:
   `context.BypassTenantChecks()` and `query.IgnoreTenantFilter()` are the explicit escapes, and a written `TenantId`
   must be a valid identifier under the bypass too. `AuditTrailEntry` is an `ITenantEntity` (new `TenantId` column): change history rows carry the
   tenant and are filtered by it. See [multi-tenancy](docs/configuration/multi-tenancy.md).
+- **Transactional outbox** (opt-in): `WithOutbox(o => o.RegisterType<TEvent>("stable.key"))` and
+  `modelBuilder.ApplyOutbox(table, schema)`. Events that implement the new `IIntegrationEvent` (an `IDomainEvent`,
+  raised with `RaiseDomainEvent`) are serialized (System.Text.Json, stable type keys, never assembly-qualified names)
+  into `OutboxMessage` rows in the same `SaveChanges` and transaction as the business data, sync and async; with
+  `WithDomainEvents()` their in-process handlers still run, and integration events raised by handlers during the
+  dispatch are written in the same save. `OutboxProcessor<TContext>` (singleton) publishes pending messages through
+  the application's `IOutboxPublisher`, oldest first, with a provider-agnostic optimistic claim (`LockId` concurrency
+  token + `LockedUntil` lease), retries with backoff (`OutboxOptions.RetryDelay`, default `min(2^n s, 5 min)`;
+  `LockedUntil` means "not available before"), `MaxAttempts` dead-lettering counting failed publishes and claims
+  without a recorded result (`ClaimCount`; unknown type keys and unreadable payloads at once), a `LastError` without
+  stack trace cut to 2000 characters, `RequeueDeadLetteredAsync(filter)` (`ExecuteUpdateAsync`) and
+  `PurgeProcessedAsync(olderThan)` (`ExecuteDeleteAsync`). Rows are added before the domain event dispatch, so a
+  dispatcher that throws cannot lose them; a refused synchronous save adds none; an unsaved row whose entity left
+  the change tracker is detached, so no message is saved without its business data. `WithOutbox()` is annotated
+  `[RequiresUnreferencedCode]`/`[RequiresDynamicCode]` (unconditionally; with a source-generated `TypeInfoResolver`
+  suppress IL2026/IL3050 at the call, see the outbox docs). Delivery is at least once. Metrics `fs.efcore.outbox.messages` and
+  `fs.efcore.outbox.publish.duration`, activity `fs.efcore.outbox.publish`. No hosting dependency: schedule the
+  processor yourself. See [transactional outbox](docs/configuration/outbox.md).
+- `DomainEvent.EventId` and `OccurredOn` have public `init` accessors: System.Text.Json deserialization (reflection
+  and source-generated contexts) restores them instead of re-creating them in the constructor. `OccurredOn` set
+  through `init` is normalized to UTC; an `EventId` set by the application is kept as is.
+- `DomainEventDispatcher` isolates a handler that cannot be resolved (its constructor or a dependency throws) like a
+  handler that throws: logged, counted in `fs.efcore.domain_event.handler.errors`, the save goes on; the
+  container resolves an event's handlers together, so that event's handlers are skipped for that dispatch.
 - Opt-in tracing: `WithTracing()` and `FSEntityFrameworkTracing.ActivitySource` (`FS.EntityFramework.Library`).
   Activities for repository operations, unit of work saves and transactions, and each domain event dispatch, with
   `Error` status and `error.type` on failures and the soft delete count on the save; none are created while nobody

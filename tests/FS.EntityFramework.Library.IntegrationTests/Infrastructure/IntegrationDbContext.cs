@@ -1,5 +1,6 @@
 using FS.EntityFramework.Library.Extensions;
 using FS.EntityFramework.Library.GuidV7.EntityFramework;
+using FS.EntityFramework.Library.Outbox;
 using FS.EntityFramework.Library.UlidGenerator.EntityFramework;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -35,6 +36,7 @@ public class IntegrationDbContext(DbContextOptions<IntegrationDbContext> options
     public DbSet<Bookmark> Bookmarks => Set<Bookmark>();
     public DbSet<Shift> Shifts => Set<Shift>();
     public DbSet<Account> Accounts => Set<Account>();
+    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -105,6 +107,7 @@ public class IntegrationDbContext(DbContextOptions<IntegrationDbContext> options
         modelBuilder.ApplyTenantQueryFilters(this);
         modelBuilder.ApplySoftDeleteQueryFilters();
         modelBuilder.ApplyAuditTrail();
+        modelBuilder.ApplyOutbox();
     }
 
     /// <summary>

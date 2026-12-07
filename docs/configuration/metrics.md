@@ -37,6 +37,8 @@ name of the exception type) on failures.
 | `fs.efcore.domain_event.dispatches` | counter | `{event}` | `fs.efcore.event.type` | `DomainEventDispatcher` |
 | `fs.efcore.domain_event.handler.errors` | counter | `{error}` | `fs.efcore.event.type`, `fs.efcore.handler.type` | `DomainEventDispatcher` |
 | `fs.efcore.domain_event.dispatch.duration` | histogram | `s` | `fs.efcore.event.type` | `DomainEventDispatcher` |
+| `fs.efcore.outbox.messages` | counter | `{message}` | `fs.efcore.outbox.outcome` (`published`/`failed`/`dead_lettered`/`lease_lost`), `fs.efcore.outbox.message.type` | `OutboxProcessor<TContext>`: the result of each claimed message |
+| `fs.efcore.outbox.publish.duration` | histogram | `s` | `fs.efcore.outbox.message.type`, `error.type` (failed or cancelled publishes only) | `OutboxProcessor<TContext>`: each `IOutboxPublisher.PublishAsync` call |
 
 `fs.efcore.operation` values (lower_snake_case): `add`, `update`, `delete`, `hard_delete`, `restore`, `bulk_insert`,
 `bulk_update`, `bulk_delete`, `save_changes`, `get`, `get_by_id`, `get_all`, `get_with_includes`,
@@ -49,6 +51,7 @@ method they mirror.
 
 Type attributes (`error.type`, `fs.efcore.event.type`, `fs.efcore.handler.type`, `fs.efcore.key.type`,
 `fs.efcore.entity.type`) always hold the full type name, for example `MyApp.Orders.OrderPlaced` or `System.Guid`.
+`fs.efcore.outbox.message.type` is the registered outbox type key (for example `orders.placed.v1`), not a CLR name.
 
 Every repository operation records one count and one duration, and one error when it throws. A call that another
 repository operation makes itself is part of that operation and is not counted again: `AddAsync(saveChanges: true)` is
@@ -91,6 +94,7 @@ creates the source up front to make that unlikely, but matching by name is alway
 | `fs.efcore.unit_of_work.save_changes` | | `UnitOfWork.SaveChangesAsync` |
 | `fs.efcore.unit_of_work.transaction.begin` / `.commit` / `.rollback` | `fs.efcore.transaction.operation` | `UnitOfWork` transaction methods |
 | `fs.efcore.domain_event.dispatch` | `fs.efcore.event.type`, `fs.efcore.handler.count` | `DomainEventDispatcher`, one per event |
+| `fs.efcore.outbox.publish` | `fs.efcore.outbox.message.type`, `fs.efcore.outbox.message.id` | `OutboxProcessor<TContext>`, one per publish attempt |
 
 A failed operation sets the activity status to `Error` and adds `error.type` (the full name of the exception type); the
 exception message is not copied into the trace, as it can carry data. A domain event dispatch is an error when one of

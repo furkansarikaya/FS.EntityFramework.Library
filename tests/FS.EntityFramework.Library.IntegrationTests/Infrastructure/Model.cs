@@ -110,6 +110,9 @@ public class Order : AggregateRoot
 
     public void Place() => RaiseDomainEvent(new OrderPlaced(Id, Number));
 
+    /// <summary>Raises an integration event (outbox scenarios).</summary>
+    public void Ship(int sequence) => RaiseDomainEvent(new OrderShipped(Id, Number, sequence));
+
     public void AddLine(int itemId, int quantity)
     {
         Lines.Add(new OrderLine { ItemId = itemId, Quantity = quantity });
@@ -164,6 +167,14 @@ public sealed class OrderPlaced(Guid orderId, string number) : DomainEvent
 {
     public Guid OrderId { get; } = orderId;
     public string Number { get; } = number;
+}
+
+/// <summary>Integration event: written to the outbox with <c>WithOutbox()</c>.</summary>
+public sealed class OrderShipped(Guid orderId, string number, int sequence) : DomainEvent, FS.EntityFramework.Library.Outbox.IIntegrationEvent
+{
+    public Guid OrderId { get; } = orderId;
+    public string Number { get; } = number;
+    public int Sequence { get; } = sequence;
 }
 
 public sealed class OrderLineAdded(Guid orderId, int itemId, int quantity) : DomainEvent

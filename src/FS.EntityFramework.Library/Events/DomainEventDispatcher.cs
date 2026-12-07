@@ -64,7 +64,22 @@ public class DomainEventDispatcher : IDomainEventDispatcher
         RepositoryOperationScope.Active = false;
 
         var invoker = Invokers.GetValue(domainEventType, static type => new Invoker(type));
-        var handlers = _serviceProvider.GetServices(invoker.HandlerType);
+        object?[] handlers;
+        try
+        {
+            handlers = _serviceProvider.GetServices(invoker.HandlerType).ToArray();
+        }
+        catch (Exception ex)
+        {
+            // A handler that cannot be resolved (constructor throws, missing dependency) is a handler failure:
+            // isolated like one that throws, so the save goes on. The container resolves the handlers of an event
+            // together, so the event's handlers are skipped (logged, counted)
+            var handlerTypeName = FSEntityFrameworkTracing.TypeName(invoker.HandlerType);
+            _metrics?.RecordEventHandlerError(eventTypeName, handlerTypeName);
+            activity?.SetError(ex);
+            _logger.LogError(ex, "Error resolving handlers {HandlerType} for event {EventType}", handlerTypeName, eventTypeName);
+            handlers = [];
+        }
 
         var tasks = new List<Task>();
         var handlerCount = 0;

@@ -185,6 +185,7 @@ internal sealed class FSContextStateResetter(ICurrentDbContext currentContext) :
     {
         var context = currentContext.Context;
         Extensions.DbContextSoftDeleteExtensions.ClearState(context);
+        Outbox.OutboxWriter.Reset(context);
         Interceptors.AuditTrailInterceptor.Reset(context);
         Extensions.DbContextTenantExtensions.Clear(context);
         DbContextServiceScopes.Detach(context);

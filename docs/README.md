@@ -20,6 +20,7 @@ API; if a sample and the library disagree, that is a documentation bug — pleas
 | [Paging](configuration/paging.md) | Offset paging (and which APIs are 0- or 1-based), cursor paging, `IPaginate<T>` |
 | [Filtering and sorting](configuration/filtering.md) | `FilterBuilder<T>`, `FilterModel`, operators, groups, scopes, nested-path opt-in, parameterized values |
 | [Specifications](configuration/specifications.md) | `DomainSpecification<T>`, includes, ordering, paging, search, composition, query filters |
+| [Transactional outbox](configuration/outbox.md) | `IIntegrationEvent`, `WithOutbox()`, `ApplyOutbox()`, `OutboxProcessor<TContext>`, at-least-once delivery |
 
 ## Cross-cutting features
 

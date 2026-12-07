@@ -374,7 +374,7 @@ public static class FluentDependencyInjection
         var contextType = context.GetType().Name;
         throw new InvalidOperationException(
             $"The {contextType} instance was created with options that did not come from the service container, so " +
-            "FS.EntityFramework.Library cannot apply audit, soft delete, domain events, ID generation, optimistic concurrency " +
+            "FS.EntityFramework.Library cannot apply audit, soft delete, domain events, the outbox, ID generation, optimistic concurrency " +
             "or the tenant write checks " +
             "to it (they would silently not run). In the registration factory, use the container's options, " +
             "for example " +
@@ -396,7 +396,7 @@ public static class FluentDependencyInjection
         var contextType = context.GetType().Name;
         throw new InvalidOperationException(
             $"The options of {contextType} in the service container do not contain the FS.EntityFramework.Library " +
-            "configuration, so audit, soft delete (deletes would be physical), domain events, ID generation, optimistic " +
+            "configuration, so audit, soft delete (deletes would be physical), domain events, the outbox, ID generation, optimistic " +
             "concurrency or the tenant write checks would silently not run. " +
             "It was probably removed after Build(), for example by RemoveDbContext<" + contextType +
             ">(removeConfigurationOnly: true). Register the context again and call AddFSEntityFramework<" + contextType +
@@ -414,6 +414,7 @@ public static class FluentDependencyInjection
                 isService.IsService(typeof(SoftDeleteInterceptor)) ||
                 isService.IsService(typeof(DomainEventInterceptor)) ||
                 isService.IsService(typeof(IdGenerationInterceptor)) ||
+                isService.IsService(typeof(Outbox.OutboxWriter)) ||
                 isService.IsService(typeof(ConcurrencyOptions)) ||
                 isService.IsService(typeof(TenantOptions)));
     }

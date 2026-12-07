@@ -42,6 +42,9 @@ public sealed class FSEntityFrameworkMetrics : IDisposable
     internal const string EventTypeTag = "fs.efcore.event.type";
     internal const string HandlerTypeTag = "fs.efcore.handler.type";
     internal const string ErrorTypeTag = "error.type";
+    internal const string OutboxOutcomeTag = "fs.efcore.outbox.outcome";
+    internal const string OutboxMessageTypeTag = "fs.efcore.outbox.message.type";
+    internal const string OutboxMessageIdTag = "fs.efcore.outbox.message.id";
 
     private readonly Meter _meter;
     private readonly bool _ownsMeter;
@@ -65,6 +68,8 @@ public sealed class FSEntityFrameworkMetrics : IDisposable
     private readonly Counter<long> _eventsDispatched;
     private readonly Counter<long> _eventHandlerErrors;
     private readonly Histogram<double> _eventDispatchDuration;
+    private readonly Counter<long> _outboxMessages;
+    private readonly Histogram<double> _outboxPublishDuration;
 
     /// <summary>
     /// Initializes a new instance of the FSEntityFrameworkMetrics class
@@ -150,6 +155,18 @@ public sealed class FSEntityFrameworkMetrics : IDisposable
             description: "Duration of domain event dispatch",
             tags: null,
             advice: durationAdvice);
+
+        _outboxMessages = _meter.CreateCounter<long>(
+            "fs.efcore.outbox.messages",
+            unit: "{message}",
+            description: "Outbox publish results: published, failed, dead-lettered or lease lost");
+
+        _outboxPublishDuration = _meter.CreateHistogram<double>(
+            "fs.efcore.outbox.publish.duration",
+            unit: "s",
+            description: "Duration of outbox publish attempts",
+            tags: null,
+            advice: durationAdvice);
     }
 
     /// <summary>
@@ -180,6 +197,38 @@ public sealed class FSEntityFrameworkMetrics : IDisposable
     public void RecordRepositoryOperation(string operation)
     {
         _repositoryOperations.Add(1, new KeyValuePair<string, object?>(OperationTag, operation));
+    }
+
+    /// <summary>
+    /// Records the result of one outbox message in a processor run
+    /// </summary>
+    /// <param name="outcome"><c>published</c>, <c>failed</c>, <c>dead_lettered</c> or <c>lease_lost</c></param>
+    /// <param name="messageType">The stable type key of the message</param>
+    public void RecordOutboxMessage(string outcome, string messageType)
+    {
+        _outboxMessages.Add(1,
+            new KeyValuePair<string, object?>(OutboxOutcomeTag, outcome),
+            new KeyValuePair<string, object?>(OutboxMessageTypeTag, messageType));
+    }
+
+    /// <summary>
+    /// Records the duration of one outbox publish attempt
+    /// </summary>
+    /// <param name="messageType">The stable type key of the message</param>
+    /// <param name="durationSeconds">The duration in seconds</param>
+    /// <param name="errorType">The full name of the exception type when the publisher failed</param>
+    public void RecordOutboxPublishDuration(string messageType, double durationSeconds, string? errorType = null)
+    {
+        if (errorType == null)
+        {
+            _outboxPublishDuration.Record(durationSeconds,
+                new KeyValuePair<string, object?>(OutboxMessageTypeTag, messageType));
+            return;
+        }
+
+        _outboxPublishDuration.Record(durationSeconds,
+            new KeyValuePair<string, object?>(OutboxMessageTypeTag, messageType),
+            new KeyValuePair<string, object?>(ErrorTypeTag, errorType));
     }
 
     /// <summary>

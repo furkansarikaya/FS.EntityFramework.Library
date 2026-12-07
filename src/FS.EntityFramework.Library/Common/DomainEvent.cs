@@ -44,12 +44,24 @@ public abstract class DomainEvent : IDomainEvent
     /// <summary>
     /// Gets the unique identifier of the event (a version 7 GUID that embeds <see cref="OccurredOn"/>).
     /// </summary>
-    public Guid EventId { get; }
+    /// <remarks>
+    /// <c>init</c> is public so System.Text.Json (reflection and source-generated contexts) restores it on
+    /// deserialization, for example of an outbox payload. It can also be set by the application (an id coming from
+    /// elsewhere, for idempotency); such a value is kept as is and need not embed <see cref="OccurredOn"/>.
+    /// </remarks>
+    public Guid EventId { get; init; }
 
     /// <summary>
     /// Gets the date and time (UTC) when the event occurred
     /// </summary>
-    public DateTime OccurredOn { get; }
+    /// <remarks>
+    /// <c>init</c> is public so System.Text.Json (reflection and source-generated contexts) restores it on
+    /// deserialization, for example of an outbox payload. A value set this way is normalized like the constructor's
+    /// (<see cref="DateTimeKind.Local"/> converted to UTC, <see cref="DateTimeKind.Unspecified"/> treated as UTC).
+    /// </remarks>
+    public DateTime OccurredOn { get => _occurredOn; init => _occurredOn = ToUtc(value); }
+
+    private readonly DateTime _occurredOn;
 
     private static DateTime ToUtc(DateTime value) => value.Kind switch
     {
