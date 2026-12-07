@@ -1,0 +1,199 @@
+# Filtering and sorting
+
+A `FilterModel` describes a search term, filter conditions, OR/AND groups and sort keys. Build it in code with
+`FilterBuilder<T>`, or deserialize it from a request, and apply it with a repository or directly to any `IQueryable<T>`.
+
+```csharp
+using FS.EntityFramework.Library.Extensions;   // ApplyFilter, ApplySort
+using FS.EntityFramework.Library.Models;       // FilterBuilder, FilterModel, FilterOperator
+
+var filter = FilterBuilder<Product>.Create()
+    .Search(request.SearchTerm)
+    .WhereIf(request.MinPrice.HasValue, p => p.Price, FilterOperator.GreaterThanOrEqual, request.MinPrice)
+    .WhereIf(request.MaxPrice.HasValue, p => p.Price, FilterOperator.LessThanOrEqual, request.MaxPrice)
+    .WhereIsNull(p => p.DiscontinuedAt)
+    .OrderByDescending(p => p.CreatedAt)
+    .OrderBy(p => p.Name)                       // ThenBy
+    .Build();
+
+// Through a repository (pageIndex is zero-based)
+var page = await uow.GetRepository<Product, int>().GetPagedWithFilterAsync(filter, pageIndex: 0, pageSize: 20);
+
+// Or on any query
+var rows = await db.Products.ApplyFilter(filter).ApplySort(filter).ToListAsync();
+```
+
+## How a `FilterModel` is evaluated
+
+```
+SearchTerm  AND  Filters[0] AND Filters[1] ...  AND  (Group 1)  AND  (Group 2) ...
+```
+
+- `SearchTerm`: `Contains` on every public `string` property of the entity, combined with OR (null-safe).
+- `Filters`: combined with AND.
+- `FilterGroups`: each group combines its filters with its `Logic` (`FilterLogic.And` / `FilterLogic.Or`); groups are
+  ANDed with the rest.
+- `Sorts`: applied in order (`OrderBy`, then `ThenBy`). Repository methods use them only when you pass no explicit
+  `orderBy`.
+
+Values are bound as **SQL parameters** (`in`/`notin` as a single collection parameter), never inlined into the SQL
+text: one query plan serves every value, and values appear in logs only with sensitive data logging on. `%` and `_`
+in `contains`/`startswith`/`endswith` values are matched literally.
+
+## Operators
+
+| `FilterOperator` | String (alias) | Value |
+|---|---|---|
+| `Equals` | `equals` (`eq`) | one value |
+| `NotEquals` | `notequals` (`neq`) | one value |
+| `Contains` | `contains` | string |
+| `StartsWith` | `startswith` (`sw`) | string |
+| `EndsWith` | `endswith` (`ew`) | string |
+| `GreaterThan` | `greaterthan` (`gt`) | one value |
+| `GreaterThanOrEqual` | `greaterthanorequal` (`gte`) | one value |
+| `LessThan` | `lessthan` (`lt`) | one value |
+| `LessThanOrEqual` | `lessthanorequal` (`lte`) | one value |
+| `IsNull` / `IsNotNull` | `isnull` / `isnotnull` | none |
+| `IsEmpty` / `IsNotEmpty` | `isempty` / `isnotempty` | none |
+| `In` / `NotIn` | `in` / `notin` | comma-separated list, e.g. `"1,2,3"` |
+
+Operator strings are case-insensitive. An unknown operator throws `ArgumentException` listing the valid ones.
+`NotIn` keeps rows whose value is `NULL`, like LINQ's `!list.Contains(x)` (EF Core compensates SQL's `NOT IN` semantics).
+
+String comparisons (`equals`, `contains`, …) follow the database collation: case-insensitive on SQL Server's default
+collation, case-sensitive on PostgreSQL's. See [Database providers](../providers.md#string-comparison-and-ordering).
+
+### Value conversion
+
+Values are strings in the model and converted to the property type with the invariant culture:
+
+| Property type | Accepted value | Notes |
+|---|---|---|
+| numbers, `bool`, `Guid`, enums, `DateOnly`, `string` | invariant text | enums by name (case-insensitive) or number |
+| `DateTime` | ISO 8601 | parsed as UTC: `Z`/offset values become the UTC instant, values without a designator are taken as UTC; `Kind = Utc` |
+| `DateTimeOffset` | ISO 8601 | no offset means UTC; normalized to offset 0 (same instant) before binding |
+| `TimeOnly` | `HH:mm[:ss]` | invariant |
+
+A value that cannot be parsed does not throw: dates and times become their `MinValue` (`DateTime` with `Kind = Utc`),
+`Guid` becomes `Guid.Empty`, an enum its first value, and other types their default (`0`, `false`, `null`). Because
+dates are UTC, send UTC instants or values with
+an explicit offset; a local time without a designator is interpreted as UTC.
+
+## Building filters
+
+### `FilterBuilder<T>` (type-safe)
+
+Field names come from lambdas, so they are checked by the compiler.
+
+```csharp
+var filter = FilterBuilder<Product>.Create()
+    .WhereEquals(p => p.IsActive, true)
+    .WhereBetween(p => p.Price, 100m, 999m)                         // >= and <=
+    .WhereDateRange(p => p.CreatedAt, from, to)                      // DateTime range, inclusive
+    .WhereIn(p => p.Status, ProductStatus.Draft, ProductStatus.Live)
+    .WhereNotIn(p => p.CategoryId, 5, 10)
+    .OrGroup(g => g                                                  // AND ( Price > 1000 OR IsFeatured )
+        .WhereGreaterThan(p => p.Price, 1000m)
+        .WhereEquals(p => p.IsFeatured, true))
+    .Build();
+```
+
+Also available: `Where(field, op, value)`, `WhereIf(condition, field, op, value)`, `WhereNotEquals`, `WhereContains`,
+`WhereStartsWith`, `WhereEndsWith`, `WhereGreaterThan[OrEqual]`, `WhereLessThan[OrEqual]`, `WhereIsNull`,
+`WhereIsNotNull`, `WhereIsEmpty`, `WhereIsNotEmpty`, `AndGroup`, `OrderBy`, `OrderByDescending`, `ApplyScope`.
+
+A lambda through a navigation (`p => p.Category.Name`) produces the nested path `"Category.Name"`, which needs the
+[opt-in](#nested-paths).
+
+### Reusable scopes
+
+```csharp
+public sealed class ActiveProductScope : IFilterScope<Product>
+{
+    public void Apply(FilterBuilder<Product> builder) =>
+        builder.WhereEquals(p => p.IsActive, true).WhereIsNull(p => p.DiscontinuedAt);
+}
+
+var filter = FilterBuilder<Product>.Create()
+    .ApplyScope(new ActiveProductScope())
+    .WhereGreaterThan(p => p.Price, 100m)
+    .Build();
+```
+
+### `FilterBuilder` (string field names)
+
+For field names that arrive as strings (an API that lets clients pick fields):
+
+```csharp
+var filter = FilterBuilder.Create()
+    .Search("laptop")
+    .WhereGreaterThanOrEqual(nameof(Product.Price), "500")
+    .OrGroup(g => g.WhereEquals("CategoryId", "1").WhereEquals("CategoryId", "2"))
+    .OrderByDescending(nameof(Product.CreatedAt))
+    .Build();
+```
+
+### `FilterModel` directly (JSON)
+
+```csharp
+var filter = new FilterModel
+{
+    SearchTerm = "laptop",
+    Filters =
+    [
+        new FilterItem(nameof(Product.Price), FilterOperator.GreaterThanOrEqual, "500"),
+        new FilterItem { Field = "Status", Operator = "in", Value = "1,2,3" },
+        new FilterItem { Field = "Price", Operator = "lte", Value = "999" }
+    ],
+    FilterGroups = [new FilterGroup { Logic = FilterLogic.Or, Filters = [ /* ... */ ] }],
+    Sorts = [new SortItem("CreatedAt", SortDirection.Descending)]
+};
+```
+
+## Field names and safety
+
+A `FilterModel` is often built from untrusted input. Field resolution is therefore strict, and **an invalid or unknown
+field never throws and never echoes type names**: the filter item becomes `false` (matches nothing) and the sort key
+is skipped. Only an invalid operator throws.
+
+- Each dotted segment must be an identifier: Unicode letters, digits and `_`, not starting with a digit
+  (`Ürün` is fine); the whole path is at most 256 characters; `..` or a trailing dot are rejected.
+- Names are matched case-insensitively; an ambiguous name is rejected.
+- In an EF Core query the field must be **mapped** in the model: an unmapped property (a computed getter,
+  `[NotMapped]`) is rejected. For an in-memory `IQueryable` (no model) public properties are used.
+
+## Nested paths
+
+Dotted paths through navigations (`"Category.Name"`, `"Customer.Address.City"`) are **off by default**: without the
+opt-in such a filter item matches nothing and such a sort key is skipped. This keeps clients from probing the columns
+of related tables.
+
+Turn them on for every repository call:
+
+```csharp
+services.AddFSEntityFramework<AppDbContext>()
+    .WithNestedFilterPaths(maxDepth: 2)    // registers FilterOptions { AllowNestedPaths = true, MaxNavigationDepth = 2 }
+    .Build();
+```
+
+Or per query:
+
+```csharp
+var options = new FilterOptions { AllowNestedPaths = true, MaxNavigationDepth = 1 };
+var rows = await db.Products.ApplyFilter(filter, options).ApplySort(filter, options).ToListAsync();
+```
+
+With the opt-in a path is accepted only when:
+
+- it has at most `MaxNavigationDepth` navigation hops (`"Category.Name"` is 1; default 2; must be ≥ 1);
+- every intermediate segment is an EF-mapped **reference** navigation, owned type or complex property;
+- the last segment is a mapped scalar property;
+- no segment is a collection navigation, indexer, method, `[NotMapped]`/unmapped or shadow member.
+
+Nested paths need the EF Core model, so they are resolved only for EF Core queries (or when a model is passed to
+`FilterExpressionBuilder.BuildFilterExpression<T>(filter, options, model)`). They translate to joins; a row with no
+related entity has `NULL` there, so `Category.Name neq "Tools"` also returns rows without a category (EF Core's C#
+null semantics).
+
+`GetPagedWithFilterAsync` reads the `FilterOptions` registered in the application container and falls back to
+`FilterOptions.Default` (nested paths off).

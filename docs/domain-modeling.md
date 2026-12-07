@@ -1,0 +1,149 @@
+# Domain modeling
+
+The `FS.EntityFramework.Library.Common` and `FS.EntityFramework.Library.Domain` namespaces contain building blocks for
+domain-driven design that work with EF Core mapping.
+
+## Entities
+
+| Type | Adds |
+|---|---|
+| `BaseEntity<TKey>` | `Id`, domain events (`AddDomainEvent`, `RemoveDomainEvent`, `ClearDomainEvents`, `DomainEvents`), identity equality |
+| `BaseAuditableEntity<TKey>` | `CreatedAt`, `CreatedBy`, `UpdatedAt`, `UpdatedBy` (filled by [audit](configuration/audit.md)) |
+| `ISoftDelete` | `IsDeleted`, `DeletedAt`, `DeletedBy` ([soft delete](configuration/soft-delete.md)) |
+| `AggregateRoot<TKey>` | `Version`, `RaiseDomainEvent` (adds the event and increments `Version`), `CheckRule` |
+| `AggregateRoot` | `AggregateRoot<Guid>` whose constructor assigns a GUID v7 id |
+
+`TKey` must implement `IEquatable<TKey>` (`int`, `long`, `Guid`, `string`, `Ulid`, …).
+
+**Equality.** Two entities are equal when they have the same type and the same non-default `Id`. An entity whose `Id`
+is still `null`/default (transient) is equal only to itself, so new entities can be put into a `HashSet` together.
+
+**`DomainEvents` is not mapped automatically.** If EF Core complains about it, ignore it in the model
+(`b.Ignore(e => e.DomainEvents)`); the read-only collection usually needs no configuration.
+
+## Aggregate roots
+
+```csharp
+using FS.EntityFramework.Library.Common;
+using FS.EntityFramework.Library.Domain;
+
+public class Order : AggregateRoot          // Guid id, GUID v7 assigned in the constructor
+{
+    private readonly List<OrderLine> _lines = [];
+
+    private Order() { }                      // EF Core
+    public Order(string number, DateTimeOffset createdAt) : base(createdAt)   // deterministic id timestamp
+    {
+        DomainGuard.AgainstNullOrWhiteSpace(number, nameof(number));
+        Number = number;
+        RaiseDomainEvent(new OrderCreated(Id, number));
+    }
+
+    public string Number { get; private set; } = string.Empty;
+    public IReadOnlyCollection<OrderLine> Lines => _lines.AsReadOnly();
+
+    public void AddLine(string product, decimal unitPrice, int quantity)
+    {
+        DomainGuard.AgainstNegativeOrZero(unitPrice, nameof(unitPrice));
+        DomainGuard.AgainstNegativeOrZero(quantity, nameof(quantity));
+        CheckRule(new OrderLineLimitRule(_lines.Count));
+        _lines.Add(new OrderLine(product, unitPrice, quantity));
+        RaiseDomainEvent(new OrderLineAdded(Id, product, quantity));
+    }
+}
+```
+
+The parameterless `AggregateRoot()` constructor takes the id timestamp from `TimeProvider.System`; use
+`AggregateRoot(DateTimeOffset createdAt)` (with `timeProvider.GetUtcNow()`) when tests need predictable ids, or
+`AggregateRoot(Guid id)` to set the id. `AggregateRoot<TKey>` does not assign ids; use
+[ID generation](configuration/id-generation.md) or set them yourself.
+
+`Version` can be mapped as a concurrency token (`b.Property(o => o.Version).IsConcurrencyToken()`); the integration
+suite verifies that a concurrent change is detected on PostgreSQL and SQL Server.
+
+## Value objects
+
+```csharp
+public sealed class Money : ValueObject
+{
+    public Money(decimal amount, string currency)
+    {
+        DomainGuard.AgainstNegative(amount, nameof(amount));
+        DomainGuard.AgainstNullOrWhiteSpace(currency, nameof(currency));
+        Amount = amount;
+        Currency = currency;
+    }
+
+    public decimal Amount { get; }
+    public string Currency { get; }
+
+    protected override IEnumerable<object> GetEqualityComponents()
+    {
+        yield return Amount;
+        yield return Currency;
+    }
+}
+```
+
+Equality, `==`/`!=` and `GetHashCode` use the components. Map value objects as EF Core owned or complex types.
+
+## Business rules and guards
+
+```csharp
+public sealed class OrderLineLimitRule(int currentLines) : BusinessRule
+{
+    public override bool IsBroken() => currentLines >= 100;
+    public override string Message => "An order can have at most 100 lines.";
+    public override string ErrorCode => "ORDER_LINE_LIMIT";   // default: the rule's type name
+}
+```
+
+A broken rule throws `BusinessRuleValidationException` (`BrokenRule`, `ErrorCode`), through
+`AggregateRoot.CheckRule(params rules)` or `DomainGuard.Against(rule)` / `Against(params rules)`.
+
+`DomainGuard` also offers `Against(bool condition, string message, string? errorCode)`, `AgainstNull`,
+`AgainstNullOrEmpty` (strings and collections), `AgainstNullOrWhiteSpace`, `AgainstNegative`, `AgainstNegativeOrZero`
+and `AgainstOutOfRange`.
+
+`DomainException` is the abstract base for your own domain exceptions (`ErrorCode`, `Details`);
+`AggregateNotFoundException` and `DomainInvariantViolationException` are provided.
+
+## Domain repositories
+
+`IDomainRepository<TAggregate, TKey>` works on aggregate roots and executes [specifications](configuration/specifications.md):
+`GetByIdAsync`, `GetByIdRequiredAsync` (throws `AggregateNotFoundException`), `AddAsync`, `UpdateAsync`, `RemoveAsync`,
+`FindAsync`, `FirstOrDefaultAsync`, `SingleOrDefaultAsync`, `AnyAsync`, `CountAsync`, `FindPagedAsync` and projection
+overloads. It does not save; save through `IUnitOfWork` or `IDomainUnitOfWork`.
+
+```csharp
+using FS.EntityFramework.Library.Extensions;
+
+services.AddDbContext<AppDbContext>(o => o.UseNpgsql(cs));
+services.AddScoped<DbContext>(sp => sp.GetRequiredService<AppDbContext>());   // domain repositories resolve DbContext
+
+services.AddFSEntityFramework<AppDbContext>()
+    .WithDomainDrivenDesign()
+        .WithAutoRepositoryDiscovery()                           // every AggregateRoot<TKey> in the calling assembly
+        // .WithRepository<Order, Guid>()
+        // .WithCustomRepository<Order, Guid, OrderRepository>()
+    .Complete()
+    .Build();
+
+public sealed class PlaceOrderHandler(IDomainRepository<Order, Guid> orders, IDomainUnitOfWork uow)
+{
+    public async Task HandleAsync(Guid id, CancellationToken ct)
+    {
+        var order = await orders.GetByIdRequiredAsync(id, cancellationToken: ct);
+        order.AddLine("Book", 12.5m, 1);
+        await uow.SaveChangesAsync(ct);
+    }
+}
+```
+
+The generated domain repositories resolve the non-generic `DbContext` from DI, so register your context under that
+service type as shown. A custom repository derives from `DomainRepository<TAggregate, TKey>` (constructor
+`(IUnitOfWork, DbContext)`).
+
+`IDomainUnitOfWork` (`SaveChangesAsync`, `BeginTransactionAsync`, `CommitTransactionAsync`,
+`RollbackTransactionAsync`) wraps the scoped `IUnitOfWork`. Disposing it does not dispose the `IUnitOfWork` or the
+context; the DI scope owns both.

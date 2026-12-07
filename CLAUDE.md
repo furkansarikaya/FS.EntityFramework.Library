@@ -1,0 +1,160 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+FS.EntityFramework.Library is a set of NuGet packages on top of EF Core: repositories and unit of work, specifications,
+dynamic filtering and paging, audit, soft delete, domain events, DDD building blocks, application-side ID generation and
+metrics, configured through a fluent API (`AddFSEntityFramework<TContext>()…Build()`).
+
+| Package (`src/`) | Contents | Dependencies |
+|---|---|---|
+| `FS.EntityFramework.Library` | everything except the below | `Microsoft.EntityFrameworkCore` only |
+| `FS.EntityFramework.Library.AspNetCore` | `UsingHttpContext()` | core + `FrameworkReference Microsoft.AspNetCore.App` |
+| `FS.EntityFramework.Library.GuidV7` | `WithGuidV7()`, `ConfigureAsGuidV7` | core |
+| `FS.EntityFramework.Library.UlidGenerator` | `WithUlid()`, `ConfigureUlidEntities`, `ConfigureAsUlid` | core + `Ulid` |
+
+The package major version tracks the target framework: 11.x targets `net11.0` only (EF Core 11; this line), 10.x
+(`net10.0`) lives on `release/10.x`, 9.x targeted `net9.0`. Do not add other target frameworks. The version is set
+once in `Directory.Build.props`.
+
+**Provider-agnostic.** `src/` never references `Microsoft.EntityFrameworkCore.Relational` or a provider package; work
+only through EF Core abstractions (interceptors, conventions, value generators, named query filters, LINQ). Provider
+behavior is verified by the integration suite instead.
+
+**No shared-framework `Microsoft.Extensions.*` `PackageReference`s** (DependencyInjection, Logging, Options, …): they
+come from the .NET 11 shared framework (NU1510). ASP.NET Core stays out of the core package.
+
+## Commands
+
+SDK is pinned by `global.json` (11.0.100, `rollForward: latestFeature`), which also opts `dotnet test` into
+Microsoft.Testing.Platform (required by xunit v3).
+
+```bash
+dotnet build -c Release
+
+# main suite (SQLite in-memory)
+dotnet test --project tests/FS.EntityFramework.Library.Tests -c Release
+dotnet test --project tests/FS.EntityFramework.Library.Tests -- --filter-class "FS.EntityFramework.Library.Tests.SoftDelete.SoftDeleteTests"
+dotnet test --project tests/FS.EntityFramework.Library.Tests -- --filter-method "*Restore*"
+
+# coverage + gates, as CI runs them (CI sets TZ=Asia/Kathmandu for this step)
+rm -rf TestResults && TZ=Asia/Kathmandu dotnet test --project tests/FS.EntityFramework.Library.Tests -c Release \
+  --results-directory $PWD/TestResults -- --coverage --coverage-output-format cobertura \
+  --coverage-output coverage.cobertura.xml --coverage-settings $PWD/tests/coverage.runsettings
+python3 tests/coverage_report.py TestResults/coverage.cobertura.xml --files --min-line 90 --min-branch 85 \
+  --diff-base main --min-diff-line 90
+
+# integration suite: PostgreSQL + SQL Server in Docker (Testcontainers)
+dotnet test --project tests/FS.EntityFramework.Library.IntegrationTests -c Release
+FSEF_SQLSERVER=skip dotnet test --project tests/FS.EntityFramework.Library.IntegrationTests -c Release   # local only
+
+# packaging (all four packages)
+for project in src/*/*.csproj; do dotnet pack "$project" -c Release -o artifacts; done
+```
+
+The SQL Server image is linux/amd64 only. On Apple Silicon it runs under Rosetta or is skipped with a reason;
+`FSEF_SQLSERVER=skip` skips it explicitly and is ignored when `CI`/`GITHUB_ACTIONS` is `true`/`1`.
+
+CI (`.github/workflows/build.yml`): restore → build → main suite with coverage (`TZ=Asia/Kathmandu`) → coverage gates
+(line ≥ 90%, branch ≥ 85%, on PRs ≥ 90% of changed lines) → vulnerable-package check → pack; the integration suite is
+a separate job. `release.yml` publishes on a GitHub release (tag must equal `Version`) via NuGet Trusted Publishing.
+
+## Architecture
+
+**`Build()` (`FluentConfiguration/FluentDependencyInjection.cs`).** The fluent builder only records registrations;
+`Build()` wires them into the context:
+- registers `IDbContextOptionsConfiguration<TContext>` (`FSDbContextOptionsConfiguration`), which EF Core applies to
+  the container's `DbContextOptions<TContext>` for `AddDbContext`, `AddDbContextPool` and `AddDbContextFactory`;
+- wraps the context registration (implementation-type registrations move to a keyed inner registration) so every
+  resolved context records the scope that resolved it (`DbContextScopeTracker`, a `ConditionalWeakTable`, in
+  `Infrastructure/DbContextServiceScopes.cs`). Scoped services (user, generators, handlers) are resolved from that
+  scope, also for pooled contexts;
+- pooling: `FSContextStateResetter` (`IResettableService`) clears the library's per-lease state when a context
+  returns to the pool;
+- `EnsureLibraryOptionsApplied` throws when a context was built from options that did not come from the container
+  while audit/events/ID generation are configured (otherwise the library would silently do nothing). It is skipped
+  when every constructor takes `DbContextOptions` and the options were built by EF Core.
+
+**Interceptors (`Interceptors/`).** One bridge, `ScopedSaveChangesInterceptor`, is added to the options and calls the
+scoped audit, domain-event and ID-generation logic. Order: interceptors from the options action → the bridge →
+interceptors added in `OnConfiguring`. Inside the bridge, async is audit → events → ids; sync is the events guard
+first (it throws for pending events with handlers before anything is modified) → audit → ids.
+
+**Soft delete.** The query filter is a named filter `"FS.SoftDelete"` (`SoftDeleteQueryFilter.Name`), applied by
+`modelBuilder.ApplySoftDeleteQueryFilters()` or `FSDbContext` + `WithSoftDelete()`. Bypasses (`IncludeDeleted`,
+`OnlyDeleted`, `RestoreAsync`, `ApplyIgnoreSoftDeleteFilter`) ignore only that filter; `ApplyIgnoreQueryFilters`
+ignores all. The Delete → update conversion lives only in `AuditInterceptor`, so it needs `WithAudit()`.
+
+**Key generation (`ValueGeneration/`).** `IdGenerationConvention` marks single-column, non-integer `BaseEntity<TKey>`
+root keys `ValueGeneratedOnAdd` with `IdGeneratorValueGeneratorFactory` (public, for compiled models) when an
+`IIdGenerator<TKey>` is registered; keys are generated on `Add()`. Explicit configuration wins (convention priority).
+The save interceptor fills the remaining keys (`ValueGeneratedNever`, `UseInternalServiceProvider`).
+
+**Filtering (`Extensions/FilterExpressionBuilder.cs`, `FilterPathResolver.cs`).** `FilterModel` → expression:
+search term OR across string properties, AND filters, AND groups, then sorts. Field paths are validated identifiers
+resolved against the EF model (mapped members only); invalid fields become `false`/are skipped, never throw. Nested
+paths are opt-in (`FilterOptions`, `WithNestedFilterPaths`), limited to reference navigations and `MaxNavigationDepth`.
+Values are converted (UTC dates, invariant culture) and bound as **parameters**, never constants.
+
+**Specifications.** `DomainSpecification<T>` (criteria, includes incl. filtered/`ThenInclude`, ordering, paging,
+tracking, split query, named-filter bypass, `And`/`Or`/`Not`) executed by `DomainRepository`; `BaseSpecification<T>`
+for `IRepository.GetAsync`.
+
+**Domain events.** `DomainEventInterceptor` dispatches in `SavingChanges` (inside the save's transaction, before the
+rows are written). The default `DomainEventDispatcher` runs events sequentially, handlers of one event in parallel,
+and isolates handler exceptions (`events.handler.errors`).
+
+**Metrics (`Diagnostics/FSEntityFrameworkMetrics.cs`).** Meter `FS.EntityFramework.Library`, opt-in via
+`WithMetrics()`; durations use `TimeProvider`.
+
+**Ownership.** `UnitOfWork`/`DomainUnitOfWork.Dispose` never dispose the DI-owned context, `IUnitOfWork` or
+DI-resolved repositories; an open transaction is rolled back.
+
+## Rules
+
+- **Time comes from `TimeProvider`** (resolved from DI, default `TimeProvider.System`). Never `DateTime.Now/UtcNow`,
+  `DateTimeOffset.UtcNow`, `Stopwatch` or real delays in library code.
+- **Static caches keyed by `Type` or instances use `ConditionalWeakTable`**, never `ConcurrentDictionary`/strong
+  lists (collectible assemblies must unload; contexts must be collectable).
+- **Locks are `System.Threading.Lock`**, not `object`.
+- **New constructor parameters are optional and trailing**, so existing registrations and subclasses keep compiling.
+- **Every public/protected member has XML docs**; CS1591 is not suppressed, so a missing doc fails the build.
+- **Record behavior or public API changes in `CHANGELOG.md` and `docs/`**; breaking changes also go into
+  `docs/migration/upgrading.md`, which holds the version/framework table.
+
+## Tests
+
+Maintainer's rules (verbatim):
+
+> Test süreçlerimiz olabildiğinde hızlı tamamlanmalı. Hiç bir testin süresi iterasyonlarda farklılık göstermemeli. Flaky bir test varsa, Workflow'u yeniden çalıştırıp bu sefer hata almayacağını ummak yerine, tüm süreci durdurup bu testleri analiz edip sorunu düzeltmen gerekiyor. Eğer herhangi bir task içerisinde Fake Delay kullanmaya çalışıyorsa, gerçekten o kadar süre beklemek yerine, toplam süreyi kısaltan bir Fake TimeProvider kullanmalısın
+
+In short: fast and constant-duration tests; a flaky test means stop and fix the root cause, never re-run; no real
+waiting, use a fake `TimeProvider`. Every bug fix gets a regression test that fails without the fix.
+
+Main suite (`tests/FS.EntityFramework.Library.Tests`, xunit v3 on MTP, `maxParallelThreads` 0.5x), `Infrastructure/`:
+- `TestHost.Build(...)` returns a `TestHarness` over a real container configured through the fluent API: a
+  `FakeTimeProvider` starting at 2030-01-02T03:04:05Z, a private SQLite `DataSource=:memory:` connection per test,
+  `ValidateScopes`, `AddScoped<DbContext>`, a `CommandCounter`. Nothing is shared between tests.
+- `AssemblyWarmUp` (assembly fixture) pushes the main paths through once so JIT/type-loading cost is not charged to the
+  first test.
+- `LocalTimeZone` (serial collection) runs date tests in `Asia/Kathmandu` (UTC+05:45, no DST; skipped on Windows). CI
+  runs the whole suite with `TZ=Asia/Kathmandu` because on a UTC runner local time and UTC are indistinguishable, so a
+  local-vs-UTC misread would pass.
+- Concurrency is coordinated with deterministic gates (`TaskCompletionSource`), never waits or polling with delays.
+- Use `TestContext.Current.CancellationToken`.
+
+Integration suite (`tests/FS.EntityFramework.Library.IntegrationTests`): Testcontainers `postgres:17.6` (fsync off)
+and `mcr.microsoft.com/mssql/server:2022-CU21-ubuntu-22.04`; one container per provider per run
+(`DatabaseServersFixture`), one database per test class created up front with a warm-up database, emptied per test.
+Classes are named `Postgres*`/`SqlServer*` and share scenarios via `ProviderTest`; `IntegrationHost.Start` carries
+extra ticks so precision differences are visible. Provider differences are pinned per provider
+(see `docs/providers.md`), never papered over.
+
+## Conventions
+
+- Commit messages: gitmoji + conventional type (`🐛 fix(scope): …`, `✨ feat: …`, `✅ test: …`, `📝 docs: …`), body as
+  bullets explaining why.
+- Add commit trailers when they carry information: `Constraint:`, `Rejected:`, `Confidence:`, `Scope-risk:`,
+  `Not-tested:`.
