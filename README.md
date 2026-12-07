@@ -334,7 +334,8 @@ failing at run time. The packages are not declared trimmable, because EF Core it
 
 - The outbox delivers **at least once**: consumers deduplicate on the message id.
 - Set-based operations (`SoftDeleteWhereAsync`, `ExecuteUpdateWhereAsync`, …) are single SQL statements: they skip the
-  save interceptors, so no domain events, change history or tenant write checks run for them.
+  save interceptors, so no domain events, change history or tenant write checks run for them. Query filters still
+  apply, and an update that writes `TenantId` is rejected.
 - The packages are not declared trimmable or AOT compatible, because EF Core is not.
 - EF Core 11 cannot build a compiled model (`dotnet ef dbcontext optimize`) for a model with query filters, so soft
   delete and multi-tenancy rule compiled models out.
