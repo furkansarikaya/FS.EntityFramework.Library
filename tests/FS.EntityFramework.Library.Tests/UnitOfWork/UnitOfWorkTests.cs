@@ -280,49 +280,90 @@ public sealed class UnitOfWorkTests
     }
 
     [Fact]
-    public async Task Dispose_disposes_the_context_and_blocks_further_repository_access()
+    public async Task Dispose_blocks_further_repository_access_but_leaves_the_scoped_context_usable()
     {
+        // Regression: Dispose disposed the DbContext, which belongs to the DI scope: every other service of the scope
+        // (repositories, handlers, the application's own code) then got a disposed context
         using var host = TestHost.Build(services: s => s.AddScoped<IProductRepository, ProductRepository>());
         var uow = host.UnitOfWork;
         var db = host.Db;
         _ = uow.GetRepository<Product, int>();
         _ = uow.GetRepository<IProductRepository>();
-        await uow.BeginTransactionAsync();
 
         uow.Dispose();
         uow.Dispose(); // idempotent
 
         Assert.Throws<ObjectDisposedException>(() => uow.GetRepository<Product, int>());
         Assert.Throws<ObjectDisposedException>(() => uow.GetRepository<IProductRepository>());
-        Assert.Throws<ObjectDisposedException>(() => db.Products.Count());
+        Assert.Same(db, host.Db);
+        db.Products.Add(new Product { Name = "after" });
+        await db.SaveChangesAsync(Ct);
+        Assert.Equal(1, await db.Products.CountAsync(Ct));
+        Assert.Equal(1, await host.Services.GetRequiredService<IProductRepository>().CountAsync(cancellationToken: Ct));
     }
 
     [Fact]
-    public void Dispose_with_an_empty_cache_and_no_transaction_disposes_the_context()
+    public async Task Dispose_with_an_empty_cache_and_no_transaction_leaves_the_context_usable()
     {
         using var host = TestHost.Build();
         var db = host.Db;
 
         host.UnitOfWork.Dispose();
 
-        Assert.Throws<ObjectDisposedException>(() => db.Products.Count());
+        Assert.Equal(0, await db.Products.CountAsync(Ct));
+        Assert.Null(db.Database.CurrentTransaction);
     }
 
     [Fact]
-    public void Dispose_disposes_cached_disposable_repositories_and_survives_their_failures()
+    public async Task Dispose_rolls_back_a_transaction_left_open_and_the_context_carries_on_without_it()
     {
-        using var host = TestHost.Build(services: s =>
-        {
-            s.AddScoped<DisposableRepository>();
-            s.AddScoped<ThrowingDisposableRepository>();
-        });
+        using var host = TestHost.Build();
         var uow = host.UnitOfWork;
-        var disposable = uow.GetRepository<DisposableRepository>();
-        _ = uow.GetRepository<ThrowingDisposableRepository>();
+        var db = host.Db;
+        await uow.BeginTransactionAsync();
+        var transaction = db.Database.CurrentTransaction;
+        db.Products.Add(new Product { Name = "uncommitted" });
+        await uow.SaveChangesAsync(Ct);
+        Assert.NotNull(transaction);
 
         uow.Dispose();
 
-        Assert.True(disposable.Disposed);
+        Assert.Null(db.Database.CurrentTransaction);
+        db.ChangeTracker.Clear();
+        Assert.Equal(0, await db.Products.CountAsync(Ct));
+        Assert.Equal(0, await host.FreshContext().Products.CountAsync(Ct));
+        // The context can start and commit a new transaction of its own
+        await using (var next = await db.Database.BeginTransactionAsync(Ct))
+        {
+            db.Products.Add(new Product { Name = "committed" });
+            await db.SaveChangesAsync(Ct);
+            await next.CommitAsync(Ct);
+        }
+
+        Assert.Equal(["committed"], await host.FreshContext().Products.Select(p => p.Name).ToListAsync(Ct));
+    }
+
+    [Fact]
+    public void Dispose_leaves_repositories_resolved_from_the_container_to_the_container()
+    {
+        // Regression: Dispose disposed every cached IDisposable repository, including the ones resolved from DI, which
+        // belong to the scope: other services of the scope got a disposed repository, and the scope disposed it again
+        using var host = TestHost.Build(services: s => s.AddScoped<DisposableRepository>());
+        var scope = host.CreateScope();
+        var uow = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+        var repository = uow.GetRepository<DisposableRepository>();
+        var generic = uow.GetRepository<Product, int>(); // created by the unit of work itself
+
+        uow.Dispose();
+
+        Assert.Equal(0, repository.DisposeCount);
+        Assert.Same(repository, scope.ServiceProvider.GetRequiredService<DisposableRepository>());
+        Assert.IsType<BaseRepository<Product, int>>(generic);
+        Assert.Throws<ObjectDisposedException>(() => uow.GetRepository<DisposableRepository>());
+
+        scope.Dispose();
+
+        Assert.Equal(1, repository.DisposeCount); // exactly once, by its owner
     }
 
     [Fact]
@@ -346,20 +387,7 @@ public sealed class UnitOfWorkTests
 
     public sealed class DisposableRepository : IDisposable
     {
-        public bool Disposed { get; private set; }
-        public void Dispose() => Disposed = true;
-    }
-
-    /// <summary>Throws on the first Dispose (the unit of work's), not on the container's later one.</summary>
-    public sealed class ThrowingDisposableRepository : IDisposable
-    {
-        private bool _thrown;
-
-        public void Dispose()
-        {
-            if (_thrown) return;
-            _thrown = true;
-            throw new InvalidOperationException("dispose failure");
-        }
+        public int DisposeCount { get; private set; }
+        public void Dispose() => DisposeCount++;
     }
 }

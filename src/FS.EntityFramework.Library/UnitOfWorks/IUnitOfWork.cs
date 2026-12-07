@@ -9,6 +9,11 @@ namespace FS.EntityFramework.Library.UnitOfWorks;
 /// Represents a unit of work pattern implementation that coordinates multiple repositories
 /// and manages database transactions and change tracking
 /// </summary>
+/// <remarks>
+/// <see cref="IDisposable.Dispose"/> releases only what the unit of work owns (an open transaction, rolled back, and
+/// the repositories it created itself); the <c>DbContext</c> it wraps and the repositories resolved from dependency
+/// injection belong to the scope and are disposed there.
+/// </remarks>
 public interface IUnitOfWork : IDisposable
 {
     // ===== GENERIC REPOSITORY ACCESS =====

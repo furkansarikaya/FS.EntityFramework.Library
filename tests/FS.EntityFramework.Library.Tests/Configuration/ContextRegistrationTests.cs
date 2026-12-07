@@ -2,6 +2,7 @@ using FS.EntityFramework.Library.FluentConfiguration;
 using FS.EntityFramework.Library.GuidV7.Extensions;
 using FS.EntityFramework.Library.Interceptors;
 using FS.EntityFramework.Library.Repositories;
+using FS.EntityFramework.Library.UnitOfWorks;
 using FS.EntityFramework.Library.ValueGeneration;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -473,6 +474,62 @@ public sealed class ContextRegistrationTests : IDisposable
         using var scope = provider.CreateScope();
 
         Assert.Throws<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<TestDbContext>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Disposing_the_unit_of_work_does_not_return_a_pooled_lease_its_scope_still_uses(bool scopedFromPooledFactory)
+    {
+        // Regression: UnitOfWork.Dispose disposed the leased context. A context the scope creates from a pooled factory
+        // (AddScoped(sp => factory.CreateDbContext())) went back to the pool while its scope still used it: a second
+        // scope leased the same instance at the same time, and the first scope's disposal returned it once more.
+        // (AddDbContextPool's scoped lease ignored the early Dispose; it is pinned here as well.)
+        var services = Services();
+        if (scopedFromPooledFactory)
+        {
+            services.AddPooledDbContextFactory<TestDbContext>(o => o.UseSqlite(_connection), poolSize: 2);
+            services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<TestDbContext>>().CreateDbContext());
+        }
+        else
+        {
+            services.AddDbContextPool<TestDbContext>(o => o.UseSqlite(_connection), poolSize: 2);
+        }
+
+        services.AddFSEntityFramework<TestDbContext>().WithAudit().UsingStaticUser("u").Build();
+        await using var provider = services.BuildServiceProvider(Strict);
+        await using (var setup = provider.CreateAsyncScope())
+            await setup.ServiceProvider.GetRequiredService<TestDbContext>().Database.EnsureCreatedAsync(Ct);
+
+        TestDbContext first, second;
+        await using (var one = provider.CreateAsyncScope())
+        {
+            first = one.ServiceProvider.GetRequiredService<TestDbContext>();
+            var uow = one.ServiceProvider.GetRequiredService<IUnitOfWork>();
+            await uow.GetRepository<Product, int>().AddAsync(new Product { Name = "one" }, true, Ct);
+            uow.Dispose();
+
+            await using (var two = provider.CreateAsyncScope())
+            {
+                second = two.ServiceProvider.GetRequiredService<TestDbContext>();
+                Assert.NotSame(first, second);
+                second.Products.Add(new Product { Name = "two" });
+                await second.SaveChangesAsync(Ct);
+            }
+
+            // The first scope's context is still its own, with its tracked entity
+            Assert.Single(first.ChangeTracker.Entries<Product>());
+            Assert.Equal(2, await first.Products.CountAsync(Ct));
+        }
+
+        // Both leases came back exactly once: two scopes in parallel get the two pooled instances, clean
+        await using var three = provider.CreateAsyncScope();
+        await using var four = provider.CreateAsyncScope();
+        TestDbContext[] leased = [three.ServiceProvider.GetRequiredService<TestDbContext>(), four.ServiceProvider.GetRequiredService<TestDbContext>()];
+        Assert.NotSame(leased[0], leased[1]);
+        Assert.Equal(new HashSet<TestDbContext>([first, second]), new HashSet<TestDbContext>(leased));
+        Assert.All(leased, db => Assert.Empty(db.ChangeTracker.Entries()));
+        Assert.Equal(2, await leased[0].Products.CountAsync(Ct));
     }
 
     // ===== every save interceptor member reaches the resolved interceptors =====

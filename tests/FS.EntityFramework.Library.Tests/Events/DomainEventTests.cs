@@ -372,6 +372,10 @@ public sealed class DomainEventTests
         Assert.Equal(["T-2"], await host.FreshContext().Orders.Select(o => o.Number).ToListAsync(Ct));
         unitOfWork.Dispose();
         unitOfWork.Dispose();
+
+        // Regression: it disposed the injected (scoped) IUnitOfWork and so its DbContext, under the other services
+        Assert.Equal(1, await host.UnitOfWork.GetRepository<Order, Guid>().CountAsync(cancellationToken: Ct));
+        Assert.Equal(1, await host.Db.Orders.CountAsync(Ct));
     }
 }
 

@@ -375,10 +375,10 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
             }
 
             // Create the repository with proper error handling
-            var repository = CreateRepositoryInstance<TEntity, TKey>();
+            var (repository, ownedByUnitOfWork) = CreateRepositoryInstance<TEntity, TKey>();
 
             // Cache the repository with metadata for lifecycle management
-            var cacheEntry = new RepositoryCacheEntry(repository, _timeProvider.GetUtcNow().UtcDateTime);
+            var cacheEntry = new RepositoryCacheEntry(repository, _timeProvider.GetUtcNow().UtcDateTime, ownedByUnitOfWork);
             _repositoryCache.TryAdd(cacheKey, cacheEntry);
 
             return repository;
@@ -391,8 +391,11 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     /// </summary>
     /// <typeparam name="TEntity">The entity type</typeparam>
     /// <typeparam name="TKey">The entity's primary key type</typeparam>
-    /// <returns>A repository instance</returns>
-    private IRepository<TEntity, TKey> CreateRepositoryInstance<TEntity, TKey>()
+    /// <returns>
+    /// The repository, and whether this unit of work created (and so owns) it: a repository resolved from the container
+    /// belongs to the container.
+    /// </returns>
+    private (IRepository<TEntity, TKey> Repository, bool OwnedByUnitOfWork) CreateRepositoryInstance<TEntity, TKey>()
         where TEntity : BaseEntity<TKey>
         where TKey : IEquatable<TKey>
     {
@@ -401,9 +404,10 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
             // Try to get specific repository implementation from the current scope
             // UnitOfWork is already scoped, so no need to create a new scope
             var specificRepository = serviceProvider.GetService<IRepository<TEntity, TKey>>();
-            return specificRepository ??
-                   // Fall back to generic repository
-                   new BaseRepository<TEntity, TKey>(context, _metrics, _timeProvider);
+            return specificRepository != null
+                ? (specificRepository, false)
+                // Fall back to a generic repository created (and owned) by this unit of work
+                : (new BaseRepository<TEntity, TKey>(context, _metrics, _timeProvider), true);
         }
         catch (Exception ex)
         {
@@ -429,7 +433,8 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     }
 
     /// <summary>
-    /// Safely disposes all cached repositories and clears the cache.
+    /// Disposes the cached repositories this unit of work created itself and clears the cache; repositories resolved
+    /// from dependency injection are only dropped from the cache.
     /// This method ensures proper cleanup to prevent memory leaks.
     /// </summary>
     private void DisposeCachedRepositories()
@@ -443,8 +448,9 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
         {
             try
             {
-                // If repository implements IDisposable, dispose it
-                if (entry.Repository is IDisposable disposableRepository)
+                // Only repositories this unit of work created; one resolved from DI is disposed by its container
+                // (scope), and other services of the scope may still use it
+                if (entry.OwnedByUnitOfWork && entry.Repository is IDisposable disposableRepository)
                 {
                     disposableRepository.Dispose();
                 }
@@ -515,8 +521,8 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
                 throw new InvalidOperationException(errorMessage);
             }
 
-            // Cache the successfully resolved repository
-            var cacheEntry = new RepositoryCacheEntry(repository, _timeProvider.GetUtcNow().UtcDateTime);
+            // Cache the successfully resolved repository (owned by the container, not by this unit of work)
+            var cacheEntry = new RepositoryCacheEntry(repository, _timeProvider.GetUtcNow().UtcDateTime, ownedByUnitOfWork: false);
             _repositoryCache.TryAdd(cacheKey, cacheEntry);
 
             return repository;
@@ -704,39 +710,60 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
 
 #endif
     /// <summary>
-    /// Enhanced disposal implementation with proper resource cleanup.
-    /// Ensures all cached repositories and transactions are properly disposed.
+    /// Releases what this unit of work owns: a transaction it began and still holds (rolled back, then disposed) and
+    /// the repositories it created itself (repositories resolved from dependency injection are only dropped from the
+    /// cache; their container disposes them). The <see cref="DbContext"/> is not disposed: the unit of work receives it from its
+    /// creator (the dependency injection scope, a context pool lease, or the code that called the constructor), and
+    /// that owner disposes it. Disposing it here broke every other service of the same scope that uses the context,
+    /// and returned a pooled lease to the pool before its scope ended.
     /// </summary>
-    /// <param name="disposing">True if disposing; otherwise, false</param>
+    /// <param name="disposing">True if called from <see cref="Dispose()"/>; false from a finalizer (nothing to do).</param>
     protected virtual void Dispose(bool disposing)
     {
         if (_disposed || !disposing) return;
+        _disposed = true;
+
+        // An open transaction is abandoned work: roll it back explicitly so the context (which lives on) is left
+        // without a transaction and without the uncommitted rows, whatever the provider does on dispose
+        var transaction = _currentTransaction;
+        _currentTransaction = null;
+        if (transaction != null)
+        {
+            try
+            {
+                transaction.Rollback();
+                _metrics?.RecordTransaction("rollback");
+            }
+            catch (Exception ex)
+            {
+                // Rollback can fail when the connection is already broken; disposal must not throw
+                System.Diagnostics.Debug.WriteLine($"Error rolling back the UnitOfWork transaction: {ex.Message}");
+            }
+            finally
+            {
+                transaction.Dispose();
+            }
+        }
 
         try
         {
-            // Dispose current transaction if exists
-            _currentTransaction?.Dispose();
-
-            // Dispose all cached repositories
             DisposeCachedRepositories();
-
-            // Dispose the context
-            context?.Dispose();
         }
         catch (Exception ex)
         {
             // Log disposal errors but don't throw from Dispose
             System.Diagnostics.Debug.WriteLine($"Error during UnitOfWork disposal: {ex.Message}");
         }
-        finally
-        {
-            _disposed = true;
-        }
     }
 
     /// <summary>
-    /// Disposes the open transaction, the cached repositories and the <c>DbContext</c> this unit of work wraps.
-    /// Safe to call more than once; an exception during cleanup is swallowed (written to <c>Debug</c> output only).
+    /// Rolls back and disposes a transaction begun through this unit of work and not yet committed or rolled back,
+    /// disposes the repositories it created itself and clears its repository cache (repositories resolved from
+    /// dependency injection are not disposed: the container owns them). The wrapped <see cref="DbContext"/> is NOT disposed: it belongs to the
+    /// dependency injection scope (or pool lease, or whoever passed it to the constructor), which disposes it, so other
+    /// services of the same scope can keep using it. Further repository access through this unit of work throws
+    /// <see cref="ObjectDisposedException"/>. Safe to call more than once; an exception during cleanup is swallowed
+    /// (written to <c>Debug</c> output only).
     /// </summary>
     public void Dispose()
     {
@@ -755,9 +782,13 @@ internal class RepositoryCacheEntry
     public DateTime CreatedAt { get; }
     public bool IsValid => Repository != null;
 
-    public RepositoryCacheEntry(object repository, DateTime createdAt)
+    /// <summary>True when the unit of work created the repository itself; false when it was resolved from DI.</summary>
+    public bool OwnedByUnitOfWork { get; }
+
+    public RepositoryCacheEntry(object repository, DateTime createdAt, bool ownedByUnitOfWork)
     {
         Repository = repository ?? throw new ArgumentNullException(nameof(repository));
         CreatedAt = createdAt;
+        OwnedByUnitOfWork = ownedByUnitOfWork;
     }
 }

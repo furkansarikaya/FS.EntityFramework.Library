@@ -107,7 +107,9 @@ public class DomainUnitOfWork : IDomainUnitOfWork
     }
 
     /// <summary>
-    /// Releases all resources used by the DomainUnitOfWork
+    /// Releases the aggregates registered with this domain unit of work. The wrapped <see cref="UnitOfWorks.IUnitOfWork"/>
+    /// (and its <c>DbContext</c>) is not disposed: it is injected, so its owner, normally the dependency injection scope,
+    /// disposes it; disposing it here broke every other service of the scope that uses it.
     /// </summary>
     public void Dispose()
     {
@@ -122,7 +124,6 @@ public class DomainUnitOfWork : IDomainUnitOfWork
     protected virtual void Dispose(bool disposing)
     {
         if (_disposed || !disposing) return;
-        _efUnitOfWork?.Dispose();
         _aggregatesWithEvents.Clear();
         _disposed = true;
     }
