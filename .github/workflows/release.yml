@@ -54,6 +54,29 @@ jobs:
             dotnet pack "$project" --configuration Release --no-build --output artifacts
           done
 
+      # Sibling packages must depend on the same major only ([11.0.0, 12.0.0)), never ">= 11.0.0"; EF Core likewise.
+      - name: Check dependency ranges in the packed .nuspec files
+        run: |
+          version=$(dotnet msbuild src/FS.EntityFramework.Library/FS.EntityFramework.Library.csproj -getProperty:Version)
+          major=${version%%.*}
+          sibling="[$version, $((major + 1)).0.0)"        # FS.EntityFramework.Library*
+          efcore="[$major.0.0, $((major + 1)).0.0)"        # Microsoft.EntityFrameworkCore
+          status=0
+          for package in artifacts/*.nupkg; do
+            case "$package" in *.snupkg) continue ;; esac
+            nuspec=$(unzip -p "$package" '*.nuspec')
+            while read -r id actual; do
+              [ -z "$id" ] && continue
+              expected=$sibling
+              [ "$id" = "Microsoft.EntityFrameworkCore" ] && expected=$efcore
+              if [ "$actual" != "$expected" ]; then
+                echo "::error::$(basename "$package"): $id is '$actual', expected '$expected'"
+                status=1
+              fi
+            done < <(echo "$nuspec" | sed -nE 's/.*<dependency id="(FS\.EntityFramework\.Library[^"]*|Microsoft\.EntityFrameworkCore)" version="([^"]*)".*/\1 \2/p')
+          done
+          exit $status
+
       - name: Log in to nuget.org (Trusted Publishing)
         id: nuget-login
         uses: NuGet/login@v1

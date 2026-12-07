@@ -18,7 +18,8 @@ opt-in.
 
 The package major version tracks the target framework: 11.x targets `net11.0` only (EF Core 11; this line), 10.x
 (`net10.0`) lives on `release/10.x` (security fixes only), 9.x targeted `net9.0`. Do not add other target frameworks. The version is set
-once in `Directory.Build.props`.
+once in `Directory.Build.props`; `Directory.Build.targets` publishes sibling package dependencies as
+`[Version, NextMajor)` (guarded by `FSCheckSiblingRange`, checked again on the packed .nuspec files in CI).
 
 **Provider-agnostic.** `src/` never references `Microsoft.EntityFrameworkCore.Relational` or a provider package; work
 only through EF Core abstractions (interceptors, conventions, value generators, named query filters, LINQ). Provider

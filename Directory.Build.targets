@@ -8,10 +8,19 @@
     <Target Name="FSPinSiblingRange" AfterTargets="_GetProjectReferenceVersions" Condition="'$(IsPackable)' != 'false'">
         <PropertyGroup>
             <_FSNextMajor>$([MSBuild]::Add($(Version.Split('.')[0]), 1)).0.0</_FSNextMajor>
+            <_FSSiblingRangeApplied>true</_FSSiblingRangeApplied>
         </PropertyGroup>
         <ItemGroup>
             <_ProjectReferencesWithVersions Update="@(_ProjectReferencesWithVersions)" ProjectVersion="[$(Version), $(_FSNextMajor))" />
         </ItemGroup>
+    </Target>
+
+    <!-- Guard: FSPinSiblingRange hooks an internal NuGet target. If NuGet renames it, the hook silently stops running;
+         this fails the pack of every package with a ProjectReference instead. CI also checks the ranges in the packed
+         .nuspec files (build.yml, release.yml). -->
+    <Target Name="FSCheckSiblingRange" BeforeTargets="GenerateNuspec" Condition="'$(IsPackable)' != 'false' And '@(ProjectReference)' != ''">
+        <Error Condition="'$(_FSSiblingRangeApplied)' != 'true'"
+               Text="FSPinSiblingRange did not run: NuGet's _GetProjectReferenceVersions target changed; sibling dependencies would be published as '&gt;= $(Version)'." />
     </Target>
 
 </Project>

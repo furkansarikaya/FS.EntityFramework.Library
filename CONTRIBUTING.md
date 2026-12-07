@@ -63,6 +63,7 @@ The SQL Server image is linux/amd64 only. On Apple Silicon it runs under Rosetta
 - `release/10.x` (`net10.0`) receives security fixes only. 9.x and older are not maintained.
 - The package's major version follows the .NET version it targets. Please do not add other target frameworks.
 - The version of every package is set once, in [`Directory.Build.props`](Directory.Build.props).
+- [`Directory.Build.targets`](Directory.Build.targets) makes the packages depend on each other as `[11.0.0, 12.0.0)`; `dotnet pack` fails if that hook stops running, and CI checks the ranges in the packed .nuspec files.
 
 Create your branch from `main` and open the pull request against `main`.
 
