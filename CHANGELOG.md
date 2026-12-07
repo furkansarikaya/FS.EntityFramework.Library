@@ -173,6 +173,16 @@ Packages:
 - `ModelConfigurationBuilder.ComplexValueObjectsFromAssembly(assembly)` configures concrete, non-generic `ValueObject`
   types in an assembly as EF Core complex types and maps their get-only auto-properties through the backing field. The
   reflection-based scan is marked `[RequiresUnreferencedCode]`.
+- `WithOptimisticConcurrency(Action<ConcurrencyOptions>?)` (opt-in): maps `IAggregateRoot.Version` as a concurrency
+  token by convention (explicit configuration wins). Every aggregate root a save writes (modified, soft-deleted,
+  deleted, or with changed owned entities) gets the version it was loaded with plus one, with the loaded version as the
+  check; `AggregateRoot<TKey>` counts unsaved `IncrementVersion()` calls so disconnected updates are not false
+  conflicts. Conflicts that involve an aggregate root throw the new `ConcurrencyConflictException`, which derives from
+  `DbUpdateConcurrencyException` (not `DomainException`), so existing `catch (DbUpdateConcurrencyException)` blocks
+  and `Entries`-based retries keep working; it adds `AggregateType`, `Id` and `ErrorCode` (`CONCURRENCY_CONFLICT`), and
+  EF Core's exception is its `InnerException`. `ConcurrencyOptions.IncrementVersionOnModify` and
+  `TranslateConcurrencyExceptions` turn the two behaviors off separately. Contexts built from options outside the
+  container now also fail at resolution when only `WithOptimisticConcurrency()` is configured.
 - `FS.EntityFramework.Library.AspNetCore` package with `UsingHttpContext(claimType)`
   (`FrameworkReference Microsoft.AspNetCore.App`, no package dependencies).
 - `TimeProvider` everywhere: `AddFSEntityFramework<T>()`, `AddGenericUnitOfWork*` and `AddDomainEvents*` register
@@ -327,8 +337,9 @@ SQL Server) and covered by a regression test:
   `TargetInvocationException`. `UnitOfWork` logs the errors it swallows during disposal through `ILogger` as well.
 - The per-context DI scope table locked on the `ConditionalWeakTable` itself (one process-wide lock per context
   resolve); it is lock free now (a slot per context, compare-and-swap on scope end).
-- Documentation: `AggregateRoot.Version` advances only when a domain event is raised, so as a concurrency token it does
-  not detect concurrent changes that raise no event (docs/domain-modeling.md).
+- Documentation: `AggregateRoot.Version` mapped by hand advances only when a domain event is raised, so as a
+  concurrency token it does not detect concurrent changes that raise no event; `WithOptimisticConcurrency()` changes it
+  on every write (docs/domain-modeling.md).
 - `DomainUnitOfWork` dispatched each domain event twice when `DomainEventInterceptor` was configured.
 - `WithAutoHandlerDiscovery()` and `WithAutoRepositoryDiscovery()` scanned the library assembly instead of the calling
   application assembly.

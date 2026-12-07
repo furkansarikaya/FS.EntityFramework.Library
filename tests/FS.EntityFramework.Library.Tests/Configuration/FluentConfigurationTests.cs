@@ -273,8 +273,10 @@ public sealed class FluentConfigurationTests
     {
         var assembly = typeof(FluentConfigurationTests).Assembly;
 
+        // The shared test model only: other test classes declare aggregates of their own (nested model fixtures)
         static ServiceDescriptor[] Repositories(IServiceCollection services) =>
-            services.Where(d => d.ServiceType.IsGenericType && d.ServiceType.GetGenericTypeDefinition() == typeof(IDomainRepository<,>)).ToArray();
+            services.Where(d => d.ServiceType.IsGenericType && d.ServiceType.GetGenericTypeDefinition() == typeof(IDomainRepository<,>)
+                                && d.ServiceType.GenericTypeArguments[0].Namespace == typeof(Order).Namespace).ToArray();
 
         var scanned = new ServiceCollection();
         scanned.AddDomainRepositoriesFromAssembly(assembly, ServiceLifetime.Transient);

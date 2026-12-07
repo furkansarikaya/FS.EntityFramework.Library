@@ -130,7 +130,7 @@ public static class FluentDependencyInjection
         var configuration = new ServiceDescriptor(
             optionsConfigurationType,
             Activator.CreateInstance(configurationType, GetGeneratedKeyTypes(services), GetLoggingLifetime(services),
-                ConvertsSoftDeletes(services))!);
+                ConvertsSoftDeletes(services), GetConcurrencyOptions(services))!);
         var existingConfiguration = services.FirstOrDefault(d =>
             d.ServiceType == optionsConfigurationType && !d.IsKeyedService && d.ImplementationInstance?.GetType() == configurationType);
         if (existingConfiguration != null)
@@ -341,8 +341,9 @@ public static class FluentDependencyInjection
 
     /// <summary>
     /// A registration factory that creates the context from options it built itself (not from the container's
-    /// <c>DbContextOptions&lt;TContext&gt;</c>) bypasses the options configuration, so audit, domain events and ID
-    /// generation would silently not run. That fails here, at resolution, when any of them is configured.
+    /// <c>DbContextOptions&lt;TContext&gt;</c>) bypasses the options configuration, so audit, domain events, ID
+    /// generation and optimistic concurrency would silently not run. That fails here, at resolution, when any of them
+    /// is configured.
     /// </summary>
     private static void EnsureLibraryOptionsApplied(DbContext context, IServiceProvider serviceProvider)
     {
@@ -354,15 +355,17 @@ public static class FluentDependencyInjection
         var libraryFeatureConfigured = isServiceProviderIsService != null &&
             (isServiceProviderIsService.IsService(typeof(AuditInterceptor)) ||
              isServiceProviderIsService.IsService(typeof(DomainEventInterceptor)) ||
-             isServiceProviderIsService.IsService(typeof(IdGenerationInterceptor)));
+             isServiceProviderIsService.IsService(typeof(IdGenerationInterceptor)) ||
+             isServiceProviderIsService.IsService(typeof(ConcurrencyOptions)));
         if (!libraryFeatureConfigured)
             return;
 
         var contextType = context.GetType().Name;
         throw new InvalidOperationException(
             $"The {contextType} instance was created with options that did not come from the service container, so " +
-            "FS.EntityFramework.Library cannot apply audit, domain events or ID generation to it (they would silently " +
-            $"not run). In the registration factory, use the container's options, for example " +
+            "FS.EntityFramework.Library cannot apply audit, domain events, ID generation or optimistic concurrency " +
+            "to it (they would silently not run). In the registration factory, use the container's options, " +
+            "for example " +
             $"sp => new {contextType}(sp.GetRequiredService<DbContextOptions<{contextType}>>()), or register the " +
             "context with AddDbContext, AddDbContextPool or AddDbContextFactory.");
     }
@@ -380,6 +383,9 @@ public static class FluentDependencyInjection
 
     private static ServiceLifetime? GetLoggingLifetime(IServiceCollection services) =>
         services.LastOrDefault(d => d.ServiceType == typeof(IDbContextLoggingConfiguration) && !d.IsKeyedService)?.Lifetime;
+
+    private static ConcurrencyOptions? GetConcurrencyOptions(IServiceCollection services) =>
+        services.LastOrDefault(d => d.ServiceType == typeof(ConcurrencyOptions) && !d.IsKeyedService)?.ImplementationInstance as ConcurrencyOptions;
 
     /// <summary>
     /// Returns the key types for which an <see cref="IIdGenerator{TKey}"/> is registered, provided the ID generation

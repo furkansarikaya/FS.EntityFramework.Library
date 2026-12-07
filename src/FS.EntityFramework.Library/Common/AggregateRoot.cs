@@ -7,10 +7,13 @@ namespace FS.EntityFramework.Library.Common;
 /// Provides domain event management, versioning, and consistency enforcement
 /// </summary>
 /// <typeparam name="TKey">The type of the aggregate root identifier</typeparam>
-public abstract class AggregateRoot<TKey> : Common.BaseEntity<TKey>, IAggregateRoot
+public abstract class AggregateRoot<TKey> : Common.BaseEntity<TKey>, IAggregateRoot, IUnsavedVersionIncrements
     where TKey : IEquatable<TKey>
 {
     private long _version = 1;
+
+    // IncrementVersion() calls not saved yet (a field without a property: never mapped)
+    private long _unsavedVersionIncrements;
 
     /// <summary>
     /// Initializes a new instance of the AggregateRoot class
@@ -44,7 +47,14 @@ public abstract class AggregateRoot<TKey> : Common.BaseEntity<TKey>, IAggregateR
     protected void IncrementVersion()
     {
         _version++;
+        _unsavedVersionIncrements++;
     }
+
+    /// <inheritdoc />
+    long IUnsavedVersionIncrements.UnsavedVersionIncrements => _unsavedVersionIncrements;
+
+    /// <inheritdoc />
+    void IUnsavedVersionIncrements.ClearUnsavedVersionIncrements() => _unsavedVersionIncrements = 0;
 
     /// <summary>
     /// Raises a domain event from this aggregate

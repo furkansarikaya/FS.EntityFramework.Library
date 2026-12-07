@@ -79,11 +79,12 @@ Merge into `main` before tagging: README.md and the package release notes link t
   when every constructor takes `DbContextOptions` and the options were built by EF Core.
 
 **Interceptors (`Interceptors/`).** One bridge, `ScopedSaveChangesInterceptor`, is added to the options and calls the
-scoped audit, soft delete, domain-event and ID-generation logic, then the scoped/transient `WithInterceptor<T>()` save
-interceptors. Order: interceptors from the options action → the bridge → singleton `WithInterceptor<T>()` interceptors
-→ interceptors added in `OnConfiguring`. Inside the bridge, async is audit → soft delete → events → ids → app; sync is
-the events guard first (it throws for pending events with handlers before anything is modified) → audit → soft delete
-→ ids → app.
+scoped audit, soft delete, domain-event, aggregate-version and ID-generation logic, then the scoped/transient
+`WithInterceptor<T>()` save interceptors. Order: interceptors from the options action → the bridge → singleton
+`WithInterceptor<T>()` interceptors → `ConcurrencyTranslationInterceptor` (`WithOptimisticConcurrency()`) →
+interceptors added in `OnConfiguring`. Inside the bridge, async is audit → soft delete → events → versions → ids →
+app; sync is the events guard first (it throws for pending events with handlers before anything is modified) → audit →
+soft delete → versions → ids → app.
 
 **Soft delete.** The query filter is a named filter `"FS.SoftDelete"` (`SoftDeleteQueryFilter.Name`), applied by
 `modelBuilder.ApplySoftDeleteQueryFilters()` or `FSDbContext` + `WithSoftDelete()`. Bypasses (`IncludeDeleted`,

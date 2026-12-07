@@ -41,6 +41,7 @@ Every feature is optional. `AddFSEntityFramework<TContext>()` alone registers `I
 | `.UsingUserContext<TUserContext>()` | builder | User from a registered `IUserContext` implementation | [Audit](audit.md) |
 | `.UsingStaticUser(string)` | builder | A fixed user (jobs, tests) | [Audit](audit.md) |
 | `WithSoftDelete()` | builder | Converts deletes of `ISoftDelete` entities into soft deletes (with or without audit) and registers the soft delete model configuration used by `FSDbContext` | [Soft delete](soft-delete.md) |
+| `WithOptimisticConcurrency(...)` | builder | Aggregate `Version` as concurrency token, incremented on every write; conflicts as `ConcurrencyConflictException` | [Domain model](../domain-modeling.md#optimistic-concurrency) |
 | `WithIdGeneration()` | `IIdGenerationConfigurationBuilder` | Key generation; `.WithGenerator<TKey, TGenerator>()`, `.WithGenerator<TKey>(instance)`, `.WithGenerator<TKey>(factory)`, `.Complete()` | [ID generation](id-generation.md) |
 | `WithGuidV7()` | builder | GUID v7 for `Guid` keys (core package) | [ID generation](id-generation.md) |
 | `WithUlid()` | builder | ULID for `Ulid` keys (package `…UlidGenerator`) | [ID generation](id-generation.md) |

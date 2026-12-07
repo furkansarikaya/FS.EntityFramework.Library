@@ -1,4 +1,5 @@
 using FS.EntityFramework.Library.Infrastructure;
+using FS.EntityFramework.Library.ValueGeneration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -24,8 +25,12 @@ namespace FS.EntityFramework.Library.Interceptors;
 /// <para>
 /// Order: the synchronous <c>SaveChanges()</c> runs the domain event interceptor first, so when synchronous dispatch
 /// is refused the library has changed nothing (no audit values, no soft delete conversion); then audit, soft delete,
-/// ID generation. The asynchronous save runs audit, soft delete, domain events, ID generation (as in 10.x). The other
-/// members are forwarded in the order audit, soft delete, domain events, ID generation. Scoped and transient
+/// aggregate versions (<c>WithOptimisticConcurrency()</c>), ID generation. The asynchronous save runs audit, soft
+/// delete, domain events, aggregate versions, ID generation. Versions come after soft delete (a soft delete is a write)
+/// and after event handlers (aggregates they change are written too). The other members are forwarded in the
+/// asynchronous order. The <c>WithOptimisticConcurrency()</c> conflict translation is not part of the bridge: it is
+/// <see cref="ConcurrencyTranslationInterceptor"/>, added after the singleton <c>WithInterceptor&lt;T&gt;()</c>
+/// interceptors so that they can suppress a conflict first. Scoped and transient
 /// <c>WithInterceptor&lt;T&gt;()</c> interceptors run after the library's, in registration order, for every member;
 /// one whose type is already among the context's own interceptors (added in <c>AddDbContext</c> or
 /// <c>OnConfiguring</c>) is skipped, so it never runs twice. The bridge runs at the position of the library in the
@@ -49,11 +54,13 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
         var softDelete = services.Get<SoftDeleteInterceptor>();
         var events = services.Get<DomainEventInterceptor>();
         var ids = services.Get<IdGenerationInterceptor>();
+        var versions = FindConcurrency(context) is { IncrementVersionOnModify: true } ? AggregateVersionInterceptor.Instance : null;
 
         if (synchronousSaving && events != null) list.Add(events);
         if (audit != null) list.Add(audit);
         if (softDelete != null) list.Add(softDelete);
         if (!synchronousSaving && events != null) list.Add(events);
+        if (versions != null) list.Add(versions);
         if (ids != null) list.Add(ids);
 
         AddApplicationInterceptors(services.Services, context, list);
@@ -172,6 +179,9 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
             result = await interceptor.ThrowingConcurrencyExceptionAsync(eventData, result, cancellationToken);
         return result;
     }
+
+    private static OptimisticConcurrencyOptionsExtension? FindConcurrency(DbContext? context) =>
+        context?.GetService<IDbContextOptions>().FindExtension<OptimisticConcurrencyOptionsExtension>();
 }
 
 /// <summary>

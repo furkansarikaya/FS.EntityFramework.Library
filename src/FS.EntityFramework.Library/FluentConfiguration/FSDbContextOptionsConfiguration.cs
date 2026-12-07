@@ -23,11 +23,14 @@ namespace FS.EntityFramework.Library.FluentConfiguration;
 /// Lifetime of the registered <see cref="IDbContextLoggingConfiguration"/> (<c>WithDetailedLogging()</c>), or
 /// <see langword="null"/> when none is registered.
 /// </param>
+/// <param name="concurrencyOptions">
+/// The <c>WithOptimisticConcurrency()</c> options, or <see langword="null"/> when the feature is off; captured once.
+/// </param>
 /// <remarks>
 /// Everything it adds is stateless and safe to share across scopes (options may be singletons). It only adds to the
 /// options and never rebuilds the interceptor list, so the application's interceptors stay exactly as configured.
 /// </remarks>
-internal sealed class FSDbContextOptionsConfiguration<TContext>(IReadOnlySet<Type> generatedKeyTypes, ServiceLifetime? loggingLifetime, bool deferCascades)
+internal sealed class FSDbContextOptionsConfiguration<TContext>(IReadOnlySet<Type> generatedKeyTypes, ServiceLifetime? loggingLifetime, bool deferCascades, ConcurrencyOptions? concurrencyOptions)
     : IDbContextOptionsConfiguration<TContext>
     where TContext : DbContext
 {
@@ -37,6 +40,9 @@ internal sealed class FSDbContextOptionsConfiguration<TContext>(IReadOnlySet<Typ
     /// Gets the key types with a registered generator.
     /// </summary>
     internal IReadOnlySet<Type> GeneratedKeyTypes { get; } = generatedKeyTypes;
+
+    private readonly OptimisticConcurrencyOptionsExtension? _concurrency =
+        concurrencyOptions == null ? null : new OptimisticConcurrencyOptionsExtension(concurrencyOptions);
 
     /// <inheritdoc />
     public void Configure(IServiceProvider serviceProvider, DbContextOptionsBuilder optionsBuilder)
@@ -61,6 +67,11 @@ internal sealed class FSDbContextOptionsConfiguration<TContext>(IReadOnlySet<Typ
                 optionsBuilder.AddInterceptors((IInterceptor)serviceProvider.GetRequiredService(registration.InterceptorType));
         }
 
+        // WithOptimisticConcurrency() translation, after the bridge and the singleton interceptors so that any of them
+        // can still suppress the conflict
+        if (_concurrency is { TranslateConcurrencyExceptions: true })
+            optionsBuilder.AddInterceptors(ConcurrencyTranslationInterceptor.Instance);
+
         // Per-context state reset for pooled contexts
         // (and, with soft delete conversion, cascade/orphan deletion deferred to SaveChanges)
         if (optionsBuilder.Options.FindExtension<FSContextOptionsExtension>() == null)
@@ -69,6 +80,9 @@ internal sealed class FSDbContextOptionsConfiguration<TContext>(IReadOnlySet<Typ
         // Keys generated on Add() by the registered IIdGenerator<TKey> (provider-agnostic model convention)
         if (GeneratedKeyTypes.Count > 0)
             infrastructure.AddOrUpdateExtension(new IdGenerationOptionsExtension(GeneratedKeyTypes));
+
+        if (_concurrency != null)
+            infrastructure.AddOrUpdateExtension(_concurrency);
 
         // WithDetailedLogging(): resolved directly unless a scoped/transient implementation was registered, which
         // then gets a short-lived scope (valid for singleton options under scope validation)

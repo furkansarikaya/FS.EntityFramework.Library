@@ -1,3 +1,5 @@
+using FS.EntityFramework.Library.Domain;
+using FS.EntityFramework.Library.FluentConfiguration;
 using Microsoft.EntityFrameworkCore;
 
 namespace FS.EntityFramework.Library.IntegrationTests.Scenarios;
@@ -49,6 +51,31 @@ public abstract class ConcurrencyScenarios(DatabaseServer server) : ProviderTest
 
         await using var db = NewContext();
         Assert.Equal(2, (await db.Orders.SingleAsync(Ct)).Version);
+    }
+
+    [Fact]
+    public async Task WithOptimisticConcurrency_versions_plain_writes_and_translates_the_conflict()
+    {
+        var id = Guid.Parse("0190d000-0000-7000-8000-00000000000e");
+        await SeedAsync(db => db.Orders.Add(new Order(id) { Number = "V-1" }));
+
+        var a = Host(b => b.WithOptimisticConcurrency()).Db;
+        var b = Host(b => b.WithOptimisticConcurrency()).Db;
+        var orderA = await a.Orders.SingleAsync(Ct);
+        var orderB = await b.Orders.SingleAsync(Ct);
+
+        orderA.Number = "V-2"; // no domain event: the library sets Version 1 -> 2
+        await a.SaveChangesAsync(Ct);
+        Assert.Equal(2, orderA.Version);
+
+        orderB.Number = "V-stale";
+        var conflict = await Assert.ThrowsAsync<ConcurrencyConflictException>(() => b.SaveChangesAsync(Ct));
+        Assert.Equal(id, conflict.Id);
+        Assert.IsType<DbUpdateConcurrencyException>(conflict.InnerException);
+
+        await using var db = NewContext();
+        var stored = await db.Orders.SingleAsync(Ct);
+        Assert.Equal(("V-2", 2L), (stored.Number, stored.Version));
     }
 }
 
