@@ -123,10 +123,11 @@ for `IRepository.GetAsync`.
 
 **Domain events.** `DomainEventInterceptor` dispatches in `SavingChanges` (inside the save's transaction, before the
 rows are written). The default `DomainEventDispatcher` runs events sequentially, handlers of one event in parallel,
-and isolates handler exceptions (`events.handler.errors`).
+and isolates handler exceptions (`fs.efcore.domain_event.handler.errors`).
 
 **Metrics (`Diagnostics/FSEntityFrameworkMetrics.cs`).** Meter `FS.EntityFramework.Library`, opt-in via
-`WithMetrics()`; durations use `TimeProvider`.
+`WithMetrics()`; durations use `TimeProvider`. Tracing: opt-in `WithTracing()`, static `FSEntityFrameworkTracing.ActivitySource`;
+repository operations go through `RepositoryOperationObserver` (metrics + activity, nothing when unobserved).
 
 **Ownership.** `UnitOfWork`/`DomainUnitOfWork.Dispose` never dispose the DI-owned context, `IUnitOfWork` or
 DI-resolved repositories; an open transaction is rolled back.

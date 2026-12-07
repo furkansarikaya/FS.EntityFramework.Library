@@ -40,7 +40,7 @@ includes the GUID v7 that the non-generic `AggregateRoot` assigns in its constru
 
 Generation uses the registered singleton `TimeProvider` (a scoped `TimeProvider` is unsupported because the generator
 is singleton), so a `FakeTimeProvider` gives predictable timestamps in tests. Each generated key is counted in
-`interceptor.idgeneration.generated` when [metrics](metrics.md) are on.
+`fs.efcore.id_generation.generated` when [metrics](metrics.md) are on.
 
 Notes:
 

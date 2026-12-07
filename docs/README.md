@@ -29,7 +29,7 @@ API; if a sample and the library disagree, that is a documentation bug — pleas
 | [Soft delete](configuration/soft-delete.md) | `ISoftDelete`, the named `"FS.SoftDelete"` filter, restore, hard delete, tenant filters |
 | [ID generation](configuration/id-generation.md) | GUID v7, ULID, custom generators, keys assigned on `Add()`, compiled models |
 | [Domain events](configuration/domain-events.md) | Raising, handling and dispatching events, synchronous `SaveChanges()` |
-| [Metrics and logging](configuration/metrics.md) | OpenTelemetry-compatible metrics, EF Core logging through `ILoggerFactory` |
+| [Metrics, tracing and logging](configuration/metrics.md) | OpenTelemetry-compatible metrics and tracing, EF Core logging through `ILoggerFactory` |
 
 ## Domain-driven design
 

@@ -11,6 +11,23 @@ namespace FS.EntityFramework.Library.FluentConfiguration;
 public static class AdvancedConfigurationExtensions
 {
     /// <summary>
+    /// Enables tracing: repository operations, unit of work saves and transactions, and domain event dispatches create
+    /// activities on <see cref="FSEntityFrameworkTracing.ActivitySource"/> (<c>FS.EntityFramework.Library</c>).
+    /// Default: tracing is OFF. Even when enabled, no activity is created while nobody listens to the source.
+    /// </summary>
+    /// <param name="builder">The FS.EntityFramework builder.</param>
+    /// <returns>The builder for method chaining.</returns>
+    public static IFSEntityFrameworkBuilder WithTracing(this IFSEntityFrameworkBuilder builder)
+    {
+        builder.Services.TryAddSingleton<TracingEnabled>();
+
+        // Create the source now, before the application registers its tracer: a listener that compares with
+        // FSEntityFrameworkTracing.ActivitySource would otherwise trigger its creation from inside its own callback
+        FSEntityFrameworkTracing.EnsureCreated();
+        return builder;
+    }
+
+    /// <summary>
     /// Enables OpenTelemetry-compatible production metrics for FS.EntityFramework.Library.
     /// Metrics are collected via System.Diagnostics.Metrics and can be consumed by any
     /// OpenTelemetry-compatible collector. Default: metrics are OFF.
@@ -73,3 +90,6 @@ public static class AdvancedConfigurationExtensions
         return builder;
     }
 }
+
+/// <summary>Registered by <see cref="AdvancedConfigurationExtensions.WithTracing"/>: its presence turns tracing on.</summary>
+internal sealed class TracingEnabled;

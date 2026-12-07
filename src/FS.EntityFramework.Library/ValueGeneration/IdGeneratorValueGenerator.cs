@@ -34,7 +34,7 @@ internal sealed class IdGeneratorValueGenerator(Type keyType) : ValueGenerator
         var generated = services.Get<IIdGeneratorFactory>()?.GetGeneratorForType(keyType)?.Generate();
         if (generated != null)
         {
-            services.Get<FSEntityFrameworkMetrics>()?.RecordIdGeneration(keyType.Name);
+            services.Get<FSEntityFrameworkMetrics>()?.RecordIdGeneration(FSEntityFrameworkTracing.TypeName(keyType));
             return generated;
         }
 

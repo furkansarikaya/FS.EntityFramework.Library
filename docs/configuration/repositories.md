@@ -48,7 +48,7 @@ var orderId = await uow.ExecuteInTransactionAsync(async () =>
 
 The context belongs to whoever created it — normally the DI scope (or the pool). `UnitOfWork.Dispose()` does **not**
 dispose the context. It rolls back and disposes a transaction begun through it that is still open (counted as a
-`rollback` in `unitofwork.transactions`) and disposes only repositories it created itself; repositories resolved from
+`rollback` in `fs.efcore.unit_of_work.transactions`) and disposes only repositories it created itself; repositories resolved from
 DI are left to the container. After `Dispose()`, repository access through the unit of work throws
 `ObjectDisposedException`. If you construct `new UnitOfWork(context, serviceProvider)` yourself, dispose the context
 yourself.

@@ -46,7 +46,7 @@ claim type must match (`"sub"` vs `ClaimTypes.NameIdentifier` depending on JWT c
 **Domain event handlers do not run.** Configure a dispatcher and handlers (`WithDomainEvents().UsingDefaultDispatcher()
 .WithAutoHandlerDiscovery().Complete()`); handlers in another assembly need `WithAutoHandlerDiscovery(assembly)`.
 The default dispatcher isolates handler exceptions: a failing handler is logged as an error (category
-`FS.EntityFramework.Library.Events.DomainEventDispatcher`), counted in `events.handler.errors` and does not surface.
+`FS.EntityFramework.Library.Events.DomainEventDispatcher`), counted in `fs.efcore.domain_event.handler.errors` and does not surface.
 Check your logs, or enable [metrics](configuration/metrics.md) to count them.
 
 **`ORDER BY Id` is not chronological on SQL Server with GUID v7 keys.** That is how `uniqueidentifier` sorts; see

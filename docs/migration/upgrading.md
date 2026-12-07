@@ -487,7 +487,7 @@ first page; pass `page - 1`.
 
 - Dispatched in `SavingChanges`: before the rows are written, inside the current transaction (unchanged, now
   documented). The default dispatcher isolates handler exceptions: a failing handler is counted in the
-  `events.handler.errors` metric and does not stop the save or the other handlers. A custom dispatcher that throws
+  `fs.efcore.domain_event.handler.errors` metric and does not stop the save or the other handlers. A custom dispatcher that throws
   aborts the save.
 - `DomainUnitOfWork` no longer dispatches each event a second time when `DomainEventInterceptor` is configured.
 - `WithAutoHandlerDiscovery()` (and `WithAutoRepositoryDiscovery()`) scan the calling assembly. In 10.x they scanned the
@@ -586,6 +586,49 @@ backwards. The counter (RFC 9562 method 1) is seeded randomly per millisecond, s
 guaranteed; beyond that the embedded timestamp moves ahead of the clock without waiting. On SQL Server,
 `uniqueidentifier` does not sort by GUID byte order, so the sequential benefit of v7 keys is limited there (see
 [providers](../providers.md#guid-ordering)).
+
+### Metrics instrument renames
+
+11.0 renames the instruments to the OpenTelemetry-style `fs.efcore.*` namespace, reports durations in **seconds**
+(`s`, was `ms`: divide old thresholds by 1000), adds annotation units to the counters (`{operation}`, `{error}`, ...),
+and renames the attributes. Update dashboards, alerts and queries:
+
+| 10.x instrument | 11.0 instrument | Unit (10.x → 11.0) |
+|---|---|---|
+| `repository.operations` | `fs.efcore.repository.operations` | — → `{operation}` |
+| `repository.operations.errors` | `fs.efcore.repository.operation.errors` | — → `{error}` |
+| `repository.operation.duration` | `fs.efcore.repository.operation.duration` | `ms` → `s` |
+| `unitofwork.savechanges` | `fs.efcore.unit_of_work.save_changes` | — → `{call}` |
+| `unitofwork.transactions` | `fs.efcore.unit_of_work.transactions` | — → `{operation}` |
+| `unitofwork.cache.hits` | `fs.efcore.unit_of_work.repository_cache.hits` | — → `{hit}` |
+| `unitofwork.cache.misses` | `fs.efcore.unit_of_work.repository_cache.misses` | — → `{miss}` |
+| `interceptor.audit.entities` | `fs.efcore.audit.entities` | — → `{entity}` |
+| `interceptor.idgeneration.generated` | `fs.efcore.id_generation.generated` | — → `{id}` |
+| `events.dispatched` | `fs.efcore.domain_event.dispatches` | — → `{event}` |
+| `events.handler.errors` | `fs.efcore.domain_event.handler.errors` | — → `{error}` |
+| `events.dispatch.duration` | `fs.efcore.domain_event.dispatch.duration` | `ms` → `s` |
+
+| 10.x attribute | 11.0 attribute |
+|---|---|
+| `operation` | `fs.efcore.operation` |
+| `error_type` (short type name, `InvalidOperationException`) | `error.type` (full type name, `System.InvalidOperationException`) |
+| `status` | `fs.efcore.status` (failures also carry `error.type`) |
+| `type` (transactions) | `fs.efcore.transaction.operation` |
+| `state` | `fs.efcore.entity.state` |
+| `key_type` (`Guid`) | `fs.efcore.key.type` (`System.Guid`) |
+| `event_type` (short type name) | `fs.efcore.event.type` (full type name) |
+| `handler_type` (short type name) | `fs.efcore.handler.type` (full type name) |
+
+Repository measurements changed too. 10.x counted only `add`, `update`, `delete`, `bulk_insert`, `bulk_delete` and
+`query` (`GetByIdAsync` only), and measured duration and errors only for `AddAsync`. 11.0 measures every repository
+operation with its own lower_snake_case name (`get_by_id`, `get_all`, `find`, `count`, `get_paged`, ...; `query` is
+gone; see the [metrics guide](../configuration/metrics.md#metrics)), each with one count, one duration and one error
+on failure; `DomainRepository` specification queries are measured too (new). Calls made by another operation are not
+counted separately (`AddAsync(saveChanges: true)` is one `add`).
+
+`FSEntityFrameworkMetrics` takes an optional `IMeterFactory` (resolved from the container): with `services.AddMetrics()`
+or a host, the meter is created by the factory, which owns it. `new FSEntityFrameworkMetrics()` still creates its own
+meter.
 
 ### Smaller changes
 

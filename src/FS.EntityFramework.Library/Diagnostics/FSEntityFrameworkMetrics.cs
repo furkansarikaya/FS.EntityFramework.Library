@@ -7,6 +7,12 @@ namespace FS.EntityFramework.Library.Diagnostics;
 /// OpenTelemetry-compatible metrics for FS.EntityFramework.Library using System.Diagnostics.Metrics.
 /// Metrics are opt-in and must be enabled via .WithMetrics() in the fluent configuration.
 /// </summary>
+/// <remarks>
+/// Instrument names use the <c>fs.efcore.</c> prefix, durations are in seconds (<c>s</c>) and failures carry the
+/// OpenTelemetry <c>error.type</c> attribute. When an <see cref="IMeterFactory"/> is registered (for example by
+/// <c>services.AddMetrics()</c> or the ASP.NET Core host) the meter is created by that factory, which owns it; otherwise
+/// this instance creates and disposes its own meter.
+/// </remarks>
 public sealed class FSEntityFrameworkMetrics : IDisposable
 {
     /// <summary>
@@ -18,9 +24,27 @@ public sealed class FSEntityFrameworkMetrics : IDisposable
     /// The meter version: the library's informational version without the source revision suffix
     /// (for example <c>11.0.0</c>), or the assembly version when no informational version is present.
     /// </summary>
-    internal static readonly string MeterVersion = GetMeterVersion();
+    internal static readonly string MeterVersion = GetLibraryVersion();
+
+    /// <summary>
+    /// Histogram bucket boundaries (seconds) advised for durations, the OpenTelemetry database client
+    /// recommendation (<c>db.client.operation.duration</c>).
+    /// </summary>
+    internal static readonly IReadOnlyList<double> DurationBucketBoundaries =
+        [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10];
+
+    // Attribute names shared by metrics and activities
+    internal const string OperationTag = "fs.efcore.operation";
+    internal const string StatusTag = "fs.efcore.status";
+    internal const string TransactionOperationTag = "fs.efcore.transaction.operation";
+    internal const string EntityStateTag = "fs.efcore.entity.state";
+    internal const string KeyTypeTag = "fs.efcore.key.type";
+    internal const string EventTypeTag = "fs.efcore.event.type";
+    internal const string HandlerTypeTag = "fs.efcore.handler.type";
+    internal const string ErrorTypeTag = "error.type";
 
     private readonly Meter _meter;
+    private readonly bool _ownsMeter;
 
     // Repository metrics
     private readonly Counter<long> _repositoryOperations;
@@ -45,62 +69,98 @@ public sealed class FSEntityFrameworkMetrics : IDisposable
     /// <summary>
     /// Initializes a new instance of the FSEntityFrameworkMetrics class
     /// </summary>
-    public FSEntityFrameworkMetrics()
+    /// <param name="meterFactory">
+    /// Optional factory that creates (and owns) the meter. When <see langword="null"/>, the instance creates its own
+    /// meter and disposes it in <see cref="Dispose"/>.
+    /// </param>
+    public FSEntityFrameworkMetrics(IMeterFactory? meterFactory = null)
     {
-        _meter = new Meter(MeterName, MeterVersion);
+        if (meterFactory != null)
+        {
+            _meter = meterFactory.Create(new MeterOptions(MeterName) { Version = MeterVersion });
+        }
+        else
+        {
+            _meter = new Meter(MeterName, MeterVersion);
+            _ownsMeter = true;
+        }
+
+        var durationAdvice = new InstrumentAdvice<double> { HistogramBucketBoundaries = DurationBucketBoundaries };
 
         _repositoryOperations = _meter.CreateCounter<long>(
-            "repository.operations",
-            description: "Total number of repository operations");
+            "fs.efcore.repository.operations",
+            unit: "{operation}",
+            description: "Number of repository operations");
 
         _repositoryOperationErrors = _meter.CreateCounter<long>(
-            "repository.operations.errors",
-            description: "Total number of repository operation errors");
+            "fs.efcore.repository.operation.errors",
+            unit: "{error}",
+            description: "Number of repository operations that failed");
 
         _repositoryOperationDuration = _meter.CreateHistogram<double>(
-            "repository.operation.duration",
-            unit: "ms",
-            description: "Duration of repository operations in milliseconds");
+            "fs.efcore.repository.operation.duration",
+            unit: "s",
+            description: "Duration of repository operations",
+            tags: null,
+            advice: durationAdvice);
 
         _saveChanges = _meter.CreateCounter<long>(
-            "unitofwork.savechanges",
-            description: "Total number of SaveChanges calls");
+            "fs.efcore.unit_of_work.save_changes",
+            unit: "{call}",
+            description: "Number of unit of work SaveChanges calls");
 
         _transactions = _meter.CreateCounter<long>(
-            "unitofwork.transactions",
-            description: "Total number of transaction operations");
+            "fs.efcore.unit_of_work.transactions",
+            unit: "{operation}",
+            description: "Number of unit of work transaction operations");
 
         _cacheHits = _meter.CreateCounter<long>(
-            "unitofwork.cache.hits",
-            description: "Total number of repository cache hits");
+            "fs.efcore.unit_of_work.repository_cache.hits",
+            unit: "{hit}",
+            description: "Number of unit of work repository cache hits");
 
         _cacheMisses = _meter.CreateCounter<long>(
-            "unitofwork.cache.misses",
-            description: "Total number of repository cache misses");
+            "fs.efcore.unit_of_work.repository_cache.misses",
+            unit: "{miss}",
+            description: "Number of unit of work repository cache misses");
 
         _auditEntities = _meter.CreateCounter<long>(
-            "interceptor.audit.entities",
-            description: "Total number of entities processed by audit interceptor");
+            "fs.efcore.audit.entities",
+            unit: "{entity}",
+            description: "Number of entities stamped by the audit interceptor");
 
         _idGeneration = _meter.CreateCounter<long>(
-            "interceptor.idgeneration.generated",
-            description: "Total number of IDs generated");
+            "fs.efcore.id_generation.generated",
+            unit: "{id}",
+            description: "Number of generated keys");
 
         _eventsDispatched = _meter.CreateCounter<long>(
-            "events.dispatched",
-            description: "Total number of domain events dispatched");
+            "fs.efcore.domain_event.dispatches",
+            unit: "{event}",
+            description: "Number of dispatched domain events");
 
         _eventHandlerErrors = _meter.CreateCounter<long>(
-            "events.handler.errors",
-            description: "Total number of domain event handler errors");
+            "fs.efcore.domain_event.handler.errors",
+            unit: "{error}",
+            description: "Number of domain event handler failures");
 
         _eventDispatchDuration = _meter.CreateHistogram<double>(
-            "events.dispatch.duration",
-            unit: "ms",
-            description: "Duration of domain event dispatch in milliseconds");
+            "fs.efcore.domain_event.dispatch.duration",
+            unit: "s",
+            description: "Duration of domain event dispatch",
+            tags: null,
+            advice: durationAdvice);
     }
 
-    private static string GetMeterVersion()
+    /// <summary>
+    /// <see langword="true"/> when a listener is subscribed to any repository instrument; repository operations skip
+    /// the timing work otherwise.
+    /// </summary>
+    internal bool RepositoryEnabled =>
+        _repositoryOperations.Enabled || _repositoryOperationDuration.Enabled || _repositoryOperationErrors.Enabled;
+
+    /// <summary>The library version without the source revision suffix (meter and activity source version).</summary>
+    internal static string GetLibraryVersion()
     {
         var assembly = typeof(FSEntityFrameworkMetrics).Assembly;
         var informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
@@ -116,51 +176,71 @@ public sealed class FSEntityFrameworkMetrics : IDisposable
     /// <summary>
     /// Records a repository operation
     /// </summary>
-    /// <param name="operation">The operation type (add, update, delete, query, bulk_insert, bulk_delete)</param>
+    /// <param name="operation">The operation name in lower_snake_case (for example <c>add</c>, <c>get_by_id</c>)</param>
     public void RecordRepositoryOperation(string operation)
     {
-        _repositoryOperations.Add(1, new KeyValuePair<string, object?>("operation", operation));
+        _repositoryOperations.Add(1, new KeyValuePair<string, object?>(OperationTag, operation));
     }
 
     /// <summary>
     /// Records a repository operation error
     /// </summary>
-    /// <param name="operation">The operation type</param>
-    /// <param name="errorType">The error type name</param>
+    /// <param name="operation">The operation name</param>
+    /// <param name="errorType">The <c>error.type</c> value: the full name of the exception type</param>
     public void RecordRepositoryError(string operation, string errorType)
     {
         _repositoryOperationErrors.Add(1,
-            new KeyValuePair<string, object?>("operation", operation),
-            new KeyValuePair<string, object?>("error_type", errorType));
+            new KeyValuePair<string, object?>(OperationTag, operation),
+            new KeyValuePair<string, object?>(ErrorTypeTag, errorType));
     }
 
     /// <summary>
     /// Records the duration of a repository operation
     /// </summary>
-    /// <param name="operation">The operation type</param>
-    /// <param name="durationMs">The duration in milliseconds</param>
-    public void RecordRepositoryDuration(string operation, double durationMs)
+    /// <param name="operation">The operation name</param>
+    /// <param name="durationSeconds">The duration in seconds</param>
+    /// <param name="errorType">The <c>error.type</c> value when the operation failed; <see langword="null"/> on success</param>
+    public void RecordRepositoryDuration(string operation, double durationSeconds, string? errorType = null)
     {
-        _repositoryOperationDuration.Record(durationMs,
-            new KeyValuePair<string, object?>("operation", operation));
+        if (errorType is null)
+        {
+            _repositoryOperationDuration.Record(durationSeconds,
+                new KeyValuePair<string, object?>(OperationTag, operation));
+        }
+        else
+        {
+            _repositoryOperationDuration.Record(durationSeconds,
+                new KeyValuePair<string, object?>(OperationTag, operation),
+                new KeyValuePair<string, object?>(ErrorTypeTag, errorType));
+        }
     }
 
     /// <summary>
     /// Records a SaveChanges call
     /// </summary>
     /// <param name="success">Whether the operation succeeded</param>
-    public void RecordSaveChanges(bool success)
+    /// <param name="errorType">The <c>error.type</c> value when the save failed</param>
+    public void RecordSaveChanges(bool success, string? errorType = null)
     {
-        _saveChanges.Add(1, new KeyValuePair<string, object?>("status", success ? "success" : "failure"));
+        if (success || errorType is null)
+        {
+            _saveChanges.Add(1, new KeyValuePair<string, object?>(StatusTag, success ? "success" : "failure"));
+        }
+        else
+        {
+            _saveChanges.Add(1,
+                new KeyValuePair<string, object?>(StatusTag, "failure"),
+                new KeyValuePair<string, object?>(ErrorTypeTag, errorType));
+        }
     }
 
     /// <summary>
     /// Records a transaction operation
     /// </summary>
-    /// <param name="type">The transaction type (begin, commit, rollback)</param>
+    /// <param name="type">The transaction operation (begin, commit, rollback)</param>
     public void RecordTransaction(string type)
     {
-        _transactions.Add(1, new KeyValuePair<string, object?>("type", type));
+        _transactions.Add(1, new KeyValuePair<string, object?>(TransactionOperationTag, type));
     }
 
     /// <summary>
@@ -186,7 +266,7 @@ public sealed class FSEntityFrameworkMetrics : IDisposable
     /// <param name="count">The number of entities</param>
     public void RecordAuditEntities(string state, int count = 1)
     {
-        _auditEntities.Add(count, new KeyValuePair<string, object?>("state", state));
+        _auditEntities.Add(count, new KeyValuePair<string, object?>(EntityStateTag, state));
     }
 
     /// <summary>
@@ -195,7 +275,7 @@ public sealed class FSEntityFrameworkMetrics : IDisposable
     /// <param name="keyType">The key type name</param>
     public void RecordIdGeneration(string keyType)
     {
-        _idGeneration.Add(1, new KeyValuePair<string, object?>("key_type", keyType));
+        _idGeneration.Add(1, new KeyValuePair<string, object?>(KeyTypeTag, keyType));
     }
 
     /// <summary>
@@ -204,7 +284,7 @@ public sealed class FSEntityFrameworkMetrics : IDisposable
     /// <param name="eventType">The event type name</param>
     public void RecordEventDispatched(string eventType)
     {
-        _eventsDispatched.Add(1, new KeyValuePair<string, object?>("event_type", eventType));
+        _eventsDispatched.Add(1, new KeyValuePair<string, object?>(EventTypeTag, eventType));
     }
 
     /// <summary>
@@ -215,24 +295,28 @@ public sealed class FSEntityFrameworkMetrics : IDisposable
     public void RecordEventHandlerError(string eventType, string handlerType)
     {
         _eventHandlerErrors.Add(1,
-            new KeyValuePair<string, object?>("event_type", eventType),
-            new KeyValuePair<string, object?>("handler_type", handlerType));
+            new KeyValuePair<string, object?>(EventTypeTag, eventType),
+            new KeyValuePair<string, object?>(HandlerTypeTag, handlerType));
     }
 
     /// <summary>
     /// Records the duration of a domain event dispatch
     /// </summary>
     /// <param name="eventType">The event type name</param>
-    /// <param name="durationMs">The duration in milliseconds</param>
-    public void RecordEventDispatchDuration(string eventType, double durationMs)
+    /// <param name="durationSeconds">The duration in seconds</param>
+    public void RecordEventDispatchDuration(string eventType, double durationSeconds)
     {
-        _eventDispatchDuration.Record(durationMs,
-            new KeyValuePair<string, object?>("event_type", eventType));
+        _eventDispatchDuration.Record(durationSeconds,
+            new KeyValuePair<string, object?>(EventTypeTag, eventType));
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Disposes the meter when this instance created it. A meter created by an <see cref="IMeterFactory"/> belongs to
+    /// the factory and is left alone.
+    /// </summary>
     public void Dispose()
     {
-        _meter.Dispose();
+        if (_ownsMeter)
+            _meter.Dispose();
     }
 }

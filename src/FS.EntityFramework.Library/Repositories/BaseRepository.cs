@@ -20,12 +20,18 @@ namespace FS.EntityFramework.Library.Repositories;
 /// <param name="context">The Entity Framework context instance</param>
 /// <param name="metrics">Optional metrics instance (null when metrics are not enabled)</param>
 /// <param name="timeProvider">
-/// Clock used to measure operation durations for metrics. Defaults to <see cref="TimeProvider.System"/>.
+/// Clock used to measure operation durations for metrics. Defaults to the registered <see cref="TimeProvider"/>, else
+/// <see cref="TimeProvider.System"/>.
+/// </param>
+/// <param name="tracingEnabled">
+/// Whether repository operations create activities (<c>WithTracing()</c>). <see langword="null"/> (the default, also for
+/// repositories created by the container) detects it from the context's application service provider.
 /// </param>
 public class BaseRepository<TEntity, TKey>(
     DbContext context,
     FSEntityFrameworkMetrics? metrics = null,
-    TimeProvider? timeProvider = null) : IRepository<TEntity, TKey>
+    TimeProvider? timeProvider = null,
+    bool? tracingEnabled = null) : IRepository<TEntity, TKey>
     where TEntity : BaseEntity<TKey>
     where TKey : IEquatable<TKey>
 {
@@ -35,9 +41,14 @@ public class BaseRepository<TEntity, TKey>(
     protected readonly DbContext Context = context;
 
     /// <summary>
-    /// The clock used to measure operation durations.
+    /// Measures and traces the operations (shared with <c>DomainRepository</c>).
     /// </summary>
-    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly RepositoryOperationObserver _observer = RepositoryOperationObserver.ForContext(
+        context, typeof(TEntity), metrics, timeProvider, tracingEnabled, resolveMetrics: false);
+
+    private Task Measure(string operation, Func<Task> action) => _observer.Measure(operation, action);
+
+    private Task<TResult> Measure<TResult>(string operation, Func<Task<TResult>> action) => _observer.Measure(operation, action);
 
     /// <summary>
     /// The DbSet for the entity type
@@ -52,21 +63,24 @@ public class BaseRepository<TEntity, TKey>(
     /// <param name="disableTracking">Whether to disable change tracking</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>The entity if found, otherwise null</returns>
-    public virtual async Task<TEntity?> GetByIdAsync(TKey id,
+    public virtual Task<TEntity?> GetByIdAsync(TKey id,
         List<Expression<Func<TEntity, object>>>? includes = null,
         bool disableTracking = false,
-        CancellationToken cancellationToken = default)
-    {
-        metrics?.RecordRepositoryOperation("query");
-        var query = GetQueryable(disableTracking);
+        CancellationToken cancellationToken = default) =>
+        // State instead of a closure: nothing is allocated for the measurement when nobody observes
+        _observer.Measure("get_by_id", (Repository: this, Id: id, Includes: includes, DisableTracking: disableTracking, Ct: cancellationToken),
+            static async state =>
+            {
+                var query = state.Repository.GetQueryable(state.DisableTracking);
 
-        if (includes != null && includes.Count != 0)
-        {
-            query = query.ApplyInclude(includes);
-        }
+                if (state.Includes != null && state.Includes.Count != 0)
+                {
+                    query = query.ApplyInclude(state.Includes);
+                }
 
-        return await query.FirstOrDefaultAsync(e => e.Id.Equals(id), cancellationToken);
-    }
+                var id = state.Id;
+                return await query.FirstOrDefaultAsync(e => e.Id.Equals(id), state.Ct);
+            });
 
     /// <summary>
     /// Gets all entities from the repository
@@ -79,14 +93,17 @@ public class BaseRepository<TEntity, TKey>(
         bool disableTracking = true,
         CancellationToken cancellationToken = default)
     {
-        var query = GetQueryable(disableTracking);
-
-        if (includes != null && includes.Count != 0)
+        return await Measure("get_all", async () =>
         {
-            query = query.ApplyInclude(includes);
-        }
+            var query = GetQueryable(disableTracking);
 
-        return await query.ToListAsync(cancellationToken);
+            if (includes != null && includes.Count != 0)
+            {
+                query = query.ApplyInclude(includes);
+            }
+
+            return await query.ToListAsync(cancellationToken);
+        });
     }
 
     /// <summary>
@@ -98,24 +115,13 @@ public class BaseRepository<TEntity, TKey>(
     /// <returns>The added entity</returns>
     public virtual async Task<TEntity> AddAsync(TEntity entity, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
-        var startTimestamp = metrics != null ? _timeProvider.GetTimestamp() : 0L;
-        try
+        return await Measure("add", async () =>
         {
-            await DbSet.AddAsync(entity, cancellationToken);
-            if (saveChanges)
-                await SaveChangesAsync(cancellationToken);
-            metrics?.RecordRepositoryOperation("add");
-            return entity;
-        }
-        catch (Exception ex)
-        {
-            metrics?.RecordRepositoryError("add", ex.GetType().Name);
-            throw;
-        }
-        finally
-        {
-            metrics?.RecordRepositoryDuration("add", _timeProvider.GetElapsedTime(startTimestamp).TotalMilliseconds);
-        }
+                await DbSet.AddAsync(entity, cancellationToken);
+                if (saveChanges)
+                    await SaveChangesAsync(cancellationToken);
+                return entity;
+        });
     }
 
     /// <summary>
@@ -126,10 +132,12 @@ public class BaseRepository<TEntity, TKey>(
     /// <param name="cancellationToken">Cancellation token</param>
     public virtual async Task UpdateAsync(TEntity entity, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
-        metrics?.RecordRepositoryOperation("update");
-        Context.Entry(entity).State = EntityState.Modified;
-        if (saveChanges)
-            await SaveChangesAsync(cancellationToken);
+        await Measure("update", async () =>
+        {
+            Context.Entry(entity).State = EntityState.Modified;
+            if (saveChanges)
+                await SaveChangesAsync(cancellationToken);
+        });
     }
 
     /// <summary>
@@ -140,11 +148,13 @@ public class BaseRepository<TEntity, TKey>(
     /// <param name="cancellationToken">Cancellation token</param>
     public virtual async Task DeleteAsync(TEntity entity, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
-        metrics?.RecordRepositoryOperation("delete");
-        Context.Entry(entity).State = EntityState.Deleted;
+        await Measure("delete", async () =>
+        {
+            Context.Entry(entity).State = EntityState.Deleted;
 
-        if (saveChanges)
-            await SaveChangesAsync(cancellationToken);
+            if (saveChanges)
+                await SaveChangesAsync(cancellationToken);
+        });
     }
 
     /// <summary>
@@ -155,9 +165,12 @@ public class BaseRepository<TEntity, TKey>(
     /// <param name="cancellationToken">Cancellation token</param>
     public virtual async Task DeleteAsync(TKey id, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
-        var entity = await GetByIdAsync(id, cancellationToken: cancellationToken);
-        if (entity != null)
-            await DeleteAsync(entity, saveChanges, cancellationToken);
+        await Measure("delete", async () =>
+        {
+            var entity = await GetByIdAsync(id, cancellationToken: cancellationToken);
+            if (entity != null)
+                await DeleteAsync(entity, saveChanges, cancellationToken);
+        });
     }
 
     /// <summary>
@@ -168,11 +181,14 @@ public class BaseRepository<TEntity, TKey>(
     /// <param name="cancellationToken">Cancellation token</param>
     public async Task HardDeleteAsync(TEntity entity, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
-        Context.Remove(entity);
-        // Recorded after Remove(): an entity that cannot be removed (not an entity of the model) leaves no request
-        Context.EnableBypassSoftDelete(entity);
-        if (saveChanges)
-            await SaveChangesAsync(cancellationToken);
+        await Measure("hard_delete", async () =>
+        {
+            Context.Remove(entity);
+            // Recorded after Remove(): an entity that cannot be removed (not an entity of the model) leaves no request
+            Context.EnableBypassSoftDelete(entity);
+            if (saveChanges)
+                await SaveChangesAsync(cancellationToken);
+        });
     }
 
     /// <summary>
@@ -183,9 +199,12 @@ public class BaseRepository<TEntity, TKey>(
     /// <param name="cancellationToken">Cancellation token</param>
     public async Task HardDeleteAsync(TKey id, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
-        var entity = await GetByIdAsync(id, cancellationToken: cancellationToken);
-        if (entity != null)
-            await HardDeleteAsync(entity, saveChanges, cancellationToken);
+        await Measure("hard_delete", async () =>
+        {
+            var entity = await GetByIdAsync(id, cancellationToken: cancellationToken);
+            if (entity != null)
+                await HardDeleteAsync(entity, saveChanges, cancellationToken);
+        });
     }
 
     /// <summary>
@@ -193,18 +212,21 @@ public class BaseRepository<TEntity, TKey>(
     /// </summary>
     public virtual async Task RestoreAsync(TEntity entity, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
-        if (entity is not ISoftDelete softDeleteEntity)
+        await Measure("restore", async () =>
         {
-            throw new InvalidOperationException($"Entity {typeof(TEntity).Name} does not implement ISoftDelete interface");
-        }
+            if (entity is not ISoftDelete softDeleteEntity)
+            {
+                throw new InvalidOperationException($"Entity {typeof(TEntity).Name} does not implement ISoftDelete interface");
+            }
 
-        softDeleteEntity.IsDeleted = false;
-        softDeleteEntity.DeletedAt = null;
-        softDeleteEntity.DeletedBy = null;
-        Context.Entry(entity).State = EntityState.Modified;
+            softDeleteEntity.IsDeleted = false;
+            softDeleteEntity.DeletedAt = null;
+            softDeleteEntity.DeletedBy = null;
+            Context.Entry(entity).State = EntityState.Modified;
 
-        if (saveChanges)
-            await SaveChangesAsync(cancellationToken);
+            if (saveChanges)
+                await SaveChangesAsync(cancellationToken);
+        });
     }
 
     /// <summary>
@@ -212,12 +234,15 @@ public class BaseRepository<TEntity, TKey>(
     /// </summary>
     public virtual async Task RestoreAsync(TKey id, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
-        // Ignore only the library's soft delete filter: the application's own named filters (tenants, ...) stay active
-        var entity = await DbSet.IgnoreQueryFilters([SoftDeleteQueryFilter.Name])
-            .FirstOrDefaultAsync(e => e.Id.Equals(id), cancellationToken);
+        await Measure("restore", async () =>
+        {
+            // Ignore only the library's soft delete filter: the application's own named filters (tenants, ...) stay active
+            var entity = await DbSet.IgnoreQueryFilters([SoftDeleteQueryFilter.Name])
+                .FirstOrDefaultAsync(e => e.Id.Equals(id), cancellationToken);
 
-        if (entity != null)
-            await RestoreAsync(entity, saveChanges, cancellationToken);
+            if (entity != null)
+                await RestoreAsync(entity, saveChanges, cancellationToken);
+        });
     }
 
     /// <summary>
@@ -228,10 +253,12 @@ public class BaseRepository<TEntity, TKey>(
     /// <param name="cancellationToken">Cancellation token</param>
     public async Task BulkInsertAsync(IEnumerable<TEntity> entities, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
-        metrics?.RecordRepositoryOperation("bulk_insert");
-        await DbSet.AddRangeAsync(entities, cancellationToken);
-        if (saveChanges)
-            await SaveChangesAsync(cancellationToken);
+        await Measure("bulk_insert", async () =>
+        {
+            await DbSet.AddRangeAsync(entities, cancellationToken);
+            if (saveChanges)
+                await SaveChangesAsync(cancellationToken);
+        });
     }
 
     /// <summary>
@@ -242,9 +269,12 @@ public class BaseRepository<TEntity, TKey>(
     /// <param name="cancellationToken">Cancellation token</param>
     public async Task BulkUpdate(IEnumerable<TEntity> entities, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
-        DbSet.UpdateRange(entities);
-        if (saveChanges)
-            await SaveChangesAsync(cancellationToken);
+        await Measure("bulk_update", async () =>
+        {
+            DbSet.UpdateRange(entities);
+            if (saveChanges)
+                await SaveChangesAsync(cancellationToken);
+        });
     }
 
     /// <summary>
@@ -255,24 +285,26 @@ public class BaseRepository<TEntity, TKey>(
     /// <param name="cancellationToken">Cancellation token</param>
     public async Task BulkDeleteAsync(Expression<Func<TEntity, bool>> predicate, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
-        metrics?.RecordRepositoryOperation("bulk_delete");
-        var hasIsDeleted = typeof(ISoftDelete).IsAssignableFrom(typeof(TEntity));
-        if (hasIsDeleted)
+        await Measure("bulk_delete", async () =>
         {
-            var entities = await DbSet.Where(predicate).ToListAsync(cancellationToken);
-            foreach (var entity in entities)
+            var hasIsDeleted = typeof(ISoftDelete).IsAssignableFrom(typeof(TEntity));
+            if (hasIsDeleted)
             {
-                Context.Entry(entity).State = EntityState.Deleted;
+                var entities = await DbSet.Where(predicate).ToListAsync(cancellationToken);
+                foreach (var entity in entities)
+                {
+                    Context.Entry(entity).State = EntityState.Deleted;
+                }
             }
-        }
-        else
-        {
-            var entities = await DbSet.Where(predicate).ToListAsync(cancellationToken);
-            DbSet.RemoveRange(entities);
-        }
+            else
+            {
+                var entities = await DbSet.Where(predicate).ToListAsync(cancellationToken);
+                DbSet.RemoveRange(entities);
+            }
 
-        if (saveChanges)
-            await SaveChangesAsync(cancellationToken);
+            if (saveChanges)
+                await SaveChangesAsync(cancellationToken);
+        });
     }
 
     /// <summary>
@@ -282,10 +314,13 @@ public class BaseRepository<TEntity, TKey>(
     /// <returns>The number of state entries written to the database</returns>
     public virtual async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
-        var result = await Context.SaveChangesAsync(cancellationToken);
-        if(Context.IsBypassSoftDeleteEnabled())
-            Context.DisableBypassSoftDelete();
-        return result;
+        return await Measure("save_changes", async () =>
+        {
+            var result = await Context.SaveChangesAsync(cancellationToken);
+            if(Context.IsBypassSoftDeleteEnabled())
+                Context.DisableBypassSoftDelete();
+            return result;
+        });
     }
 
     /// <summary>
@@ -304,13 +339,16 @@ public class BaseRepository<TEntity, TKey>(
         bool disableTracking = true,
         CancellationToken cancellationToken = default)
     {
-        var query = GetQueryable(disableTracking);
+        return await Measure("get_with_include_string", async () =>
+        {
+            var query = GetQueryable(disableTracking);
 
-        query = query.ApplySpecification(predicate)
-            .ApplyInclude(includeString)
-            .ApplyOrder(orderBy);
+            query = query.ApplySpecification(predicate)
+                .ApplyInclude(includeString)
+                .ApplyOrder(orderBy);
 
-        return await query.ToListAsync(cancellationToken);
+            return await query.ToListAsync(cancellationToken);
+        });
     }
 
     /// <summary>
@@ -329,13 +367,16 @@ public class BaseRepository<TEntity, TKey>(
         bool disableTracking = true,
         CancellationToken cancellationToken = default)
     {
-        var query = GetQueryable(disableTracking);
+        return await Measure("get_with_includes", async () =>
+        {
+            var query = GetQueryable(disableTracking);
 
-        query = query.ApplySpecification(predicate)
-            .ApplyInclude(includes)
-            .ApplyOrder(orderBy);
+            query = query.ApplySpecification(predicate)
+                .ApplyInclude(includes)
+                .ApplyOrder(orderBy);
 
-        return await query.ToListAsync(cancellationToken);
+            return await query.ToListAsync(cancellationToken);
+        });
     }
 
     /// <summary>
@@ -344,7 +385,8 @@ public class BaseRepository<TEntity, TKey>(
     /// <param name="spec">The specification containing query criteria</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>A read-only list of entities matching the specification</returns>
-    public virtual async Task<IReadOnlyList<TEntity>> GetAsync(BaseSpecification<TEntity> spec, CancellationToken cancellationToken = default) => await ApplySpecification(spec).ToListAsync(cancellationToken);
+    public virtual async Task<IReadOnlyList<TEntity>> GetAsync(BaseSpecification<TEntity> spec, CancellationToken cancellationToken = default) =>
+        await Measure("get", () => ApplySpecification(spec).ToListAsync(cancellationToken));
 
     /// <summary>
     /// Gets a paginated list of entities
@@ -367,13 +409,16 @@ public class BaseRepository<TEntity, TKey>(
         CancellationToken cancellationToken = default)
     {
         IQueryablePaginateExtensions.Skip(pageIndex, pageSize, 0, nameof(pageIndex), nameof(pageSize));
-        var query = GetQueryable(disableTracking);
+        return await Measure("get_paged", async () =>
+        {
+            var query = GetQueryable(disableTracking);
 
-        query = query.ApplySpecification(predicate)
-            .ApplyInclude(includes)
-            .ApplyOrder(orderBy);
+            query = query.ApplySpecification(predicate)
+                .ApplyInclude(includes)
+                .ApplyOrder(orderBy);
 
-        return await query.ToPaginateAsync(pageIndex, pageSize, 0, cancellationToken);
+            return await query.ToPaginateAsync(pageIndex, pageSize, 0, cancellationToken);
+        });
     }
 
     /// <summary>
@@ -397,18 +442,21 @@ public class BaseRepository<TEntity, TKey>(
         CancellationToken cancellationToken = default)
     {
         IQueryablePaginateExtensions.Skip(pageIndex, pageSize, 0, nameof(pageIndex), nameof(pageSize));
-        var query = GetQueryable(disableTracking);
+        return await Measure("get_paged_with_filter", async () =>
+        {
+            var query = GetQueryable(disableTracking);
 
-        var filterOptions = ResolveFilterOptions();
-        query = query.ApplyFilter(filter, filterOptions)
-            .ApplyInclude(includes);
+            var filterOptions = ResolveFilterOptions();
+            query = query.ApplyFilter(filter, filterOptions)
+                .ApplyInclude(includes);
 
-        // Explicit orderBy takes precedence; fallback to FilterModel.Sorts
-        query = orderBy != null
-            ? query.ApplyOrder(orderBy)
-            : query.ApplySort(filter, filterOptions);
+            // Explicit orderBy takes precedence; fallback to FilterModel.Sorts
+            query = orderBy != null
+                ? query.ApplyOrder(orderBy)
+                : query.ApplySort(filter, filterOptions);
 
-        return await query.ToPaginateAsync(pageIndex, pageSize, 0, cancellationToken);
+            return await query.ToPaginateAsync(pageIndex, pageSize, 0, cancellationToken);
+        });
     }
 
     /// <summary>
@@ -419,20 +467,22 @@ public class BaseRepository<TEntity, TKey>(
     /// <param name="disableTracking">Whether to disable change tracking</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>The first matching entity or null</returns>
-    public async Task<TEntity?> FirstOrDefaultAsync(Expression<Func<TEntity, bool>> predicate,
+    public Task<TEntity?> FirstOrDefaultAsync(Expression<Func<TEntity, bool>> predicate,
         List<Expression<Func<TEntity, object>>>? includes = null,
         bool disableTracking = true,
-        CancellationToken cancellationToken = default)
-    {
-        var query = GetQueryable(disableTracking);
+        CancellationToken cancellationToken = default) =>
+        _observer.Measure("first_or_default", (Repository: this, Predicate: predicate, Includes: includes, DisableTracking: disableTracking, Ct: cancellationToken),
+            static async state =>
+            {
+                var query = state.Repository.GetQueryable(state.DisableTracking);
 
-        if (includes != null && includes.Count != 0)
-        {
-            query = query.ApplyInclude(includes);
-        }
+                if (state.Includes != null && state.Includes.Count != 0)
+                {
+                    query = query.ApplyInclude(state.Includes);
+                }
 
-        return await query.FirstOrDefaultAsync(predicate, cancellationToken);
-    }
+                return await query.FirstOrDefaultAsync(state.Predicate, state.Ct);
+            });
 
     /// <summary>
     /// Finds entities matching the predicate with optional ordering and includes
@@ -445,13 +495,16 @@ public class BaseRepository<TEntity, TKey>(
     /// <returns>An enumerable of matching entities</returns>
     public async Task<IEnumerable<TEntity>> FindAsync(Expression<Func<TEntity, bool>> predicate, Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null, List<Expression<Func<TEntity, object>>>? includes = null, bool disableTracking = true, CancellationToken cancellationToken = default)
     {
-        var query = GetQueryable(disableTracking);
+        return await Measure("find", async () =>
+        {
+            var query = GetQueryable(disableTracking);
 
-        query = query.ApplySpecification(predicate)
-            .ApplyInclude(includes)
-            .ApplyOrder(orderBy);
+            query = query.ApplySpecification(predicate)
+                .ApplyInclude(includes)
+                .ApplyOrder(orderBy);
 
-        return await query.ToListAsync(cancellationToken);
+            return await query.ToListAsync(cancellationToken);
+        });
     }
 
     /// <summary>
@@ -460,11 +513,9 @@ public class BaseRepository<TEntity, TKey>(
     /// <param name="predicate">The predicate to match</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>True if any entity matches the predicate; otherwise, false</returns>
-    public async Task<bool> ExistsAsync(Expression<Func<TEntity, bool>> predicate, CancellationToken cancellationToken = default)
-    {
-        var query = GetQueryable();
-        return await query.AnyAsync(predicate, cancellationToken);
-    }
+    public Task<bool> ExistsAsync(Expression<Func<TEntity, bool>> predicate, CancellationToken cancellationToken = default) =>
+        _observer.Measure("exists", (Repository: this, Predicate: predicate, Ct: cancellationToken),
+            static async state => await state.Repository.GetQueryable().AnyAsync(state.Predicate, state.Ct));
 
     /// <summary>
     /// Gets the count of entities matching the predicate
@@ -472,14 +523,16 @@ public class BaseRepository<TEntity, TKey>(
     /// <param name="predicate">The predicate to match (optional, counts all if null)</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>The count of matching entities</returns>
-    public virtual async Task<int> CountAsync(Expression<Func<TEntity, bool>>? predicate = null, CancellationToken cancellationToken = default)
-    {
-        var query = GetQueryable();
+    public virtual Task<int> CountAsync(Expression<Func<TEntity, bool>>? predicate = null, CancellationToken cancellationToken = default) =>
+        _observer.Measure("count", (Repository: this, Predicate: predicate, Ct: cancellationToken),
+            static async state =>
+            {
+                var query = state.Repository.GetQueryable();
 
-        if (predicate != null)
-            query = query.Where(predicate);
-        return await query.CountAsync(cancellationToken);
-    }
+                if (state.Predicate != null)
+                    query = query.Where(state.Predicate);
+                return await query.CountAsync(state.Ct);
+            });
 
     /// <summary>
     /// Gets the raw IQueryable for advanced LINQ operations
@@ -495,27 +548,32 @@ public class BaseRepository<TEntity, TKey>(
         bool disableTracking = true,
         CancellationToken cancellationToken = default)
     {
-        var query = GetQueryable(disableTracking);
-
-        if (includes != null && includes.Count != 0)
+        return await Measure("single_or_default", async () =>
         {
-            query = query.ApplyInclude(includes);
-        }
+            var query = GetQueryable(disableTracking);
 
-        return await query.SingleOrDefaultAsync(predicate, cancellationToken);
+            if (includes != null && includes.Count != 0)
+            {
+                query = query.ApplyInclude(includes);
+            }
+
+            return await query.SingleOrDefaultAsync(predicate, cancellationToken);
+        });
     }
 
     /// <inheritdoc />
-    public virtual async Task<bool> AnyAsync(
+    public virtual Task<bool> AnyAsync(
         Expression<Func<TEntity, bool>>? predicate = null,
-        CancellationToken cancellationToken = default)
-    {
-        var query = GetQueryable(true);
+        CancellationToken cancellationToken = default) =>
+        _observer.Measure("any", (Repository: this, Predicate: predicate, Ct: cancellationToken),
+            static async state =>
+            {
+                var query = state.Repository.GetQueryable(true);
 
-        return predicate == null
-            ? await query.AnyAsync(cancellationToken)
-            : await query.AnyAsync(predicate, cancellationToken);
-    }
+                return state.Predicate == null
+                    ? await query.AnyAsync(state.Ct)
+                    : await query.AnyAsync(state.Predicate, state.Ct);
+            });
 
     #region Projection Methods Implementation
 
@@ -525,11 +583,14 @@ public class BaseRepository<TEntity, TKey>(
         Expression<Func<TEntity, TResult>> selector,
         CancellationToken cancellationToken = default)
     {
-        return await DbSet
-            .AsNoTracking()
-            .Where(e => e.Id.Equals(id))
-            .Select(selector)
-            .FirstOrDefaultAsync(cancellationToken);
+        return await Measure("get_by_id", async () =>
+        {
+            return await DbSet
+                .AsNoTracking()
+                .Where(e => e.Id.Equals(id))
+                .Select(selector)
+                .FirstOrDefaultAsync(cancellationToken);
+        });
     }
 
     /// <inheritdoc />
@@ -537,10 +598,13 @@ public class BaseRepository<TEntity, TKey>(
         Expression<Func<TEntity, TResult>> selector,
         CancellationToken cancellationToken = default)
     {
-        return await DbSet
-            .AsNoTracking()
-            .Select(selector)
-            .ToListAsync(cancellationToken);
+        return await Measure("get_all", async () =>
+        {
+            return await DbSet
+                .AsNoTracking()
+                .Select(selector)
+                .ToListAsync(cancellationToken);
+        });
     }
 
     /// <inheritdoc />
@@ -549,11 +613,14 @@ public class BaseRepository<TEntity, TKey>(
         Expression<Func<TEntity, TResult>> selector,
         CancellationToken cancellationToken = default)
     {
-        return await DbSet
-            .AsNoTracking()
-            .Where(predicate)
-            .Select(selector)
-            .FirstOrDefaultAsync(cancellationToken);
+        return await Measure("first_or_default", async () =>
+        {
+            return await DbSet
+                .AsNoTracking()
+                .Where(predicate)
+                .Select(selector)
+                .FirstOrDefaultAsync(cancellationToken);
+        });
     }
 
     /// <inheritdoc />
@@ -562,11 +629,14 @@ public class BaseRepository<TEntity, TKey>(
         Expression<Func<TEntity, TResult>> selector,
         CancellationToken cancellationToken = default)
     {
-        return await DbSet
-            .AsNoTracking()
-            .Where(predicate)
-            .Select(selector)
-            .SingleOrDefaultAsync(cancellationToken);
+        return await Measure("single_or_default", async () =>
+        {
+            return await DbSet
+                .AsNoTracking()
+                .Where(predicate)
+                .Select(selector)
+                .SingleOrDefaultAsync(cancellationToken);
+        });
     }
 
     /// <inheritdoc />
@@ -576,12 +646,15 @@ public class BaseRepository<TEntity, TKey>(
         Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
         CancellationToken cancellationToken = default)
     {
-        var query = DbSet.AsNoTracking().Where(predicate);
+        return await Measure("find", async () =>
+        {
+            var query = DbSet.AsNoTracking().Where(predicate);
 
-        if (orderBy != null)
-            query = orderBy(query);
+            if (orderBy != null)
+                query = orderBy(query);
 
-        return await query.Select(selector).ToListAsync(cancellationToken);
+            return await query.Select(selector).ToListAsync(cancellationToken);
+        });
     }
 
     /// <inheritdoc />
@@ -594,15 +667,18 @@ public class BaseRepository<TEntity, TKey>(
         CancellationToken cancellationToken = default)
     {
         IQueryablePaginateExtensions.Skip(pageIndex, pageSize, 0, nameof(pageIndex), nameof(pageSize));
-        var query = DbSet.AsNoTracking();
+        return await Measure("get_paged", async () =>
+        {
+            var query = DbSet.AsNoTracking();
 
-        if (predicate != null)
-            query = query.Where(predicate);
+            if (predicate != null)
+                query = query.Where(predicate);
 
-        if (orderBy != null)
-            query = orderBy(query);
+            if (orderBy != null)
+                query = orderBy(query);
 
-        return await query.Select(selector).ToPaginateAsync(pageIndex, pageSize, 0, cancellationToken);
+            return await query.Select(selector).ToPaginateAsync(pageIndex, pageSize, 0, cancellationToken);
+        });
     }
 
     /// <inheritdoc />
@@ -615,15 +691,18 @@ public class BaseRepository<TEntity, TKey>(
         CancellationToken cancellationToken = default)
     {
         IQueryablePaginateExtensions.Skip(pageIndex, pageSize, 0, nameof(pageIndex), nameof(pageSize));
-        var filterOptions = ResolveFilterOptions();
-        var query = DbSet.AsNoTracking().ApplyFilter(filter, filterOptions);
+        return await Measure("get_paged_with_filter", async () =>
+        {
+            var filterOptions = ResolveFilterOptions();
+            var query = DbSet.AsNoTracking().ApplyFilter(filter, filterOptions);
 
-        // Explicit orderBy takes precedence; fallback to FilterModel.Sorts
-        query = orderBy != null
-            ? orderBy(query)
-            : query.ApplySort(filter, filterOptions);
+            // Explicit orderBy takes precedence; fallback to FilterModel.Sorts
+            query = orderBy != null
+                ? orderBy(query)
+                : query.ApplySort(filter, filterOptions);
 
-        return await query.Select(selector).ToPaginateAsync(pageIndex, pageSize, 0, cancellationToken);
+            return await query.Select(selector).ToPaginateAsync(pageIndex, pageSize, 0, cancellationToken);
+        });
     }
 
     /// <inheritdoc />
@@ -632,7 +711,10 @@ public class BaseRepository<TEntity, TKey>(
         Expression<Func<TEntity, TResult>> selector,
         CancellationToken cancellationToken = default)
     {
-        return await ApplySpecification(spec).Select(selector).ToListAsync(cancellationToken);
+        return await Measure("get", async () =>
+        {
+            return await ApplySpecification(spec).Select(selector).ToListAsync(cancellationToken);
+        });
     }
 
     #endregion
@@ -650,8 +732,8 @@ public class BaseRepository<TEntity, TKey>(
         List<Expression<Func<TEntity, object>>>? includes = null,
         bool disableTracking = true,
         CancellationToken cancellationToken = default) where TCursor : IComparable<TCursor> =>
-        await CursorPageAsync(LegacyBounds(afterCursor, beforeCursor), pageSize, cursorSelector, predicate, orderBy, includes,
-            disableTracking, cancellationToken);
+        await Measure("get_cursor_paged", () => CursorPageAsync(LegacyBounds(afterCursor, beforeCursor), pageSize, cursorSelector, predicate, orderBy, includes,
+            disableTracking, cancellationToken));
 
     /// <inheritdoc />
     public virtual async Task<ICursorPaginate<TEntity, TCursor>> GetCursorPagedAsync<TCursor>(
@@ -664,8 +746,8 @@ public class BaseRepository<TEntity, TKey>(
         List<Expression<Func<TEntity, object>>>? includes = null,
         bool disableTracking = true,
         CancellationToken cancellationToken = default) where TCursor : struct, IComparable<TCursor> =>
-        await CursorPageAsync(NullableBounds(afterCursor, beforeCursor), pageSize, cursorSelector, predicate, orderBy, includes,
-            disableTracking, cancellationToken);
+        await Measure("get_cursor_paged", () => CursorPageAsync(NullableBounds(afterCursor, beforeCursor), pageSize, cursorSelector, predicate, orderBy, includes,
+            disableTracking, cancellationToken));
 
     private async Task<ICursorPaginate<TEntity, TCursor>> CursorPageAsync<TCursor>(
         CursorBounds<TCursor> bounds,
@@ -722,7 +804,7 @@ public class BaseRepository<TEntity, TKey>(
         Expression<Func<TEntity, bool>>? predicate = null,
         Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
         CancellationToken cancellationToken = default) where TCursor : IComparable<TCursor> =>
-        await CursorPageAsync(selector, LegacyBounds(afterCursor, beforeCursor), pageSize, cursorSelector, predicate, orderBy, cancellationToken);
+        await Measure("get_cursor_paged", () => CursorPageAsync(selector, LegacyBounds(afterCursor, beforeCursor), pageSize, cursorSelector, predicate, orderBy, cancellationToken));
 
     /// <inheritdoc />
     public virtual async Task<ICursorPaginate<TResult, TCursor>> GetCursorPagedAsync<TResult, TCursor>(
@@ -734,7 +816,7 @@ public class BaseRepository<TEntity, TKey>(
         Expression<Func<TEntity, bool>>? predicate = null,
         Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
         CancellationToken cancellationToken = default) where TCursor : struct, IComparable<TCursor> =>
-        await CursorPageAsync(selector, NullableBounds(afterCursor, beforeCursor), pageSize, cursorSelector, predicate, orderBy, cancellationToken);
+        await Measure("get_cursor_paged", () => CursorPageAsync(selector, NullableBounds(afterCursor, beforeCursor), pageSize, cursorSelector, predicate, orderBy, cancellationToken));
 
     private async Task<ICursorPaginate<TResult, TCursor>> CursorPageAsync<TResult, TCursor>(
         Expression<Func<TEntity, TResult>> selector,

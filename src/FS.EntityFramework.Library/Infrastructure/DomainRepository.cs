@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using System.Reflection;
 using FS.EntityFramework.Library.Common;
+using FS.EntityFramework.Library.Diagnostics;
 using FS.EntityFramework.Library.Paging;
 using FS.EntityFramework.Library.UnitOfWorks;
 using Microsoft.EntityFrameworkCore;
@@ -20,6 +21,7 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
     private readonly IUnitOfWork _unitOfWork;
     private readonly Interfaces.IRepository<TAggregate, TKey> _efRepository;
     private readonly DbContext _context;
+    private readonly RepositoryOperationObserver _observer;
 
     /// <summary>
     /// <c>RelationalQueryableExtensions.AsSplitQuery&lt;TAggregate&gt;</c>, or <see langword="null"/> when
@@ -50,6 +52,9 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         _unitOfWork = unitOfWork;
         _context = context;
         _efRepository = _unitOfWork.GetRepository<TAggregate, TKey>();
+        // Metrics, clock and WithTracing() from the context's services; the methods that delegate to the
+        // IRepository (GetByIdAsync, AddAsync, ...) are measured there
+        _observer = RepositoryOperationObserver.ForContext(context, typeof(TAggregate));
     }
 
     /// <summary>
@@ -114,8 +119,11 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
     /// <returns>Collection of aggregates matching the specification</returns>
     public async Task<IEnumerable<TAggregate>> FindAsync(Domain.ISpecification<TAggregate> specification, CancellationToken cancellationToken = default)
     {
-        var query = BuildQuery(specification);
-        return await query.ToListAsync(cancellationToken);
+        return await _observer.Measure("find", async () =>
+        {
+            var query = BuildQuery(specification);
+            return await query.ToListAsync(cancellationToken);
+        });
     }
 
     /// <summary>
@@ -124,23 +132,26 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
     /// </summary>
     public async Task<bool> AnyAsync(Domain.ISpecification<TAggregate> specification, CancellationToken cancellationToken = default)
     {
-        var query = _context.Set<TAggregate>().AsQueryable();
-
-        query = ApplyQueryFilterSettings(query, specification);
-
-        query = query.Where(specification.ToExpression());
-
-        foreach (var criteria in specification.AdditionalCriteria)
-            query = query.Where(criteria);
-
-        if (!string.IsNullOrWhiteSpace(specification.SearchTerm) &&
-            specification.SearchProperties != null &&
-            specification.SearchProperties.Any())
+        return await _observer.Measure("any", async () =>
         {
-            query = ApplySearch(query, specification);
-        }
+            var query = _context.Set<TAggregate>().AsQueryable();
 
-        return await query.AnyAsync(cancellationToken);
+            query = ApplyQueryFilterSettings(query, specification);
+
+            query = query.Where(specification.ToExpression());
+
+            foreach (var criteria in specification.AdditionalCriteria)
+                query = query.Where(criteria);
+
+            if (!string.IsNullOrWhiteSpace(specification.SearchTerm) &&
+                specification.SearchProperties != null &&
+                specification.SearchProperties.Any())
+            {
+                query = ApplySearch(query, specification);
+            }
+
+            return await query.AnyAsync(cancellationToken);
+        });
     }
 
     /// <summary>
@@ -149,23 +160,26 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
     /// </summary>
     public async Task<int> CountAsync(Domain.ISpecification<TAggregate> specification, CancellationToken cancellationToken = default)
     {
-        var query = _context.Set<TAggregate>().AsQueryable();
-
-        query = ApplyQueryFilterSettings(query, specification);
-
-        query = query.Where(specification.ToExpression());
-
-        foreach (var criteria in specification.AdditionalCriteria)
-            query = query.Where(criteria);
-
-        if (!string.IsNullOrWhiteSpace(specification.SearchTerm) &&
-            specification.SearchProperties != null &&
-            specification.SearchProperties.Any())
+        return await _observer.Measure("count", async () =>
         {
-            query = ApplySearch(query, specification);
-        }
+            var query = _context.Set<TAggregate>().AsQueryable();
 
-        return await query.CountAsync(cancellationToken);
+            query = ApplyQueryFilterSettings(query, specification);
+
+            query = query.Where(specification.ToExpression());
+
+            foreach (var criteria in specification.AdditionalCriteria)
+                query = query.Where(criteria);
+
+            if (!string.IsNullOrWhiteSpace(specification.SearchTerm) &&
+                specification.SearchProperties != null &&
+                specification.SearchProperties.Any())
+            {
+                query = ApplySearch(query, specification);
+            }
+
+            return await query.CountAsync(cancellationToken);
+        });
     }
 
     /// <summary>
@@ -560,8 +574,11 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         Domain.ISpecification<TAggregate> specification,
         CancellationToken cancellationToken = default)
     {
-        var query = BuildQuery(specification);
-        return await query.FirstOrDefaultAsync(cancellationToken);
+        return await _observer.Measure("first_or_default", async () =>
+        {
+            var query = BuildQuery(specification);
+            return await query.FirstOrDefaultAsync(cancellationToken);
+        });
     }
 
     /// <inheritdoc />
@@ -569,8 +586,11 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         Domain.ISpecification<TAggregate> specification,
         CancellationToken cancellationToken = default)
     {
-        var query = BuildQuery(specification);
-        return await query.SingleOrDefaultAsync(cancellationToken);
+        return await _observer.Measure("single_or_default", async () =>
+        {
+            var query = BuildQuery(specification);
+            return await query.SingleOrDefaultAsync(cancellationToken);
+        });
     }
 
     #endregion
@@ -583,11 +603,14 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         Expression<Func<TAggregate, TResult>> selector,
         CancellationToken cancellationToken = default)
     {
-        return await _context.Set<TAggregate>()
-            .AsNoTracking()
-            .Where(a => a.Id.Equals(id))
-            .Select(selector)
-            .FirstOrDefaultAsync(cancellationToken);
+        return await _observer.Measure("get_by_id", async () =>
+        {
+            return await _context.Set<TAggregate>()
+                .AsNoTracking()
+                .Where(a => a.Id.Equals(id))
+                .Select(selector)
+                .FirstOrDefaultAsync(cancellationToken);
+        });
     }
 
     /// <inheritdoc />
@@ -596,8 +619,11 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         Expression<Func<TAggregate, TResult>> selector,
         CancellationToken cancellationToken = default)
     {
-        var query = BuildQuery(specification);
-        return await query.Select(selector).ToListAsync(cancellationToken);
+        return await _observer.Measure("find", async () =>
+        {
+            var query = BuildQuery(specification);
+            return await query.Select(selector).ToListAsync(cancellationToken);
+        });
     }
 
     /// <inheritdoc />
@@ -605,24 +631,27 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         Domain.ISpecification<TAggregate> specification,
         CancellationToken cancellationToken = default)
     {
-        if (specification.Selector == null)
+        return await _observer.Measure("find_with_selector", async () =>
         {
-            throw new InvalidOperationException(
-                "Specification does not have a selector defined. " +
-                "Use ApplySelector<TResult>() in your specification or use FindAsync<TResult> with an explicit selector parameter.");
-        }
+            if (specification.Selector == null)
+            {
+                throw new InvalidOperationException(
+                    "Specification does not have a selector defined. " +
+                    "Use ApplySelector<TResult>() in your specification or use FindAsync<TResult> with an explicit selector parameter.");
+            }
 
-        if (specification.SelectorResultType != typeof(TResult))
-        {
-            throw new InvalidOperationException(
-                $"Specification's selector returns {specification.SelectorResultType?.Name ?? "unknown"} " +
-                $"but {typeof(TResult).Name} was requested. " +
-                "Ensure the generic type parameter matches the selector's return type.");
-        }
+            if (specification.SelectorResultType != typeof(TResult))
+            {
+                throw new InvalidOperationException(
+                    $"Specification's selector returns {specification.SelectorResultType?.Name ?? "unknown"} " +
+                    $"but {typeof(TResult).Name} was requested. " +
+                    "Ensure the generic type parameter matches the selector's return type.");
+            }
 
-        var query = BuildQuery(specification);
-        var selector = (Expression<Func<TAggregate, TResult>>)specification.Selector;
-        return await query.Select(selector).ToListAsync(cancellationToken);
+            var query = BuildQuery(specification);
+            var selector = (Expression<Func<TAggregate, TResult>>)specification.Selector;
+            return await query.Select(selector).ToListAsync(cancellationToken);
+        });
     }
 
     /// <inheritdoc />
@@ -631,8 +660,11 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         Expression<Func<TAggregate, TResult>> selector,
         CancellationToken cancellationToken = default)
     {
-        var query = BuildQuery(specification);
-        return await query.Select(selector).FirstOrDefaultAsync(cancellationToken);
+        return await _observer.Measure("first_or_default", async () =>
+        {
+            var query = BuildQuery(specification);
+            return await query.Select(selector).FirstOrDefaultAsync(cancellationToken);
+        });
     }
 
     #endregion
@@ -664,27 +696,30 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         Domain.ISpecification<TAggregate> specification,
         CancellationToken cancellationToken = default)
     {
-        EnsurePaging(specification);
-
-        // Build query without pagination to get total count
-        var baseQuery = BuildQueryWithoutPaging(specification);
-        var totalCount = await baseQuery.CountAsync(cancellationToken);
-
-        // Build query with pagination
-        var query = BuildQuery(specification);
-        var items = await query.ToListAsync(cancellationToken);
-
-        var pageIndex = specification.Skip / specification.Take;
-        var pageSize = specification.Take;
-
-        return new Paginate<TAggregate>
+        return await _observer.Measure("find_paged", async () =>
         {
-            Index = pageIndex,
-            Size = pageSize,
-            Count = totalCount,
-            Items = items,
-            Pages = IQueryablePaginateExtensions.PageCount(totalCount, pageSize)
-        };
+            EnsurePaging(specification);
+
+            // Build query without pagination to get total count
+            var baseQuery = BuildQueryWithoutPaging(specification);
+            var totalCount = await baseQuery.CountAsync(cancellationToken);
+
+            // Build query with pagination
+            var query = BuildQuery(specification);
+            var items = await query.ToListAsync(cancellationToken);
+
+            var pageIndex = specification.Skip / specification.Take;
+            var pageSize = specification.Take;
+
+            return new Paginate<TAggregate>
+            {
+                Index = pageIndex,
+                Size = pageSize,
+                Count = totalCount,
+                Items = items,
+                Pages = IQueryablePaginateExtensions.PageCount(totalCount, pageSize)
+            };
+        });
     }
 
     /// <inheritdoc />
@@ -693,27 +728,30 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         Expression<Func<TAggregate, TResult>> selector,
         CancellationToken cancellationToken = default)
     {
-        EnsurePaging(specification);
-
-        // Build query without pagination to get total count
-        var baseQuery = BuildQueryWithoutPaging(specification);
-        var totalCount = await baseQuery.CountAsync(cancellationToken);
-
-        // Build query with pagination and projection
-        var query = BuildQuery(specification);
-        var items = await query.Select(selector).ToListAsync(cancellationToken);
-
-        var pageIndex = specification.Skip / specification.Take;
-        var pageSize = specification.Take;
-
-        return new Paginate<TResult>
+        return await _observer.Measure("find_paged", async () =>
         {
-            Index = pageIndex,
-            Size = pageSize,
-            Count = totalCount,
-            Items = items,
-            Pages = IQueryablePaginateExtensions.PageCount(totalCount, pageSize)
-        };
+            EnsurePaging(specification);
+
+            // Build query without pagination to get total count
+            var baseQuery = BuildQueryWithoutPaging(specification);
+            var totalCount = await baseQuery.CountAsync(cancellationToken);
+
+            // Build query with pagination and projection
+            var query = BuildQuery(specification);
+            var items = await query.Select(selector).ToListAsync(cancellationToken);
+
+            var pageIndex = specification.Skip / specification.Take;
+            var pageSize = specification.Take;
+
+            return new Paginate<TResult>
+            {
+                Index = pageIndex,
+                Size = pageSize,
+                Count = totalCount,
+                Items = items,
+                Pages = IQueryablePaginateExtensions.PageCount(totalCount, pageSize)
+            };
+        });
     }
 
     /// <summary>

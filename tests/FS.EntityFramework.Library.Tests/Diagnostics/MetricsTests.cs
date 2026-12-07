@@ -1,7 +1,11 @@
+using System.Diagnostics.Metrics;
 using FS.EntityFramework.Library.Diagnostics;
+using FS.EntityFramework.Library.Events;
+using FS.EntityFramework.Library.Extensions;
 using FS.EntityFramework.Library.FluentConfiguration;
 using FS.EntityFramework.Library.GuidV7.Extensions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace FS.EntityFramework.Library.Tests.Diagnostics;
@@ -58,16 +62,19 @@ public sealed class MetricsTests : IDisposable
         await unitOfWork.CommitTransactionAsync(Ct);
 
         foreach (var operation in new[] { "add", "bulk_insert", "update", "delete", "bulk_delete" })
-            Assert.Equal(1, _metrics.Sum("repository.operations", ("operation", operation)));
-        Assert.True(_metrics.Sum("repository.operations", ("operation", "query")) >= 1);
-        Assert.Equal(3, _metrics.Sum("unitofwork.savechanges", ("status", "success"))); // two saves + the one CommitTransactionAsync makes
-        Assert.Equal(1, _metrics.Sum("unitofwork.cache.misses"));
-        Assert.Equal(1, _metrics.Sum("unitofwork.cache.hits"));
-        Assert.Equal(2, _metrics.Sum("unitofwork.transactions", ("type", "begin")));
-        Assert.Equal(1, _metrics.Sum("unitofwork.transactions", ("type", "commit")));
-        Assert.Equal(1, _metrics.Sum("unitofwork.transactions", ("type", "rollback")));
-        Assert.Equal(2, _metrics.Sum("interceptor.audit.entities", ("state", "added")));
-        Assert.Equal(2, _metrics.Sum("interceptor.audit.entities", ("state", "deleted")));
+        {
+            Assert.Equal(1, _metrics.Sum("fs.efcore.repository.operations", ("fs.efcore.operation", operation)));
+            Assert.Single(_metrics.Get("fs.efcore.repository.operation.duration", ("fs.efcore.operation", operation)));
+        }
+        Assert.Equal(1, _metrics.Sum("fs.efcore.repository.operations", ("fs.efcore.operation", "get_by_id")));
+        Assert.Equal(3, _metrics.Sum("fs.efcore.unit_of_work.save_changes", ("fs.efcore.status", "success"))); // two saves + the one CommitTransactionAsync makes
+        Assert.Equal(1, _metrics.Sum("fs.efcore.unit_of_work.repository_cache.misses"));
+        Assert.Equal(1, _metrics.Sum("fs.efcore.unit_of_work.repository_cache.hits"));
+        Assert.Equal(2, _metrics.Sum("fs.efcore.unit_of_work.transactions", ("fs.efcore.transaction.operation", "begin")));
+        Assert.Equal(1, _metrics.Sum("fs.efcore.unit_of_work.transactions", ("fs.efcore.transaction.operation", "commit")));
+        Assert.Equal(1, _metrics.Sum("fs.efcore.unit_of_work.transactions", ("fs.efcore.transaction.operation", "rollback")));
+        Assert.Equal(2, _metrics.Sum("fs.efcore.audit.entities", ("fs.efcore.entity.state", "added")));
+        Assert.Equal(2, _metrics.Sum("fs.efcore.audit.entities", ("fs.efcore.entity.state", "deleted")));
     }
 
     [Fact]
@@ -87,7 +94,7 @@ public sealed class MetricsTests : IDisposable
         db.Remove(order);
         await db.SaveChangesAsync(Ct);
 
-        Assert.Equal(1, _metrics.Sum("interceptor.audit.entities", ("state", "deleted"))); // the order only
+        Assert.Equal(1, _metrics.Sum("fs.efcore.audit.entities", ("fs.efcore.entity.state", "deleted"))); // the order only
         Assert.Equal(0, await _host.FreshContext().Set<LineRemark>().IgnoreQueryFilters().CountAsync(Ct));
     }
 
@@ -105,8 +112,8 @@ public sealed class MetricsTests : IDisposable
         await Assert.ThrowsAsync<DbUpdateException>(() => unitOfWork.SaveChangesAsync(Ct));
         await Assert.ThrowsAsync<DbUpdateException>(() => unitOfWork.SaveChangesAsync(Ct));
 
-        Assert.Equal(1, _metrics.Sum("repository.operations.errors", ("operation", "add"), ("error_type", "InvalidOperationException")));
-        Assert.Equal(2, _metrics.Sum("unitofwork.savechanges", ("status", "failure")));
+        Assert.Equal(1, _metrics.Sum("fs.efcore.repository.operation.errors", ("fs.efcore.operation", "add"), ("error.type", "System.InvalidOperationException")));
+        Assert.Equal(2, _metrics.Sum("fs.efcore.unit_of_work.save_changes", ("fs.efcore.status", "failure")));
     }
 
     [Fact]
@@ -118,14 +125,14 @@ public sealed class MetricsTests : IDisposable
 
         await shipments.AddAsync(shipment, saveChanges: true, Ct); // the handler advances the fake clock by 250 ms
 
-        var dispatch = Assert.Single(_metrics.Get("events.dispatch.duration", ("event_type", "ShipmentShipped")));
-        Assert.Equal(SlowShipmentShippedHandler.Duration.TotalMilliseconds, dispatch.Value);
-        var add = Assert.Single(_metrics.Get("repository.operation.duration", ("operation", "add")));
-        Assert.Equal(SlowShipmentShippedHandler.Duration.TotalMilliseconds, add.Value);
-        Assert.Equal(1, _metrics.Sum("events.dispatched", ("event_type", "ShipmentShipped")));
+        var dispatch = Assert.Single(_metrics.Get("fs.efcore.domain_event.dispatch.duration", ("fs.efcore.event.type", typeof(ShipmentShipped).FullName)));
+        Assert.Equal(SlowShipmentShippedHandler.Duration.TotalSeconds, dispatch.Value);
+        var add = Assert.Single(_metrics.Get("fs.efcore.repository.operation.duration", ("fs.efcore.operation", "add")));
+        Assert.Equal(SlowShipmentShippedHandler.Duration.TotalSeconds, add.Value);
+        Assert.Equal(1, _metrics.Sum("fs.efcore.domain_event.dispatches", ("fs.efcore.event.type", typeof(ShipmentShipped).FullName)));
         Assert.Equal(7, shipment.Id.Version);
         // assigned at Add() by the value generator, which records the key once (the save interceptor then sees a key)
-        Assert.Equal(1, _metrics.Sum("interceptor.idgeneration.generated", ("key_type", "Guid")));
+        Assert.Equal(1, _metrics.Sum("fs.efcore.id_generation.generated", ("fs.efcore.key.type", "System.Guid")));
     }
 
     [Fact]
@@ -141,11 +148,11 @@ public sealed class MetricsTests : IDisposable
         _host.Db.Shipments.Add(shipment);
         _host.Db.SaveChanges();
 
-        Assert.Equal(1, _metrics.Sum("events.handler.errors", ("handler_type", "FailingSyncOrderPlacedHandler")));
-        Assert.Equal(1, _metrics.Sum("events.handler.errors", ("handler_type", "FailingAsyncOrderPlacedHandler")));
-        Assert.Equal(1, _metrics.Sum("events.dispatched", ("event_type", "OrderPlaced")));
-        Assert.Equal(1, _metrics.Sum("events.dispatched", ("event_type", "ShipmentPinged")));
-        Assert.Equal(0, _metrics.Get("events.dispatch.duration", ("event_type", "OrderPlaced")).Single().Value);
+        Assert.Equal(1, _metrics.Sum("fs.efcore.domain_event.handler.errors", ("fs.efcore.handler.type", typeof(FailingSyncOrderPlacedHandler).FullName)));
+        Assert.Equal(1, _metrics.Sum("fs.efcore.domain_event.handler.errors", ("fs.efcore.handler.type", typeof(FailingAsyncOrderPlacedHandler).FullName)));
+        Assert.Equal(1, _metrics.Sum("fs.efcore.domain_event.dispatches", ("fs.efcore.event.type", typeof(OrderPlaced).FullName)));
+        Assert.Equal(1, _metrics.Sum("fs.efcore.domain_event.dispatches", ("fs.efcore.event.type", typeof(ShipmentPinged).FullName)));
+        Assert.Equal(0, _metrics.Get("fs.efcore.domain_event.dispatch.duration", ("fs.efcore.event.type", typeof(OrderPlaced).FullName)).Single().Value);
     }
 
     [Fact]
@@ -154,7 +161,7 @@ public sealed class MetricsTests : IDisposable
         _host.Db.Parcels.Add(new Parcel());
         await _host.Db.SaveChangesAsync(Ct);
 
-        Assert.Equal(1, _metrics.Sum("interceptor.idgeneration.generated", ("key_type", "Guid")));
+        Assert.Equal(1, _metrics.Sum("fs.efcore.id_generation.generated", ("fs.efcore.key.type", "System.Guid")));
     }
 
     [Fact]
@@ -165,7 +172,283 @@ public sealed class MetricsTests : IDisposable
         metrics.RecordRepositoryError("x", "E");
 
         var names = new HashSet<string>(_metrics.All.Select(m => m.Instrument));
-        Assert.Contains("repository.operation.duration", names);
-        Assert.Contains("repository.operations.errors", names);
+        Assert.Contains("fs.efcore.repository.operation.duration", names);
+        Assert.Contains("fs.efcore.repository.operation.errors", names);
+        Assert.Equal("s", _metrics.UnitOf("fs.efcore.repository.operation.duration"));
+        Assert.Equal("s", _metrics.UnitOf("fs.efcore.domain_event.dispatch.duration"));
+    }
+
+    [Fact]
+    public void Instruments_follow_the_OpenTelemetry_conventions()
+    {
+        var metrics = _host.Root.GetRequiredService<FSEntityFrameworkMetrics>();
+        metrics.RecordRepositoryOperation("x");
+        metrics.RecordSaveChanges(false, "E");
+
+        Assert.Equal("{operation}", _metrics.UnitOf("fs.efcore.repository.operations"));
+        Assert.Equal("{error}", _metrics.UnitOf("fs.efcore.repository.operation.errors"));
+        Assert.Equal("{call}", _metrics.UnitOf("fs.efcore.unit_of_work.save_changes"));
+        Assert.Equal("{event}", _metrics.UnitOf("fs.efcore.domain_event.dispatches"));
+        foreach (var histogram in new[] { "fs.efcore.repository.operation.duration", "fs.efcore.domain_event.dispatch.duration" })
+        {
+            var instrument = Assert.IsType<Histogram<double>>(_metrics.InstrumentOf(histogram), exactMatch: false);
+            Assert.Equal("s", instrument.Unit);
+            Assert.Equal([0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10], instrument.Advice!.HistogramBucketBoundaries!);
+        }
+
+        var failedSave = Assert.Single(_metrics.Get("fs.efcore.unit_of_work.save_changes", ("fs.efcore.status", "failure")));
+        Assert.Equal("E", failedSave.Tags["error.type"]);
+    }
+
+    [Fact]
+    public async Task A_failed_operation_records_its_duration_with_the_error_type()
+    {
+        var products = _host.UnitOfWork.GetRepository<Product, int>();
+        await products.AddAsync(new Product { Id = 1, Name = "a" }, saveChanges: true, Ct);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            products.AddAsync(new Product { Id = 1, Name = "duplicate" }, cancellationToken: Ct));
+
+        var durations = _metrics.Get("fs.efcore.repository.operation.duration", ("fs.efcore.operation", "add"));
+        Assert.Equal(2, durations.Count);
+        Assert.Single(durations, d => !d.Tags.ContainsKey("error.type"));
+        Assert.Single(durations, d => Equals(d.Tags.GetValueOrDefault("error.type"), "System.InvalidOperationException"));
+        Assert.Equal(2, _metrics.Sum("fs.efcore.repository.operations", ("fs.efcore.operation", "add")));
+    }
+
+    [Fact]
+    public async Task Every_repository_operation_is_measured_once_and_nested_calls_are_not_counted()
+    {
+        var products = _host.UnitOfWork.GetRepository<Product, int>();
+
+        await products.AddAsync(new Product { Id = 1, Name = "a" }, saveChanges: true, Ct); // + nested save
+        _host.Db.ChangeTracker.Clear();
+        await products.BulkUpdate([new Product { Id = 1, Name = "b" }], saveChanges: true, Ct);
+        _host.Db.ChangeTracker.Clear();
+        await products.CountAsync(cancellationToken: Ct);
+        await products.ExistsAsync(p => p.Id == 1, Ct);
+        await products.AnyAsync(cancellationToken: Ct);
+        await products.FindAsync(p => p.Id == 1, cancellationToken: Ct);
+        await products.FirstOrDefaultAsync(p => p.Id == 1, cancellationToken: Ct);
+        await products.SingleOrDefaultAsync(p => p.Id == 1, cancellationToken: Ct);
+        await products.GetAllAsync(cancellationToken: Ct);
+        await products.GetPagedAsync(0, 10, cancellationToken: Ct);
+        await products.GetCursorPagedAsync<int>(10, null, null, p => p.Id, cancellationToken: Ct);
+        await products.DeleteAsync(1, saveChanges: true, Ct); // + nested lookup, delete and save
+        await products.RestoreAsync(1, saveChanges: true, Ct); // + nested restore and save
+        await products.HardDeleteAsync(1, saveChanges: true, Ct); // + nested lookup, delete and save
+        await products.SaveChangesAsync(Ct);
+
+        foreach (var operation in new[]
+                 {
+                     "add", "bulk_update", "count", "exists", "any", "find", "first_or_default", "single_or_default",
+                     "get_all", "get_paged", "get_cursor_paged", "delete", "restore", "hard_delete", "save_changes"
+                 })
+        {
+            Assert.Equal(1, _metrics.Sum("fs.efcore.repository.operations", ("fs.efcore.operation", operation)));
+            Assert.Single(_metrics.Get("fs.efcore.repository.operation.duration", ("fs.efcore.operation", operation)));
+        }
+
+        Assert.Empty(_metrics.Get("fs.efcore.repository.operations", ("fs.efcore.operation", "get_by_id")));
+        Assert.Empty(_metrics.Get("fs.efcore.repository.operation.errors"));
+    }
+
+    [Fact]
+    public async Task Domain_event_handlers_run_outside_the_operation_that_saved_the_events()
+    {
+        using var host = TestHost.Build(b => b
+            .WithMetrics()
+            .WithAudit().UsingStaticUser("m")
+            .WithGuidV7()
+            .WithDomainEvents().UsingDefaultDispatcher()
+                .WithHandler<ShipmentShipped, OperationScopeProbeHandler>()
+                .Complete());
+        using var collector = new MetricsCollector(host.Root.GetRequiredService<FSEntityFrameworkMetrics>());
+        var shipment = new Shipment();
+        shipment.Ship();
+
+        await host.UnitOfWork.GetRepository<Shipment, Guid>().AddAsync(shipment, saveChanges: true, Ct);
+
+        // a repository call made by the handler is an operation of its own, not a nested part of AddAsync
+        Assert.Equal(["scope:False"], host.Events.Entries);
+        Assert.False(RepositoryOperationScope.Active);
+    }
+
+    [Fact]
+    public async Task Without_a_listener_repository_operations_do_no_timing_work()
+    {
+        var time = new CountingTimeProvider();
+        using var metrics = new FSEntityFrameworkMetrics();
+        var products = new FS.EntityFramework.Library.Repositories.BaseRepository<Product, int>(_host.Db, metrics, time);
+
+        Assert.False(metrics.RepositoryEnabled);
+        await products.GetAllAsync(cancellationToken: Ct);
+        Assert.Equal(0, time.Timestamps);
+
+        using var collector = new MetricsCollector(metrics);
+        Assert.True(metrics.RepositoryEnabled);
+        await products.GetAllAsync(cancellationToken: Ct);
+        Assert.Equal(2, time.Timestamps);
+        Assert.Equal(1, collector.Sum("fs.efcore.repository.operations", ("fs.efcore.operation", "get_all")));
+    }
+
+    [Fact]
+    public void A_registered_meter_factory_creates_and_owns_the_meter()
+    {
+        using var host = TestHost.Build(b => b.WithMetrics(), services => services.AddMetrics());
+        var factory = host.Root.GetRequiredService<IMeterFactory>();
+        var metrics = host.Root.GetRequiredService<FSEntityFrameworkMetrics>();
+        using var collector = new MetricsCollector(metrics);
+
+        Assert.Same(factory, collector.Meter.Scope);
+        Assert.Equal(FSEntityFrameworkMetrics.MeterName, collector.Meter.Name);
+        Assert.Equal(FSEntityFrameworkMetrics.MeterVersion, collector.Meter.Version);
+
+        // the factory owns its meter: disposing the metrics instance must not end the meter
+        metrics.Dispose();
+        metrics.RecordCacheHit();
+        Assert.Equal(1, collector.Sum("fs.efcore.unit_of_work.repository_cache.hits"));
+    }
+
+    [Fact]
+    public void Without_a_meter_factory_the_instance_owns_and_disposes_its_meter()
+    {
+        var metrics = new FSEntityFrameworkMetrics();
+        using var collector = new MetricsCollector(metrics);
+        Assert.Null(collector.Meter.Scope);
+
+        metrics.RecordCacheHit();
+        metrics.Dispose();
+        metrics.RecordCacheHit();
+
+        Assert.Equal(1, collector.Sum("fs.efcore.unit_of_work.repository_cache.hits"));
+    }
+
+    [Fact]
+    public async Task A_repository_without_a_clock_measures_with_the_registered_TimeProvider()
+    {
+        // BaseRepository created without timeProvider: the registered (fake) clock is used, not TimeProvider.System
+        var shipments = new FS.EntityFramework.Library.Repositories.BaseRepository<Shipment, Guid>(
+            _host.Db, _host.Root.GetRequiredService<FSEntityFrameworkMetrics>());
+        var shipment = new Shipment();
+        shipment.Ship();
+
+        await shipments.AddAsync(shipment, saveChanges: true, Ct); // the handler advances the fake clock by 250 ms
+
+        var add = Assert.Single(_metrics.Get("fs.efcore.repository.operation.duration", ("fs.efcore.operation", "add")));
+        Assert.Equal(SlowShipmentShippedHandler.Duration.TotalSeconds, add.Value);
+    }
+
+    [Fact]
+    public void An_observer_with_every_value_given_does_no_service_lookup()
+    {
+        var lookups = 0;
+        IServiceProvider? Services()
+        {
+            lookups++;
+            return _host.Root;
+        }
+
+        using var metrics = new FSEntityFrameworkMetrics();
+        RepositoryOperationObserver.Create(Services, typeof(Product), metrics, TimeProvider.System, tracingEnabled: false, resolveMetrics: false);
+        RepositoryOperationObserver.Create(Services, typeof(Product), null, TimeProvider.System, tracingEnabled: true, resolveMetrics: false);
+        Assert.Equal(0, lookups);
+
+        RepositoryOperationObserver.Create(Services, typeof(Product), metrics, timeProvider: null, tracingEnabled: false, resolveMetrics: false);
+        RepositoryOperationObserver.Create(Services, typeof(Product), metrics, TimeProvider.System, tracingEnabled: null, resolveMetrics: false);
+        RepositoryOperationObserver.Create(Services, typeof(Product), null, TimeProvider.System, tracingEnabled: false, resolveMetrics: true);
+        Assert.Equal(3, lookups);
+    }
+
+    [Fact]
+    public async Task An_unobserved_operation_does_not_enter_the_measurement()
+    {
+        using var host = TestHost.Build(b => b.WithInterceptor<ScopeProbeInterceptor>(ServiceLifetime.Singleton));
+        var probe = host.Root.GetRequiredService<ScopeProbeInterceptor>();
+        using var metrics = new FSEntityFrameworkMetrics(); // no listener
+        var products = new FS.EntityFramework.Library.Repositories.BaseRepository<Product, int>(host.Db, metrics, tracingEnabled: false);
+
+        await products.AddAsync(new Product { Id = 1, Name = "a" }, saveChanges: true, Ct);
+        Assert.False(probe.ActiveDuringSave); // nothing measured: the nesting flag is never set
+
+        using var collector = new MetricsCollector(metrics);
+        await products.AddAsync(new Product { Id = 2, Name = "b" }, saveChanges: true, Ct);
+        Assert.True(probe.ActiveDuringSave);
+        Assert.Equal(1, collector.Sum("fs.efcore.repository.operations", ("fs.efcore.operation", "add")));
+    }
+
+    [Fact]
+    public async Task Domain_repository_specification_queries_are_measured_and_traced()
+    {
+        using var host = TestHost.Build(b => b.WithMetrics().WithTracing().WithDomainDrivenDesign().WithRepository<Order, Guid>().Complete());
+        FS.EntityFramework.Library.Tests.Specifications.DomainRepositoryTests.SeedOrders(host.Db);
+        using var collector = new MetricsCollector(host.Root.GetRequiredService<FSEntityFrameworkMetrics>());
+        using var trace = ActivityCollector.Start();
+        var orders = host.Services.GetRequiredService<FS.EntityFramework.Library.Domain.IDomainRepository<Order, Guid>>();
+        TestSpec<Order> All() => new(o => o.Priority >= 1);
+
+        await orders.FindAsync(All(), Ct);
+        await orders.AnyAsync(All(), Ct);
+        await orders.CountAsync(All(), Ct);
+        await orders.FirstOrDefaultAsync(All(), Ct);
+        await orders.SingleOrDefaultAsync(new TestSpec<Order>(o => o.Number == "A-1"), Ct);
+        await orders.GetByIdAsync(Specifications.DomainRepositoryTests.O1, o => o.Number, Ct);
+        await orders.FindAsync(All(), o => o.Number, Ct);
+        await orders.FindWithSelectorAsync<string>(All().Project(o => o.Number), Ct);
+        await orders.FirstOrDefaultAsync(All(), o => o.Number, Ct);
+        await orders.FindPagedAsync(All().Page(0, 2), Ct);
+        await orders.FindPagedAsync(All().Page(0, 2), o => o.Number, Ct);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => orders.FindPagedAsync(All(), Ct)); // paging not enabled
+
+        foreach (var (operation, count) in new[]
+                 {
+                     ("find", 2), ("any", 1), ("count", 1), ("first_or_default", 2), ("single_or_default", 1),
+                     ("get_by_id", 1), ("find_with_selector", 1), ("find_paged", 3)
+                 })
+        {
+            Assert.Equal(count, collector.Sum("fs.efcore.repository.operations", ("fs.efcore.operation", operation)));
+            Assert.Equal(count, collector.Get("fs.efcore.repository.operation.duration", ("fs.efcore.operation", operation)).Count);
+            Assert.Equal(count, trace.Named("fs.efcore.repository." + operation).Count);
+        }
+
+        Assert.Equal(1, collector.Sum("fs.efcore.repository.operation.errors",
+            ("fs.efcore.operation", "find_paged"), ("error.type", "System.InvalidOperationException")));
+        Assert.All(trace.Stopped, a => Assert.Equal(typeof(Order).FullName, a.GetTagItem("fs.efcore.entity.type")));
+    }
+
+    private sealed class CountingTimeProvider : TimeProvider
+    {
+        private int _timestamps;
+
+        public int Timestamps => Volatile.Read(ref _timestamps);
+
+        public override long GetTimestamp()
+        {
+            Interlocked.Increment(ref _timestamps);
+            return 0;
+        }
+    }
+}
+
+/// <summary>Records whether the handler runs inside a measured repository operation.</summary>
+public sealed class OperationScopeProbeHandler(EventLog log) : IDomainEventHandler<ShipmentShipped>
+{
+    public Task Handle(ShipmentShipped domainEvent, CancellationToken cancellationToken = default)
+    {
+        log.Add("scope:" + RepositoryOperationScope.Active);
+        return Task.CompletedTask;
+    }
+}
+
+/// <summary>Records whether a save runs inside a measured repository operation.</summary>
+public sealed class ScopeProbeInterceptor : SaveChangesInterceptor
+{
+    public bool ActiveDuringSave { get; private set; }
+
+    public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+        InterceptionResult<int> result, CancellationToken cancellationToken = default)
+    {
+        ActiveDuringSave = RepositoryOperationScope.Active;
+        return ValueTask.FromResult(result);
     }
 }

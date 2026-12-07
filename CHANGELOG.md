@@ -22,6 +22,13 @@ Packages:
 
 ### Breaking changes
 
+- **Metrics follow the OpenTelemetry conventions.** Before: `repository.operations`, `events.dispatch.duration` (ms),
+  attributes `operation`, `error_type`, ... Now: `fs.efcore.*` instruments, durations in seconds (`s`) with advised
+  bucket boundaries, annotation units (`{operation}`, ...), attributes `fs.efcore.*` and `error.type` (full exception
+  type name; every type attribute holds the full type name). Every `BaseRepository` operation and `DomainRepository`
+  specification query is measured (count, duration, errors) under its own name; `query` is gone.
+  Migration: update dashboards and alerts with the
+  [rename tables](docs/migration/upgrading.md#metrics-instrument-renames).
 - **Target framework.** Before: `net10.0`, EF Core 10.0.5. Now: `net11.0` only, EF Core 11.0.0. Migration: move the
   project to .NET 11 and EF Core 11 (including your database provider package), or stay on 10.x.
 - **`UsingHttpContext()` moved to `FS.EntityFramework.Library.AspNetCore`.** Before: a member of
@@ -155,8 +162,10 @@ Packages:
   `IOptions<TransactionOptions>`, which nothing read. Migration: delete the calls; use `ExecuteInTransactionAsync` /
   `BeginTransactionAsync` (or `Database.BeginTransactionAsync(isolationLevel)`) and the provider's command timeout
   option.
-- **Binary compatibility.** Constructors gained a trailing optional `TimeProvider? timeProvider = null`
-  (`AuditInterceptor`, `BaseRepository<TEntity, TKey>`). Recompile against 11.0.0; source is unchanged.
+- **Binary compatibility.** Constructors gained trailing optional parameters: `TimeProvider? timeProvider = null`
+  (`AuditInterceptor`, `BaseRepository<TEntity, TKey>`), `bool? tracingEnabled = null` (`BaseRepository<TEntity, TKey>`),
+  and `FSEntityFrameworkMetrics()` became `FSEntityFrameworkMetrics(IMeterFactory? meterFactory = null)`. Recompile
+  against 11.0.0; source is unchanged.
 - **GUID v7 is part of the core package; the `FS.EntityFramework.Library.GuidV7` package is gone.** Before: a separate
   NuGet package with `WithGuidV7()`, `WithGuidV7(Func<DateTimeOffset>)`, `WithGuidV7(Func<IServiceProvider, DateTimeOffset>)`,
   `TimestampedGuidV7Generator`, and in `FS.EntityFramework.Library.UlidGenerator` `WithUlid(Func<DateTimeOffset>)`,
@@ -170,6 +179,11 @@ Packages:
 
 ### Added
 
+- Opt-in tracing: `WithTracing()` and `FSEntityFrameworkTracing.ActivitySource` (`FS.EntityFramework.Library`).
+  Activities for repository operations, unit of work saves and transactions, and each domain event dispatch, with
+  `Error` status and `error.type` on failures and the soft delete count on the save; none are created while nobody
+  listens. See [metrics, tracing and logging](docs/configuration/metrics.md#tracing).
+- `FSEntityFrameworkMetrics` creates its meter through a registered `IMeterFactory` (which then owns it).
 - `ModelConfigurationBuilder.ComplexValueObjectsFromAssembly(assembly)` configures concrete, non-generic `ValueObject`
   types in an assembly as EF Core complex types and maps their get-only auto-properties through the backing field. The
   reflection-based scan is marked `[RequiresUnreferencedCode]`.
@@ -268,7 +282,7 @@ Packages:
   DEBUG builds of the library.
 - Domain events are dispatched in `SavingChanges`, before the rows are written and inside the current transaction
   (unchanged; now documented). The default dispatcher isolates handler exceptions (counted in
-  `events.handler.errors`), so a failing handler does not prevent the save.
+  `fs.efcore.domain_event.handler.errors`), so a failing handler does not prevent the save.
 - GUID v7 generation moved into the core package; `GuidV7Generator` takes a `TimeProvider` and an optional monotonic mode
   (`GuidV7Options.Monotonic`, RFC 9562 method 1: random 11-bit seed per millisecond, at least 2048 ids per millisecond,
   then the logical timestamp moves one millisecond ahead without waiting; ordering is per generator instance).

@@ -104,7 +104,7 @@ public class IdGenerationInterceptor : SaveChangesInterceptor
             if (newId != null)
             {
                 idProperty.SetValue(entity, newId);
-                _metrics?.RecordIdGeneration(keyType.Name);
+                _metrics?.RecordIdGeneration(FSEntityFrameworkTracing.TypeName(keyType));
             }
         }
     }

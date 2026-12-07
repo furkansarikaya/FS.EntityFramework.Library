@@ -1,5 +1,7 @@
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
+using FS.EntityFramework.Library.FluentConfiguration;
+using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -22,6 +24,7 @@ public class DomainEventDispatcher : IDomainEventDispatcher
     /// a collectible assembly's event types can still unload).
     /// </summary>
     private static readonly ConditionalWeakTable<Type, Invoker> Invokers = new();
+    private readonly bool _tracingEnabled;
 
     /// <summary>
     /// Initializes a new instance of the DomainEventDispatcher class
@@ -39,6 +42,7 @@ public class DomainEventDispatcher : IDomainEventDispatcher
         _metrics = serviceProvider.GetService<FSEntityFrameworkMetrics>();
         _timeProvider = serviceProvider.GetTimeProviderOrSystem();
         _logger = serviceProvider.GetService<ILogger<DomainEventDispatcher>>() ?? NullLogger<DomainEventDispatcher>.Instance;
+        _tracingEnabled = serviceProvider.GetService<TracingEnabled>() != null;
     }
 
     /// <summary>
@@ -50,43 +54,54 @@ public class DomainEventDispatcher : IDomainEventDispatcher
     public async Task DispatchAsync(IDomainEvent domainEvent, CancellationToken cancellationToken = default)
     {
         var domainEventType = domainEvent.GetType();
-        var eventTypeName = domainEventType.Name;
+        var eventTypeName = FSEntityFrameworkTracing.TypeName(domainEventType);
         var startTimestamp = _metrics != null ? _timeProvider.GetTimestamp() : 0L;
+        using var activity = StartDispatchActivity(eventTypeName);
+
+        // Handlers start their own repository operations: they are not part of an operation that saved the events
+        RepositoryOperationScope.Active = false;
 
         var invoker = Invokers.GetValue(domainEventType, static type => new Invoker(type));
         var handlers = _serviceProvider.GetServices(invoker.HandlerType);
 
         var tasks = new List<Task>();
+        var handlerCount = 0;
         foreach (var handler in handlers)
         {
             if (handler == null) continue;
+            handlerCount++;
 
             try
             {
                 var task = invoker.Invoke(handler, domainEvent, cancellationToken);
                 if (task != null)
                 {
-                    tasks.Add(WrapHandlerTask(task, eventTypeName, handler.GetType().Name));
+                    tasks.Add(WrapHandlerTask(task, eventTypeName, FSEntityFrameworkTracing.TypeName(handler.GetType()), activity));
                 }
             }
             catch (Exception ex)
             {
-                _metrics?.RecordEventHandlerError(eventTypeName, handler.GetType().Name);
-                _logger.LogError(ex, "Error invoking handler {HandlerType} for event {EventType}", handler.GetType().Name, eventTypeName);
+                var handlerTypeName = FSEntityFrameworkTracing.TypeName(handler.GetType());
+                _metrics?.RecordEventHandlerError(eventTypeName, handlerTypeName);
+                activity?.SetError(ex);
+                _logger.LogError(ex, "Error invoking handler {HandlerType} for event {EventType}", handlerTypeName, eventTypeName);
             }
         }
 
+        activity?.SetTag(FSEntityFrameworkTracing.HandlerCountTag, handlerCount);
+
+        // WrapHandlerTask isolates every handler failure, so this never throws
         await Task.WhenAll(tasks);
 
         _metrics?.RecordEventDispatched(eventTypeName);
-        _metrics?.RecordEventDispatchDuration(eventTypeName, _timeProvider.GetElapsedTime(startTimestamp).TotalMilliseconds);
+        _metrics?.RecordEventDispatchDuration(eventTypeName, _timeProvider.GetElapsedTime(startTimestamp).TotalSeconds);
     }
 
     /// <summary>
     /// Wraps a handler task to catch async exceptions individually,
     /// preventing a single faulted handler from crashing the entire dispatch.
     /// </summary>
-    private async Task WrapHandlerTask(Task handlerTask, string eventTypeName, string handlerTypeName)
+    private async Task WrapHandlerTask(Task handlerTask, string eventTypeName, string handlerTypeName, Activity? activity)
     {
         try
         {
@@ -95,8 +110,16 @@ public class DomainEventDispatcher : IDomainEventDispatcher
         catch (Exception ex)
         {
             _metrics?.RecordEventHandlerError(eventTypeName, handlerTypeName);
+            activity?.SetError(ex);
             _logger.LogError(ex, "Async error in handler {HandlerType} for event {EventType}", handlerTypeName, eventTypeName);
         }
+    }
+
+    private Activity? StartDispatchActivity(string eventTypeName)
+    {
+        var activity = FSEntityFrameworkTracing.StartActivity(_tracingEnabled, "fs.efcore.domain_event.dispatch");
+        activity?.SetTag(FSEntityFrameworkMetrics.EventTypeTag, eventTypeName);
+        return activity;
     }
 
     /// <summary>
@@ -161,14 +184,24 @@ public class DomainEventDispatcher : IDomainEventDispatcher
             var handler = _serviceProvider.GetServices(handlerType).FirstOrDefault(h => h != null);
             if (handler != null)
             {
-                throw new InvalidOperationException(
+                var exception = new InvalidOperationException(
                     $"Domain event '{domainEvent.GetType().Name}' has an asynchronous handler ('{handler.GetType().Name}') " +
                     "and cannot be dispatched by the synchronous SaveChanges(). Call SaveChangesAsync() instead. " +
                     "Nothing was saved and the domain events are still pending on their entities.");
+                using var activity = StartDispatchActivity(FSEntityFrameworkTracing.TypeName(domainEvent.GetType()));
+                activity?.SetError(exception);
+                throw exception;
             }
         }
 
+        // No event has a handler: each one is dispatched to nobody
         foreach (var domainEvent in domainEvents)
-            _metrics?.RecordEventDispatched(domainEvent.GetType().Name);
+        {
+            var eventName = FSEntityFrameworkTracing.TypeName(domainEvent.GetType());
+            using var activity = StartDispatchActivity(eventName);
+            activity?.SetTag(FSEntityFrameworkTracing.HandlerCountTag, 0);
+            _metrics?.RecordEventDispatched(eventName);
+            _metrics?.RecordEventDispatchDuration(eventName, 0d);
+        }
     }
 }

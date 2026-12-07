@@ -49,8 +49,9 @@ Every feature is optional. `AddFSEntityFramework<TContext>()` alone registers `I
 | `WithDomainDrivenDesign()` | `IDomainConfigurationBuilder` | `IDomainUnitOfWork` and domain repositories; ends with `.Complete()` | [Domain modeling](../domain-modeling.md#domain-repositories) |
 | `WithNestedFilterPaths(maxDepth = 2)` | builder | Allows dotted filter/sort fields through mapped navigations (container-wide `FilterOptions`) | [Filtering](filtering.md#nested-paths) |
 | `WithFilterOptions(options)` | builder | Sets the container-wide `FilterOptions`: nested paths, searchable properties, `DateTime` kind | [Filtering](filtering.md#searchable-properties) |
-| `WithMetrics()` | builder | Registers `FSEntityFrameworkMetrics` (meter `FS.EntityFramework.Library`) | [Metrics and logging](metrics.md) |
-| `WithDetailedLogging(enableSensitiveDataLogging = false)` | builder | Detailed errors, optional sensitive data logging, EF Core log to `ILoggerFactory` | [Metrics and logging](metrics.md#logging) |
+| `WithMetrics()` | builder | Registers `FSEntityFrameworkMetrics` (meter `FS.EntityFramework.Library`, through `IMeterFactory` when registered) | [Metrics, tracing and logging](metrics.md) |
+| `WithTracing()` | builder | Activities on `FSEntityFrameworkTracing.ActivitySource` (`FS.EntityFramework.Library`) while a listener samples it | [Metrics, tracing and logging](metrics.md#tracing) |
+| `WithDetailedLogging(enableSensitiveDataLogging = false)` | builder | Detailed errors, optional sensitive data logging, EF Core log to `ILoggerFactory` | [Metrics, tracing and logging](metrics.md#logging) |
 | `WithCustomRepository<TEntity, TKey, TRepository>(lifetime)` | builder | Registers your `IRepository<TEntity, TKey>` implementation | [Repositories](repositories.md#custom-repositories) |
 | `WithRepositoriesFromAssembly(assembly, lifetime)`, `WithRepositories(assembly, filter, lifetime)` | builder | Registers every `IRepository<,>` implementation found in an assembly | [Repositories](repositories.md#custom-repositories) |
 | `WithInterceptor<TInterceptor>(lifetime = Scoped)` | builder | Registers the interceptor and attaches it to the context (see [Interceptor order](#interceptor-order)) | [below](#your-own-interceptors) |

@@ -79,4 +79,4 @@ function is passed it wins over the `TimeProvider`.
 - Column types depend on the provider: PostgreSQL stores `timestamp with time zone` (microseconds, read back as
   `Kind = Utc`), SQL Server `datetime2` (every tick, read back as `Kind = Unspecified`). See
   [Database providers](../providers.md#dates-and-times).
-- With `WithMetrics()` the interceptor counts audited entities in `interceptor.audit.entities` (tag `state`).
+- With `WithMetrics()` the interceptor counts audited entities in `fs.efcore.audit.entities` (attribute `fs.efcore.entity.state`).

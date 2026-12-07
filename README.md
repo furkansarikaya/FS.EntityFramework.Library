@@ -94,7 +94,7 @@ walks through this step by step.
 | GUID v7, ULID and custom key generators | [ID generation](https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/configuration/id-generation.md) |
 | Domain events dispatched during the save | [Domain events](https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/configuration/domain-events.md) |
 | Aggregate roots, value objects, business rules, domain repositories | [Domain modeling](https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/domain-modeling.md) |
-| `System.Diagnostics.Metrics` instruments and EF Core logging | [Metrics and logging](https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/configuration/metrics.md) |
+| `System.Diagnostics.Metrics` instruments, `ActivitySource` tracing and EF Core logging | [Metrics, tracing and logging](https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/configuration/metrics.md) |
 | PostgreSQL vs. SQL Server differences (collation, precision, GUID order) | [Database providers](https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/providers.md) |
 | Testing with `FakeTimeProvider` | [Testing](https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/testing.md) |
 

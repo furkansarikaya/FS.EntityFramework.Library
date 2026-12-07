@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using FS.EntityFramework.Library.Diagnostics;
 
 namespace FS.EntityFramework.Library.Interceptors;
 
@@ -46,6 +47,7 @@ internal sealed class SoftDeleteInterceptor(TimeProvider timeProvider) : SaveCha
     private void Convert(DbContextEventData eventData)
     {
         if (eventData.Context != null)
-            SoftDeleteConversion.Apply(eventData.Context, timeProvider.GetUtcNow().UtcDateTime, currentUser: null);
+            FSEntityFrameworkTracing.AddSoftDeleteCount(
+                SoftDeleteConversion.Apply(eventData.Context, timeProvider.GetUtcNow().UtcDateTime, currentUser: null));
     }
 }

@@ -19,6 +19,7 @@ public sealed class MetricsCollector : IDisposable
 
     private readonly MeterListener _listener = new();
     private readonly ConcurrentQueue<RecordedMeasurement> _measurements = new();
+    private readonly ConcurrentDictionary<string, Instrument> _instruments = new();
 
     public MetricsCollector(FSEntityFrameworkMetrics metrics)
     {
@@ -26,7 +27,10 @@ public sealed class MetricsCollector : IDisposable
         _listener.InstrumentPublished = (instrument, listener) =>
         {
             if (ReferenceEquals(instrument.Meter, Meter))
+            {
+                _instruments[instrument.Name] = instrument;
                 listener.EnableMeasurementEvents(instrument);
+            }
         };
         _listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) => Add(instrument, value, tags));
         _listener.SetMeasurementEventCallback<double>((instrument, value, tags, _) => Add(instrument, value, tags));
@@ -36,6 +40,10 @@ public sealed class MetricsCollector : IDisposable
     public Meter Meter { get; }
 
     public IReadOnlyList<RecordedMeasurement> All => _measurements.ToArray();
+
+    public Instrument? InstrumentOf(string name) => _instruments.TryGetValue(name, out var instrument) ? instrument : null;
+
+    public string? UnitOf(string name) => InstrumentOf(name)?.Unit;
 
     public IReadOnlyList<RecordedMeasurement> Get(string instrument, params (string Key, object? Value)[] tags) =>
         All.Where(m => m.Instrument == instrument &&

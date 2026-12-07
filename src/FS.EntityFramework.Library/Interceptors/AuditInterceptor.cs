@@ -120,6 +120,7 @@ public class AuditInterceptor : SaveChangesInterceptor
         var addedCount = SetCreationAuditProperties(context, now, currentUser);
         var modifiedCount = SetModificationAuditProperties(context, now, currentUser);
         var deletedCount = SoftDeleteConversion.Apply(context, now, currentUser);
+        FSEntityFrameworkTracing.AddSoftDeleteCount(deletedCount);
 
         if (_metrics != null)
         {

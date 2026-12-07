@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
+using FS.EntityFramework.Library.FluentConfiguration;
 using FS.EntityFramework.Library.Interfaces;
 using FS.EntityFramework.Library.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -41,6 +43,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// (the registered <see cref="TimeProvider"/>, or <see cref="TimeProvider.System"/>).
     /// </summary>
     private readonly TimeProvider _timeProvider = serviceProvider.GetTimeProviderOrSystem();
+    private readonly bool _tracingEnabled = serviceProvider.GetService<TracingEnabled>() != null;
 
     /// <summary>
     /// Thread-safe repository cache with proper lifecycle management.
@@ -183,20 +186,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// Saves all pending changes across all repositories to the database
     /// </summary>
     /// <returns>The number of state entries written to the database</returns>
-    public async Task<int> SaveChangesAsync()
-    {
-        try
-        {
-            var result = await context.SaveChangesAsync();
-            _metrics?.RecordSaveChanges(true);
-            return result;
-        }
-        catch
-        {
-            _metrics?.RecordSaveChanges(false);
-            throw;
-        }
-    }
+    public Task<int> SaveChangesAsync() => SaveChangesAsync(CancellationToken.None);
 
     /// <summary>
     /// Saves all pending changes across all repositories to the database
@@ -205,15 +195,17 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// <returns>The number of state entries written to the database</returns>
     public async Task<int> SaveChangesAsync(CancellationToken cancellationToken)
     {
+        using var activity = FSEntityFrameworkTracing.StartActivity(_tracingEnabled, "fs.efcore.unit_of_work.save_changes");
         try
         {
             var result = await context.SaveChangesAsync(cancellationToken);
             _metrics?.RecordSaveChanges(true);
             return result;
         }
-        catch
+        catch (Exception exception)
         {
-            _metrics?.RecordSaveChanges(false);
+            activity?.SetError(exception);
+            _metrics?.RecordSaveChanges(false, FSEntityFrameworkTracing.ErrorType(exception));
             throw;
         }
     }
@@ -232,14 +224,21 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// <returns>The database transaction.</returns>
     public async Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken cancellationToken)
     {
-        if (_currentTransaction != null)
+        using var activity = StartTransactionActivity("begin");
+        try
         {
-            throw new InvalidOperationException("A transaction is already in progress");
-        }
+            if (_currentTransaction != null)
+                throw new InvalidOperationException("A transaction is already in progress");
 
-        _currentTransaction = await context.Database.BeginTransactionAsync(cancellationToken);
-        _metrics?.RecordTransaction("begin");
-        return _currentTransaction;
+            _currentTransaction = await context.Database.BeginTransactionAsync(cancellationToken);
+            _metrics?.RecordTransaction("begin");
+            return _currentTransaction;
+        }
+        catch (Exception exception)
+        {
+            activity?.SetError(exception);
+            throw;
+        }
     }
 
     /// <summary>
@@ -256,9 +255,12 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// <param name="cancellationToken">Cancellation token.</param>
     public async Task CommitTransactionAsync(CancellationToken cancellationToken)
     {
+        using var activity = StartTransactionActivity("commit");
         if (_currentTransaction == null)
         {
-            throw new InvalidOperationException("No transaction in progress");
+            var exception = new InvalidOperationException("No transaction in progress");
+            activity?.SetError(exception);
+            throw exception;
         }
 
         try
@@ -269,6 +271,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
         }
         catch (Exception commitError)
         {
+            activity?.SetError(commitError);
             try
             {
                 await RollbackTransactionAsync(CancellationToken.None);
@@ -303,9 +306,12 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// <param name="cancellationToken">Cancellation token.</param>
     public async Task RollbackTransactionAsync(CancellationToken cancellationToken)
     {
+        using var activity = StartTransactionActivity("rollback");
         if (_currentTransaction == null)
         {
-            throw new InvalidOperationException("No transaction in progress");
+            var exception = new InvalidOperationException("No transaction in progress");
+            activity?.SetError(exception);
+            throw exception;
         }
 
         try
@@ -313,11 +319,23 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
             await _currentTransaction.RollbackAsync(cancellationToken);
             _metrics?.RecordTransaction("rollback");
         }
+        catch (Exception exception)
+        {
+            activity?.SetError(exception);
+            throw;
+        }
         finally
         {
             await _currentTransaction.DisposeAsync();
             _currentTransaction = null;
         }
+    }
+
+    private Activity? StartTransactionActivity(string operation)
+    {
+        var activity = FSEntityFrameworkTracing.StartActivity(_tracingEnabled, "fs.efcore.unit_of_work.transaction." + operation);
+        activity?.SetTag(FSEntityFrameworkMetrics.TransactionOperationTag, operation);
+        return activity;
     }
 
     /// <summary>
@@ -451,7 +469,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
             return specificRepository != null
                 ? (specificRepository, false)
                 // Fall back to a generic repository created (and owned) by this unit of work
-                : (new BaseRepository<TEntity, TKey>(context, _metrics, _timeProvider), true);
+                : (new BaseRepository<TEntity, TKey>(context, _metrics, _timeProvider, _tracingEnabled), true);
         }
         catch (Exception ex)
         {
