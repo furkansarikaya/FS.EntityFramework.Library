@@ -1,21 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-    <!-- Shared settings (target framework, Version, authors, license, symbols, package validation)
-         come from the repository-root Directory.Build.props. -->
+    <!-- Shared settings (target framework, Version, authors, license, symbols, Source Link, package validation and the
+         packed README.md, LICENSE and icon.png) come from the repository-root Directory.Build.props. -->
     <PropertyGroup>
         <PackageId>FS.EntityFramework.Library</PackageId>
         <Product>FS EntityFramework Library</Product>
-        <Description>Provider-agnostic Entity Framework Core library for .NET 11: Repository, Unit of Work, Specification pattern, Domain-Driven Design building blocks (Aggregate Roots, Value Objects, Business Rules, Domain Events with post-save handlers, optimistic concurrency), type-safe dynamic filtering safe for untrusted input, offset, cursor and composite keyset pagination, audit columns and change history, soft delete, multi-tenancy, a transactional outbox, set-based operations, GUID v7 and pluggable ID generation, a fluent configuration API, OpenTelemetry-compatible metrics and tracing.</Description>
-        <PackageTags>EntityFramework;EFCore;Repository;UnitOfWork;Specification;Pagination;Filtering;Audit;SoftDelete;DomainEvents;FluentAPI;IdGeneration;DDD;DomainDrivenDesign;AggregateRoot;ValueObject;BusinessRules;MultiTenancy;Outbox;AuditTrail;KeysetPagination;OptimisticConcurrency;GuidV7;Metrics;Tracing;OpenTelemetry;net11</PackageTags>
-        <PackageReleaseNotes>FS.EntityFramework.Library 11.0 targets .NET 11 and EF Core 11 and stays database-provider agnostic. New: multi-tenancy, transactional outbox, change history, composite keyset paging and streaming, set-based operations, optimistic concurrency, post-save domain events, tracing; GUID v7 generation is now part of this package (FS.EntityFramework.Library.GuidV7 is discontinued). Upgrade guide: https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/migration/upgrading.md Breaking changes and the full list of changes: https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/CHANGELOG.md</PackageReleaseNotes>
+        <Description>The EF Core 11 data layer for .NET 11: repositories and unit of work, specifications, dynamic filtering safe for untrusted input, offset, cursor and keyset paging with streaming, audit columns and change history, soft delete, multi-tenancy, domain events, a transactional outbox, optimistic concurrency, GUID v7 keys, metrics and tracing. Every feature is opt-in; depends on Microsoft.EntityFrameworkCore only and works with any provider.</Description>
+        <PackageTags>ef-core;entity-framework-core;efcore;repository;unit-of-work;specification;dynamic-filtering;pagination;keyset-pagination;audit;change-history;soft-delete;multi-tenancy;domain-events;outbox;optimistic-concurrency;ddd;guid-v7;opentelemetry;dotnet;dotnet11;net11</PackageTags>
+        <PackageReleaseNotes>11.0 targets .NET 11 and EF Core 11 and stays database-provider agnostic. New: multi-tenancy, transactional outbox, change history, composite keyset paging and streaming, set-based operations, optimistic concurrency, post-save domain events and tracing. GUID v7 generation moved into this package (FS.EntityFramework.Library.GuidV7 is discontinued). Includes breaking changes: upgrade guide https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/migration/upgrading.md and changelog https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/CHANGELOG.md</PackageReleaseNotes>
     </PropertyGroup>
-
-    <!-- Package contents -->
-    <ItemGroup>
-        <None Include="..\..\README.md" Pack="true" PackagePath="\" />
-        <None Include="..\..\LICENSE" Pack="true" PackagePath="\" />
-        <None Include="icon.png" Pack="true" PackagePath="\" />
-    </ItemGroup>
 
     <!-- InternalsVisibleTo -->
     <ItemGroup>

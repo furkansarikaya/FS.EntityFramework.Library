@@ -29,16 +29,19 @@
         <!-- Package information -->
         <Authors>Furkan SARIKAYA</Authors>
         <Company>Furkan SARIKAYA</Company>
-        <Copyright>Copyright © 2026 Furkan SARIKAYA</Copyright>
+        <Copyright>Copyright © 2025-2026 Furkan SARIKAYA</Copyright>
         <PackageProjectUrl>https://github.com/furkansarikaya/FS.EntityFramework.Library</PackageProjectUrl>
         <RepositoryUrl>https://github.com/furkansarikaya/FS.EntityFramework.Library</RepositoryUrl>
         <RepositoryType>git</RepositoryType>
+        <!-- Writes the repository URL and commit into the .nuspec (<repository type url commit>) -->
+        <PublishRepositoryUrl>true</PublishRepositoryUrl>
         <PackageLicenseExpression>MIT</PackageLicenseExpression>
         <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
         <PackageReadmeFile>README.md</PackageReadmeFile>
         <PackageIcon>icon.png</PackageIcon>
 
         <!-- Symbols: portable PDBs in a .snupkg; Source Link is built into the SDK (no package needed) -->
+        <Deterministic>true</Deterministic>
         <DebugType>portable</DebugType>
         <EmbedUntrackedSources>true</EmbedUntrackedSources>
         <IncludeSymbols>true</IncludeSymbols>
@@ -55,8 +58,16 @@
         <TreatWarningsAsErrors Condition="'$(GITHUB_ACTIONS)' == 'true'">true</TreatWarningsAsErrors>
     </PropertyGroup>
 
+    <!-- Package contents shared by every package: the repository README (NuGet readme), the license text and the
+         package's own icon.png next to its csproj. -->
+    <ItemGroup Condition="'$(IsPackable)' != 'false'">
+        <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" Visible="false" />
+        <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="\" Visible="false" />
+        <None Include="$(MSBuildProjectDirectory)/icon.png" Pack="true" PackagePath="\" Visible="false" />
+    </ItemGroup>
+
     <!-- Deterministic paths and Source Link metadata for packages built in CI -->
-    <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+    <PropertyGroup Condition="'$(CI)' == 'true' Or '$(GITHUB_ACTIONS)' == 'true'">
         <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
     </PropertyGroup>
 

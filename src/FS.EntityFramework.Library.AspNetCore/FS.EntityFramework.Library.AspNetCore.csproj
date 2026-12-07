@@ -1,21 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-    <!-- Shared settings (target framework, Version, authors, license, symbols, package validation)
-         come from the repository-root Directory.Build.props. -->
+    <!-- Shared settings (target framework, Version, authors, license, symbols, Source Link, package validation and the
+         packed README.md, LICENSE and icon.png) come from the repository-root Directory.Build.props. -->
     <PropertyGroup>
         <PackageId>FS.EntityFramework.Library.AspNetCore</PackageId>
         <Product>FS EntityFramework Library - ASP.NET Core Extension</Product>
-        <Description>ASP.NET Core integration for FS.EntityFramework.Library. Provides UsingHttpContext() to resolve the audit user from the current HttpContext claims and UsingClaim()/UsingHeader() to resolve the current tenant, keeping the core package free of any ASP.NET Core dependency.</Description>
-        <PackageTags>EntityFramework;EFCore;AspNetCore;HttpContext;Audit;Claims;MultiTenancy;Tenant;Extension;net11</PackageTags>
-        <PackageReleaseNotes>FS.EntityFramework.Library.AspNetCore 11.0 is new: it hosts UsingHttpContext(), moved out of the core package, and the tenant sources UsingClaim()/UsingHeader(), and depends on FS.EntityFramework.Library 11.0.0. Full list of changes: https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/CHANGELOG.md</PackageReleaseNotes>
+        <Description>ASP.NET Core integration for FS.EntityFramework.Library on .NET 11: UsingHttpContext() takes the audit user from the request's claims, UsingClaim() and UsingHeader() resolve the current tenant. Keeps the core package free of ASP.NET Core.</Description>
+        <PackageTags>ef-core;entity-framework-core;aspnetcore;audit;multi-tenancy;claims;httpcontext;dotnet;dotnet11;net11</PackageTags>
+        <PackageReleaseNotes>New package in 11.0: hosts UsingHttpContext(), moved out of the core package, and the tenant sources UsingClaim()/UsingHeader(). Depends on FS.EntityFramework.Library 11.0.0. Upgrade guide https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/migration/upgrading.md and changelog https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/CHANGELOG.md</PackageReleaseNotes>
     </PropertyGroup>
-
-    <!-- Package contents -->
-    <ItemGroup>
-        <None Include="..\..\README.md" Pack="true" PackagePath="\" />
-        <None Include="..\..\LICENSE" Pack="true" PackagePath="\" />
-        <None Include="icon.png" Pack="true" PackagePath="\" />
-    </ItemGroup>
 
     <!-- ASP.NET Core comes from the shared framework; no extra package references. -->
     <ItemGroup>

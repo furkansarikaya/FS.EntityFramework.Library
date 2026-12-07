@@ -1,21 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-    <!-- Shared settings (target framework, Version, authors, license, symbols, package validation)
-         come from the repository-root Directory.Build.props. -->
+    <!-- Shared settings (target framework, Version, authors, license, symbols, Source Link, package validation and the
+         packed README.md, LICENSE and icon.png) come from the repository-root Directory.Build.props. -->
     <PropertyGroup>
         <PackageId>FS.EntityFramework.Library.UlidGenerator</PackageId>
         <Product>FS EntityFramework Library - ULID Extension</Product>
-        <Description>ULID ID generation extension for FS.EntityFramework.Library. Provides chronologically sortable, human-readable unique identifiers for Aggregate Roots and Domain Entities, with automatic generation and EF Core value converters.</Description>
-        <PackageTags>EntityFramework;EFCore;ULID;IdGeneration;Sequential;Chronological;HumanReadable;Extension;DDD;DomainDrivenDesign;AggregateRoot;net11</PackageTags>
-        <PackageReleaseNotes>FS.EntityFramework.Library.UlidGenerator 11.0 targets .NET 11 and depends on FS.EntityFramework.Library 11.0.0. Full list of changes: https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/CHANGELOG.md</PackageReleaseNotes>
+        <Description>ULID primary keys for FS.EntityFramework.Library on .NET 11: WithUlid() generates time-ordered, sortable ULIDs when an entity is added, and ConfigureUlidEntities() maps Ulid keys with value converters for any EF Core provider.</Description>
+        <PackageTags>ef-core;entity-framework-core;ulid;id-generation;primary-key;sortable-id;ddd;dotnet;dotnet11;net11</PackageTags>
+        <PackageReleaseNotes>11.0 targets .NET 11 and depends on FS.EntityFramework.Library 11.0.0. Keys are assigned on Add(); ConfigureUlidEntities() now maps Ulid keys. Upgrade guide https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/migration/upgrading.md and changelog https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/CHANGELOG.md</PackageReleaseNotes>
     </PropertyGroup>
-
-    <!-- Package contents -->
-    <ItemGroup>
-        <None Include="..\..\README.md" Pack="true" PackagePath="\" />
-        <None Include="..\..\LICENSE" Pack="true" PackagePath="\" />
-        <None Include="icon.png" Pack="true" PackagePath="\" />
-    </ItemGroup>
 
     <ItemGroup>
         <InternalsVisibleTo Include="FS.EntityFramework.Library.Tests" />
