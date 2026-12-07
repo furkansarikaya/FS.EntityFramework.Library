@@ -8,7 +8,7 @@ namespace FS.EntityFramework.Library.Domain;
 /// <see cref="IDisposable.Dispose"/> does not dispose the underlying unit of work or its <c>DbContext</c>; both belong
 /// to the dependency injection scope.
 /// </remarks>
-public interface IDomainUnitOfWork : IDisposable
+public interface IDomainUnitOfWork : IDisposable, IAsyncDisposable
 {
     /// <summary>
     /// Saves all pending changes to the database

@@ -14,7 +14,7 @@ namespace FS.EntityFramework.Library.UnitOfWorks;
 /// the repositories it created itself); the <c>DbContext</c> it wraps and the repositories resolved from dependency
 /// injection belong to the scope and are disposed there.
 /// </remarks>
-public interface IUnitOfWork : IDisposable
+public interface IUnitOfWork : IDisposable, IAsyncDisposable
 {
     // ===== GENERIC REPOSITORY ACCESS =====
     // Generic repository access for entities without specific repositories

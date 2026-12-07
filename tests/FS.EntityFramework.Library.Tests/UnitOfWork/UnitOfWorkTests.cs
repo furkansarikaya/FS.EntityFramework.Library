@@ -498,6 +498,22 @@ public sealed class UnitOfWorkTests
     }
 
     [Fact]
+    public async Task Async_disposal_through_IUnitOfWork_does_not_dispose_the_DI_owned_context()
+    {
+        using var host = TestHost.Build();
+        await using var scope = host.Services.CreateAsyncScope();
+        var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+        var context = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+
+        await using (unitOfWork)
+        {
+            Assert.IsAssignableFrom<IAsyncDisposable>(unitOfWork);
+        }
+
+        Assert.Empty(await context.Products.ToListAsync(Ct));
+    }
+
+    [Fact]
     public void Dispose_leaves_repositories_resolved_from_the_container_to_the_container()
     {
         // Regression: Dispose disposed every cached IDisposable repository, including the ones resolved from DI, which
