@@ -63,26 +63,6 @@ internal class AuditConfigurationBuilder : IAuditConfigurationBuilder
     }
 
     /// <summary>
-    /// Configures the user provider using HttpContext for web applications
-    /// </summary>
-    /// <param name="claimType">The claim type to extract user ID from</param>
-    /// <returns>The parent builder for method chaining</returns>
-    public IFSEntityFrameworkBuilder UsingHttpContext(string claimType = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier")
-    {
-        Builder.Services.AddHttpContextAccessor();
-
-        Builder.Services.AddScoped<AuditInterceptor>(provider =>
-        {
-            var httpContextAccessor = provider.GetRequiredService<Microsoft.AspNetCore.Http.IHttpContextAccessor>();
-            var metrics = provider.GetService<FSEntityFrameworkMetrics>();
-            return new AuditInterceptor(() =>
-                httpContextAccessor.HttpContext?.User?.FindFirst(claimType)?.Value, metrics: metrics);
-        });
-
-        return Builder;
-    }
-
-    /// <summary>
     /// Configures the user provider using a static user ID (typically for testing)
     /// </summary>
     /// <param name="userId">The static user ID to use</param>

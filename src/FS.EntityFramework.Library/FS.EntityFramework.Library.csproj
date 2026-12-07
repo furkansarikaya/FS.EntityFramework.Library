@@ -22,12 +22,9 @@
         <InternalsVisibleTo Include="FS.EntityFramework.Library.Tests" />
     </ItemGroup>
 
-    <!-- Package dependencies: EF Core only, no database provider packages.
-         The Microsoft.AspNetCore.Http references are removed in phase 2 (UsingHttpContext moves to the AspNetCore package). -->
+    <!-- Package dependencies: EF Core only, no database provider packages. -->
     <ItemGroup>
         <PackageReference Include="Microsoft.EntityFrameworkCore" Version="11.0.0" />
-        <PackageReference Include="Microsoft.AspNetCore.Http.Abstractions" Version="2.3.9" />
-        <PackageReference Include="Microsoft.AspNetCore.Http" Version="2.3.9" />
     </ItemGroup>
 
 </Project>

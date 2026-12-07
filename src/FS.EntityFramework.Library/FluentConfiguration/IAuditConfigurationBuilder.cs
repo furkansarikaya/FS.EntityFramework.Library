@@ -29,13 +29,6 @@ public interface IAuditConfigurationBuilder
         where TUserContext : class, IUserContext;
     
     /// <summary>
-    /// Configures the user provider using HttpContext for web applications
-    /// </summary>
-    /// <param name="claimType">The claim type to extract user ID from (defaults to NameIdentifier)</param>
-    /// <returns>The parent builder for method chaining</returns>
-    IFSEntityFrameworkBuilder UsingHttpContext(string claimType = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier");
-    
-    /// <summary>
     /// Configures the user provider using a static user ID (typically for testing)
     /// </summary>
     /// <param name="userId">The static user ID to use</param>
