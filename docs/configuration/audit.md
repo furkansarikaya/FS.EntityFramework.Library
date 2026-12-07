@@ -150,6 +150,8 @@ Indexes: (`EntityType`, `EntityKey`) and `At`.
 - An update that changes only left-out properties produces no entry. `AuditTrailEntry` rows and [outbox](outbox.md) `OutboxMessage` rows are never recorded.
 - `UserId`, `At` and `CorrelationId` are read once per save: every entry of a save has the same values.
 
+The options (`AuditTrailOptions`, the argument of `WithChangeHistory(options => …)`):
+
 | Option | Effect |
 |---|---|
 | `Include = type => …` | only these root entity types are recorded (default: all) |

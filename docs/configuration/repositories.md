@@ -1,11 +1,7 @@
 # Repositories and unit of work
 
-## Set-based repository operations
-
-`IRepository<TEntity,TKey>` exposes `SoftDeleteWhereAsync`, `RestoreWhereAsync`, `PurgeDeletedAsync`,
-`ExecuteDeleteWhereAsync`, `HardDeleteWhereAsync` and `ExecuteUpdateWhereAsync`. They issue one database command and do not load matching
-entities. For the soft-delete filter behavior, audit stamps, concurrency-token guidance, and limitations of bypassing
-the change tracker, see [Set-based repository operations](soft-delete.md#set-based-repository-operations).
+`IUnitOfWork` hands out repositories that share one context and saves them together. Every repository method is
+asynchronous, takes a `CancellationToken` and does not save unless you ask it to.
 
 ## Unit of work
 
@@ -72,6 +68,7 @@ yourself.
 | Streaming | `StreamAsync(predicate, orderBy)`, `StreamAsync(predicate, selector, orderBy)`, `StreamAsync(spec)` — see [Paging](paging.md#streaming) |
 | Write | `AddAsync`, `UpdateAsync`, `DeleteAsync(entity or id)`, `HardDeleteAsync(entity or id)`, `RestoreAsync(entity or id)` |
 | Bulk | `BulkInsertAsync(entities)`, `BulkUpdateAsync(entities)`, `BulkDeleteAsync(predicate)` (`BulkUpdate` is obsolete) |
+| Set-based | `SoftDeleteWhereAsync`, `RestoreWhereAsync`, `PurgeDeletedAsync`, `ExecuteDeleteWhereAsync`, `HardDeleteWhereAsync`, `ExecuteUpdateWhereAsync`: one SQL command each, no change tracker — see [Set-based operations](#set-based-operations) |
 | Save | `SaveChangesAsync()` |
 
 Write methods take `saveChanges = false`: by default they only change the change tracker, and you save once through
@@ -119,6 +116,37 @@ services.AddScoped<IProductRepository, ProductRepository>();
 `IRepository<,>` in an assembly.
 
 For aggregate roots and specifications, see [Domain modeling](../domain-modeling.md#domain-repositories).
+
+## Set-based operations
+
+`SoftDeleteWhereAsync`, `RestoreWhereAsync`, `PurgeDeletedAsync`, `ExecuteDeleteWhereAsync`, `HardDeleteWhereAsync` and
+`ExecuteUpdateWhereAsync` issue one database command (`ExecuteUpdate`/`ExecuteDelete`) and do not load the matching
+entities:
+
+```csharp
+var products = uow.GetRepository<Product, int>();
+await products.SoftDeleteWhereAsync(p => p.Discontinued, ct);                         // UPDATE … SET IsDeleted = 1
+await products.ExecuteUpdateWhereAsync(p => p.CategoryId == 7,
+    s => s.SetProperty(p => p.Price, p => p.Price * 1.1m), cancellationToken: ct);
+```
+
+They bypass the change tracker and the save interceptors (no domain events, change history or tenant write checks);
+query filters still apply. Audit stamps, `Version` increments and the other rules are in
+[Set-based repository operations](soft-delete.md#set-based-repository-operations).
+
+## Queryable helpers
+
+The extension methods on `IQueryable<T>` (namespaces `FS.EntityFramework.Library.Extensions` and
+`FS.EntityFramework.Library.Paging`) are what the repositories use; they work on any query:
+
+| Method | Does |
+|---|---|
+| `ApplyFilter(filter, options)`, `ApplySort(filter, options)` | a `FilterModel`'s filters and sorts ([Filtering](filtering.md)) |
+| `ApplySpecification(predicate)` | `Where` when the predicate is not `null` |
+| `ApplyInclude(includes)`, `ApplyInclude(includeString)` | `Include` for each expression, or a dotted include string |
+| `ApplyOrder(orderBy)` | `orderBy(query)` when not `null` |
+| `ApplyPaging(pageIndex, pageSize)` | `Skip`/`Take` with a **one-based** page index ([Paging](paging.md#index-bases)) |
+| `ToPaginateAsync(index, size, from = 0)`, `ToPaginate(...)` | an `IPaginate<T>` page with total count |
 
 ## Batch reads
 

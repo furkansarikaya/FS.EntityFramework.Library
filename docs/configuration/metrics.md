@@ -129,3 +129,9 @@ services.Configure<DbContextLoggerOptions>(o => o.LogToConsole = true);   // 10.
 ```
 
 Filter values are bound as SQL parameters, so they appear in logs only with sensitive data logging on.
+
+Contexts configured by `Build()` get these settings automatically. A context that builds its own options in
+`OnConfiguring` can apply them with `optionsBuilder.ApplyFSEntityFrameworkLogging(serviceProvider)` (namespace
+`FS.EntityFramework.Library.Extensions`); `modelBuilder.ApplyFSEntityFrameworkConfigurations(serviceProvider)` applies
+the soft delete model configuration the same way (both read the registered `IFluentConfigurationApplier` /
+`IDbContextLoggingConfiguration`).

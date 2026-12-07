@@ -77,7 +77,8 @@ services.AddFSEntityFramework<AppDbContext>()
 
 With `AddDbContextPool` prefer the explicit `ApplySoftDeleteQueryFilters()` call: a pooled `FSDbContext` keeps the
 service provider it was created with for every later lease, and the model is built once anyway. `FSDbContext` also applies `WithDetailedLogging()` in `OnConfiguring`. The alternative
-`modelBuilder.ApplyFSEntityFrameworkConfigurations(serviceProvider)` does the same from a plain `DbContext`.
+`modelBuilder.ApplyFSEntityFrameworkConfigurations(serviceProvider)` does the same from a plain `DbContext`. Both read
+the `ISoftDeleteSetup`/`ISoftDeleteConfiguration` that `WithSoftDelete()` registers.
 
 ## The named filter `"FS.SoftDelete"`
 

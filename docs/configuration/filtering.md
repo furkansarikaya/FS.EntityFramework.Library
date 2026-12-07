@@ -140,6 +140,8 @@ type is not mapped.
 | `In` / `NotIn` | `in` / `notin` | comma-separated list, e.g. `"1,2,3"` |
 
 Operator strings are case-insensitive. An unknown operator throws `ArgumentException` listing the valid ones.
+`FilterOperator.ToFilterString()` returns the canonical string of an operator (for example to build a `FilterModel`
+for a client).
 `NotIn` keeps rows whose value is `NULL`, like LINQ's `!list.Contains(x)` (EF Core compensates SQL's `NOT IN` semantics).
 
 String comparisons (`equals`, `contains`, …) follow the database collation: case-insensitive on SQL Server's default

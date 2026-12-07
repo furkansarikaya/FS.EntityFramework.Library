@@ -42,7 +42,9 @@ IPaginate<ProductListItem> dtos = await products.GetPagedAsync(
     orderBy: q => q.OrderBy(p => p.Name));
 ```
 
-`IPaginate<T>`: `Items`, `Index`, `Size`, `Count` (total rows), `Pages`, `From`, `HasPrevious`, `HasNext`.
+`IPaginate<T>`: `Items`, `Index`, `Size`, `Count` (total rows), `Pages`, `From`, `HasPrevious`, `HasNext`. The
+implementation is `Paginate<T>`; `Paginate.Empty<T>()` returns an empty page. Cursor results are
+`CursorPaginate<T, TCursor>`, which you can also create yourself (`init` properties), for example for a cached page.
 
 Always order by a unique key last (`ThenBy(p => p.Id)`): with ties, the database may return the tied rows in a
 different order per query, and pages overlap or skip rows. Paged queries are untracked by default
@@ -120,6 +122,7 @@ var previous = await products.GetKeysetPagedAsync(20, null, next.FirstCursor,
     keys => keys.Descending(p => p.CreatedAt).Ascending(p => p.Name), p => p.IsActive);
 ```
 
+The `keys` argument is a `KeysetBuilder<T>`: chain `Ascending(selector)` and `Descending(selector)` in sort order.
 The result is an `ICursorPaginate<T, string>` (`HasNext`, `HasPrevious`, `FirstCursor`, `LastCursor`, as above).
 Pass the same keys (and filter) on every page.
 

@@ -25,7 +25,7 @@ services.AddFSEntityFramework<AppDbContext>()
 
 // a resolver, called with the services of the context's scope
 services.AddFSEntityFramework<AppDbContext>()
-    .WithMultiTenancy(sp => sp.GetRequiredService<ICurrentOrganization>().Id)
+    .WithMultiTenancy(sp => sp.GetRequiredService<ICurrentOrganization>().Id)   // or .WithMultiTenancy().UsingTenantResolver(sp => ...)
     .Build();
 
 // ASP.NET Core (FS.EntityFramework.Library.AspNetCore)
@@ -35,7 +35,9 @@ services.AddFSEntityFramework<AppDbContext>()
 ```
 
 `ITenantProvider` is resolved from the scope that resolved the context, never from the root provider, and read once
-per query on a tenant entity and once per save. An empty or white-space tenant is no tenant; an invalid one (see
+per query on a tenant entity and once per save. `context.GetCurrentTenantId()` (namespace
+`FS.EntityFramework.Library.Extensions`) returns the tenant the context sees right now, with the same rules (it throws
+when `RequireTenant` is on and there is none). An empty or white-space tenant is no tenant; an invalid one (see
 [Tenant identifiers](#tenant-identifiers)) is treated as none. `Build()` throws when `WithMultiTenancy()` has no tenant
 source.
 

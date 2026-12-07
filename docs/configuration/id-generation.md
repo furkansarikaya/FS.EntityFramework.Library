@@ -123,6 +123,8 @@ services.AddFSEntityFramework<AppDbContext>()
 ```
 
 Generators are resolved per call from the scope that resolved the context, so they may depend on scoped services.
+The registered `IIdGeneratorFactory` (`GetGenerator<TKey>()`, `GetGeneratorForType(Type)`) is what the library uses to
+find them; resolve it yourself when you need a key outside of `Add()`.
 
 ## Compiled models
 

@@ -53,7 +53,7 @@ var page = await orders.FindPagedAsync(new OpenOrdersOfCustomer(customerId));
 | Area | Methods |
 |---|---|
 | Criteria | `AddCriteria(predicate)`, `AddCriteriaIf(condition, predicate)`, `ClearCriteria()` — ANDed with `ToExpression()` |
-| Includes | `AddInclude(expr)`, `AddInclude(string)`, `AddIncludes(params …)`, `Include(expr).ThenInclude(…)`, `IncludeCollection(expr).ThenInclude(…)` / `.ThenIncludeCollection(…)`, `ClearIncludes()` |
+| Includes | `AddInclude(expr)`, `AddInclude(string)`, `AddIncludes(params …)`, `Include(expr).ThenInclude(…)`, `IncludeCollection(expr).ThenInclude(…)` / `.ThenIncludeCollection(…)` (both return an `IIncludeBuilder<T, TProperty>`; the recorded chains are `IncludeExpressionInfo`s), `ClearIncludes()` |
 | Ordering | `AddOrderBy(expr)`, `AddOrderByDescending(expr)` (the first is `OrderBy`, the rest `ThenBy`), `ClearOrdering()` |
 | Paging | `ApplyPagingByIndex(pageIndex, pageSize)` (zero-based), `ApplyPagingBySkipAndTake(skip, take)`, `ApplyLimit(count)` |
 | Search | `ApplySearch(term, params properties)`: case-insensitive `Contains` on the given properties (value types are converted to text; lowercasing is culture-invariant) |

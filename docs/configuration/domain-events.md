@@ -73,16 +73,25 @@ A dispatcher must be chosen first; the other methods and `Complete()` throw `Inv
 | `WithAutoHandlerDiscovery()` | every `IDomainEventHandler<T>` and `IDomainEventPostSaveHandler<T>` in the assembly that calls it |
 | `WithAutoHandlerDiscovery(assembly)` / `(params Assembly[])` | handlers in the given assemblies |
 | `WithAutoHandlerDiscoveryFromTypes(params Type[])` | handlers in the assemblies containing the types |
-| `WithAttributeBasedDiscovery(assembly)` | `IDomainEventHandler<T>`s marked `[DomainEventHandler]` (`ServiceLifetime`, `IsEnabled`, `Order`); not post-save handlers |
+| `WithAttributeBasedDiscovery(assembly)` | `IDomainEventHandler<T>`s marked `[DomainEventHandler]`; not post-save handlers. `ServiceLifetime` (default `Scoped`) and `IsEnabled` (default `true`) are honored; `Order` is not read, handler order comes from the [dispatch options](#dispatch-options) |
 | `WithCustomHandlerDiscovery(assembly, filter, lifetime)` | handlers matching your filter |
 | `WithHandler<TEvent, THandler>()` | one handler |
 | `WithPostSaveHandler<TEvent, THandler>()` | one [post-save handler](#post-save-handlers) |
 | `WithDispatchOptions(options => ...)` | [dispatch options](#dispatch-options) (also `WithDomainEvents(options => ...)`) |
 
-Without the fluent API: `services.AddDomainEvents()` / `AddDomainEvents<TDispatcher>()` and the
-`AddDomainEventHandler*` / `AddDomainEventPostSaveHandler` extension methods (namespace
-`FS.EntityFramework.Library.Extensions`). The assembly scans register both handler interfaces;
-`AddDomainEventHandlersWithDecorator` wraps `IDomainEventHandler<T>`s only.
+Without the fluent API, the same registrations are `IServiceCollection` extension methods (namespace
+`FS.EntityFramework.Library.Extensions` unless noted). They register services only; the interceptor that dispatches
+is added by `Build()`, so keep a `WithDomainEvents()` chain or add `DomainEventInterceptor` yourself.
+
+| Method | Registers |
+|---|---|
+| `AddDomainEvents()` / `AddDomainEvents<TDispatcher>()` | the default or your `IDomainEventDispatcher` |
+| `AddDomainEventHandler<TEvent, THandler>()` | one pre-save handler (scoped) |
+| `AddDomainEventPostSaveHandler<TEvent, THandler>()` | one post-save handler (scoped) |
+| `AddDomainEventHandlersFromAssembly(assembly)`, `AddDomainEventHandlersFromAssemblies(params Assembly[])`, `AddDomainEventHandlersFromAssemblyContaining<T>()` / `(params Type[])`, `AddDomainEventHandlersFromCallingAssembly()` | every pre- and post-save handler in the assemblies (scoped) |
+| `AddDomainEventHandlers(assembly, filter, lifetime)` | the handlers that match your filter |
+| `AddDomainEventHandlersWithDecorator(assembly, decoratorType)` | every `IDomainEventHandler<T>`, each wrapped in `decoratorType` (constructed with the handler); post-save handlers are not included |
+| `AddAttributedDomainEventHandlers(assembly)` (namespace `FS.EntityFramework.Library.Attributes`) | handlers marked `[DomainEventHandler]`, as `WithAttributeBasedDiscovery` |
 
 `IDomainEventsConfigurationInfo` (singleton) tells at runtime which dispatcher was configured and when.
 

@@ -748,7 +748,7 @@ Behavior changes in the same area:
 | Transactional outbox for integration events | [Transactional outbox](../configuration/outbox.md) |
 | Change history (`WithChangeHistory()`), `IAuditUserAccessor` | [Audit](../configuration/audit.md#change-history) |
 | Set-based soft delete, restore, purge, `ExecuteUpdate`/`ExecuteDelete` | [Soft delete](../configuration/soft-delete.md#set-based-repository-operations) |
-| Optimistic concurrency for aggregates (`WithOptimisticConcurrency()`) | [Domain modeling](../domain-modeling.md#optimistic-concurrency) |
+| Optimistic concurrency for aggregates (`WithOptimisticConcurrency()`) | [Optimistic concurrency](../configuration/concurrency.md) |
 | Value objects as complex types (`ComplexValueObjectsFromAssembly`) | [Domain modeling](../domain-modeling.md#value-objects) |
 | Filter allow-lists and limits for untrusted input, `ExcludeFromFiltering()` | [Filtering](../configuration/filtering.md) |
 | OpenTelemetry-style metrics (`fs.efcore.*`) and opt-in tracing (`WithTracing()`) | [Metrics, tracing and logging](../configuration/metrics.md) |
