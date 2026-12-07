@@ -364,14 +364,23 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     /// transient failure such a strategy rolls back and runs the whole operation again, in a new transaction. Before a
     /// repeated attempt the change tracker is cleared (<c>ChangeTracker.Clear()</c>): what the failed attempt saved was
     /// rolled back in the database but would still be tracked as saved. So the operation must be repeatable: load or
-    /// create the entities it changes inside it, and do not rely on entities tracked before the call. Post-save domain
-    /// events held for the failed transaction are discarded. With the default (non-retrying) strategy the operation runs
-    /// once and nothing is cleared.
+    /// create the entities it changes inside it, and do not rely on entities tracked before the call (they are Detached
+    /// after a retry). Unsaved changes made before the call would be lost by that clear, so with a retrying strategy the
+    /// call throws <see cref="InvalidOperationException"/> before anything runs when the context has pending changes.
+    /// When the connection fails while committing, the strategy cannot know whether the commit succeeded and runs the
+    /// operation again: it must be idempotent. Post-save domain events held for the failed transaction are discarded.
+    /// With the default (non-retrying) strategy the operation runs once, nothing is cleared and pending changes made
+    /// before the call are saved by the commit.
     /// </remarks>
     public async Task<TResult> ExecuteInTransactionAsync<TResult>(Func<CancellationToken, Task<TResult>> operation, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(operation);
         var strategy = context.Database.CreateExecutionStrategy();
+        // A retry clears the tracker: unsaved changes made before the call would vanish while the call reports success
+        if (strategy.RetriesOnFailure && context.ChangeTracker.HasChanges())
+            throw new InvalidOperationException(
+                "The context has pending changes: save or discard pending changes before ExecuteInTransactionAsync with a " +
+                "retrying execution strategy (a retry clears the change tracker, so they would be lost).");
         var attempt = 0;
         return await strategy.ExecuteAsync(operation, async (op, token) =>
         {

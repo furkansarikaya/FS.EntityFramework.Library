@@ -528,6 +528,40 @@ public sealed class UnitOfWorkTests
     }
 
     [Fact]
+    public async Task With_a_retrying_strategy_pending_changes_made_before_ExecuteInTransactionAsync_are_refused()
+    {
+        // Regression: a retry cleared the tracker, so a change added before the call vanished while the call succeeded
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection("DataSource=:memory:");
+        connection.Open();
+        var (db, uow, services) = RetryingUnitOfWork(connection);
+        await using var _ = db;
+        await using var __ = services;
+        db.Products.Add(new Product { Name = "before-call" });
+        var ran = false;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            uow.ExecuteInTransactionAsync(_ => { ran = true; return Task.CompletedTask; }, Ct));
+
+        Assert.Contains("save or discard pending changes", error.Message);
+        Assert.False(ran);                                    // nothing ran
+        Assert.Null(db.Database.CurrentTransaction);          // no transaction begun
+        Assert.True(db.ChangeTracker.HasChanges());           // the pending change is untouched
+        await db.SaveChangesAsync(Ct);
+        await uow.ExecuteInTransactionAsync(_ => Task.CompletedTask, Ct); // saved first: accepted
+    }
+
+    [Fact]
+    public async Task With_the_default_strategy_pending_changes_made_before_ExecuteInTransactionAsync_are_committed()
+    {
+        using var host = TestHost.Build();
+        host.Db.Products.Add(new Product { Name = "before-call" });
+
+        await host.UnitOfWork.ExecuteInTransactionAsync(_ => Task.CompletedTask, Ct);
+
+        Assert.Equal(["before-call"], await host.FreshContext().Products.Select(p => p.Name).ToListAsync(Ct));
+    }
+
+    [Fact]
     public async Task A_rejected_nested_ExecuteInTransactionAsync_leaves_the_outer_transaction_alone()
     {
         using var host = TestHost.Build();

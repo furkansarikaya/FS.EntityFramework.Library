@@ -775,7 +775,11 @@ Behavior changes in the same area:
 - `ExecuteInTransactionAsync` runs through the context's execution strategy, so it now works with
   `EnableRetryOnFailure()` (10.x threw "does not support user-initiated transactions"). A transient failure rolls back
   and runs the whole operation again after `ChangeTracker.Clear()`: make the operation repeatable (load or create what it
-  changes inside it).
+  changes inside it) and idempotent (a connection lost during the commit also reruns it). Entities tracked before the
+  call are Detached after a retry, and with a retrying strategy the call throws `InvalidOperationException` when the
+  context has pending changes (save or discard them first). With the default (non-retrying) strategy, a transient
+  provider error may now arrive wrapped in EF Core's `InvalidOperationException` ("An exception has been raised that is
+  likely due to a transient failure"); catch the inner exception if you matched the provider exception type.
 - `IUnitOfWork.ExecuteInTransactionAsync(Func<Task<TKey>>)` is obsolete (CS0618). Use
   `ExecuteInTransactionAsync(async ct => ..., cancellationToken)` (or the overload without a result): the token reaches
   the operation, `BeginTransactionAsync` and `CommitTransactionAsync`, and any result type is accepted (the old overload

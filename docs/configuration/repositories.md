@@ -37,7 +37,11 @@ public sealed class ProductService(IUnitOfWork uow)
 `ExecuteInTransactionAsync` runs through the context's execution strategy, so it works with a retrying strategy
 (`EnableRetryOnFailure()`). On a transient failure such a strategy rolls back and runs the whole operation again, after
 `ChangeTracker.Clear()`: load or create the entities the operation changes inside it and do not rely on entities
-tracked before the call (with the default strategy it runs once and nothing is cleared). A nested call throws
+tracked before the call (they are Detached after a retry). With a retrying strategy the call throws
+`InvalidOperationException` before anything runs when the context has pending changes: save or discard them first.
+When the connection fails during the commit, the strategy cannot tell whether the commit succeeded and runs the
+operation again, so it must be idempotent (EF Core's `verifySucceeded` is not available here). With the default strategy
+it runs once, nothing is cleared and pending changes made before the call are saved by the commit. A nested call throws
 `InvalidOperationException` and leaves the outer transaction alone. `ExecuteInTransactionAsync(Func<Task<T>>)` (no
 token, `T : IEquatable<T>`) is obsolete. `CommitTransactionAsync()` saves pending changes before committing and rolls back if that fails (also when it is
 canceled; the rollback itself is not canceled). Errors swallowed while a unit of work is disposed (a failed rollback)

@@ -320,8 +320,12 @@ Packages:
   integer keys that should come from your generator.
 - **`ExecuteInTransactionAsync` clears the change tracker before a retried attempt.** It now runs through the context's
   execution strategy (see Fixed); with a retrying strategy a transient failure runs the whole operation again after
-  `ChangeTracker.Clear()`. Migration: with a retrying strategy, load or create the entities the operation changes
-  inside it. Nothing changes with the default (non-retrying) strategy.
+  `ChangeTracker.Clear()`, so entities tracked before the call are Detached afterwards, and the call throws
+  `InvalidOperationException` before anything runs when the context has pending changes (they would be lost silently).
+  Migration: with a retrying strategy, save or discard pending changes first and load or create the entities the
+  operation changes inside it; make it idempotent (a connection lost during the commit reruns it). With the default
+  strategy pending changes are committed as before; a transient provider error may arrive wrapped in EF Core's
+  `InvalidOperationException`.
 - **`DomainRepository(IUnitOfWork, DbContext)` throws `ArgumentException`** when the context is not the context of the
   library's `UnitOfWork`. Before: the repository read through the given context and wrote through the unit of work, so
   a `DbContext` registration pointing at another context than the untyped `IUnitOfWork` mixed two contexts. Migration:
