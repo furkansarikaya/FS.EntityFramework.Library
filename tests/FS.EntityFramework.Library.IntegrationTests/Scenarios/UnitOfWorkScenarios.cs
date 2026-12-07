@@ -17,10 +17,10 @@ public abstract class UnitOfWorkScenarios(DatabaseServer server) : ProviderTest(
         var uow = host.UnitOfWork;
         var logs = uow.GetRepository<LogEntry, int>();
 
-        await uow.BeginTransactionAsync();
+        await uow.BeginTransactionAsync(Ct);
         await logs.AddAsync(new LogEntry { Id = 1, Level = "a" }, saveChanges: true, Ct);
         await logs.AddAsync(new LogEntry { Id = 2, Level = "b" }, saveChanges: true, Ct);
-        await uow.CommitTransactionAsync();
+        await uow.CommitTransactionAsync(Ct);
 
         AssertIds([1, 2], await host.FreshContext().LogEntries.OrderBy(l => l.Id).Select(l => l.Id).ToListAsync(Ct));
     }
@@ -31,9 +31,9 @@ public abstract class UnitOfWorkScenarios(DatabaseServer server) : ProviderTest(
         var host = Host();
         var uow = host.UnitOfWork;
 
-        await uow.BeginTransactionAsync();
+        await uow.BeginTransactionAsync(Ct);
         await uow.GetRepository<LogEntry, int>().AddAsync(new LogEntry { Id = 1, Level = "a" }, saveChanges: true, Ct);
-        await uow.RollbackTransactionAsync();
+        await uow.RollbackTransactionAsync(Ct);
 
         Assert.False(await host.FreshContext().LogEntries.AnyAsync(Ct));
     }
@@ -69,12 +69,12 @@ public abstract class UnitOfWorkScenarios(DatabaseServer server) : ProviderTest(
         var uow = host.UnitOfWork;
         var logs = uow.GetRepository<LogEntry, int>();
 
-        await uow.BeginTransactionAsync();
+        await uow.BeginTransactionAsync(Ct);
         await logs.AddAsync(new LogEntry { Id = 1, Level = "a" }, saveChanges: true, Ct);
         uow.DetachAllEntities();
         await Assert.ThrowsAsync<DbUpdateException>(() => logs.AddAsync(new LogEntry { Id = 1, Level = "duplicate" }, saveChanges: true, Ct));
         uow.DetachAllEntities();
-        await uow.RollbackTransactionAsync();
+        await uow.RollbackTransactionAsync(Ct);
 
         Assert.False(await host.FreshContext().LogEntries.AnyAsync(Ct));
     }

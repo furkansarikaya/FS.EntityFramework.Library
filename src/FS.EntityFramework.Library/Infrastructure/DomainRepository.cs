@@ -484,11 +484,14 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         var searchTerm = specification.SearchTerm.ToLowerInvariant();
         var containsMethod = typeof(string).GetMethod("Contains", [typeof(string)])!;
         var toLowerMethod = typeof(string).GetMethod("ToLower", Type.EmptyTypes)!;
+        // A query parameter, never a constant: one query plan for every term, and the term stays out of the SQL text
+        // and logs
+        var searchValue = Extensions.QueryParameter.Bind(searchTerm);
 
         foreach (var propertySelector in specification.SearchProperties)
         {
             // Get the property from the expression by replacing the parameter
-            var propertyExpression = new ParameterReplacer(parameter).Visit(propertySelector.Body);
+            var propertyExpression = new ParameterReplacer(propertySelector.Parameters[0], parameter).Visit(propertySelector.Body);
 
             // Search properties are Expression<Func<T, object>>: a value-type property arrives boxed
             // (Convert(x.Priority, object)), and object.ToString() cannot be translated. Search the property itself.
@@ -521,7 +524,7 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
             var containsCall = Expression.Call(
                 toLowerCall,
                 containsMethod,
-                Expression.Constant(searchTerm));
+                searchValue);
 
             // Combine with null check: property != null && property.ToLower().Contains(searchTerm)
             var propertyCondition = Expression.AndAlso(nullCheck, containsCall);
@@ -541,12 +544,13 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         return query;
     }
 
-    private class ParameterReplacer(ParameterExpression parameter) : ExpressionVisitor
+    /// <summary>
+    /// Replaces one parameter (and only that one) with another: the parameters of nested lambdas
+    /// (<c>o =&gt; o.Notes.Select(n =&gt; n.Text)...</c>) are left alone.
+    /// </summary>
+    private sealed class ParameterReplacer(ParameterExpression from, ParameterExpression to) : ExpressionVisitor
     {
-        protected override Expression VisitParameter(ParameterExpression node)
-        {
-            return parameter;
-        }
+        protected override Expression VisitParameter(ParameterExpression node) => node == from ? to : node;
     }
 
     #region Single Entity Methods
@@ -635,16 +639,32 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
 
     #region Paginated Results
 
-    /// <inheritdoc />
-    public async Task<IPaginate<TAggregate>> FindPagedAsync(
-        Domain.ISpecification<TAggregate> specification,
-        CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Checks the paging of <paramref name="specification"/> before any query runs: paging must be enabled, and a custom
+    /// <see cref="Domain.ISpecification{T}"/> must not have a negative <c>Skip</c> or a <c>Take</c> that is not
+    /// positive (a zero <c>Take</c> divided by zero when the page index was computed).
+    /// </summary>
+    private static void EnsurePaging(Domain.ISpecification<TAggregate> specification)
     {
         if (!specification.IsPagingEnabled)
         {
             throw new InvalidOperationException(
                 "Specification must have pagination enabled. Use ApplyPagingByIndex() or ApplyPagingBySkipAndTake().");
         }
+
+        if (specification.Skip < 0 || specification.Take <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(specification),
+                $"Specification paging needs Skip >= 0 and Take > 0 (Skip: {specification.Skip}, Take: {specification.Take}).");
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<IPaginate<TAggregate>> FindPagedAsync(
+        Domain.ISpecification<TAggregate> specification,
+        CancellationToken cancellationToken = default)
+    {
+        EnsurePaging(specification);
 
         // Build query without pagination to get total count
         var baseQuery = BuildQueryWithoutPaging(specification);
@@ -663,7 +683,7 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
             Size = pageSize,
             Count = totalCount,
             Items = items,
-            Pages = (int)Math.Ceiling(totalCount / (double)pageSize)
+            Pages = IQueryablePaginateExtensions.PageCount(totalCount, pageSize)
         };
     }
 
@@ -673,11 +693,7 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
         Expression<Func<TAggregate, TResult>> selector,
         CancellationToken cancellationToken = default)
     {
-        if (!specification.IsPagingEnabled)
-        {
-            throw new InvalidOperationException(
-                "Specification must have pagination enabled. Use ApplyPagingByIndex() or ApplyPagingBySkipAndTake().");
-        }
+        EnsurePaging(specification);
 
         // Build query without pagination to get total count
         var baseQuery = BuildQueryWithoutPaging(specification);
@@ -696,7 +712,7 @@ public class DomainRepository<TAggregate, TKey> : Domain.IDomainRepository<TAggr
             Size = pageSize,
             Count = totalCount,
             Items = items,
-            Pages = (int)Math.Ceiling(totalCount / (double)pageSize)
+            Pages = IQueryablePaginateExtensions.PageCount(totalCount, pageSize)
         };
     }
 

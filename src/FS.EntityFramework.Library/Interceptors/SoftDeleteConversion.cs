@@ -26,8 +26,9 @@ internal static class SoftDeleteConversion
 
     /// <summary>
     /// Turns every tracked <see cref="ISoftDelete"/> entity in the Deleted state into an update of its soft delete
-    /// columns (<c>IsDeleted = true</c>, <c>DeletedAt = now</c>, <c>DeletedBy = currentUser</c>). Does nothing while a
-    /// hard delete is requested.
+    /// columns (<c>IsDeleted = true</c>, <c>DeletedAt = now</c>, <c>DeletedBy = currentUser</c>), except the entities
+    /// whose hard delete was requested (<c>HardDeleteAsync</c>) and what their delete cascades to: those stay real
+    /// deletes. The request covers only those entities; every other delete of the same save is still converted.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -58,10 +59,6 @@ internal static class SoftDeleteConversion
     /// <returns>The number of entities soft-deleted.</returns>
     internal static int Apply(DbContext context, DateTime now, string? currentUser)
     {
-        // Hard delete requested (HardDeleteAsync): keep the deletes; the request ends in SavedChanges
-        if (context.IsBypassSoftDeleteEnabled())
-            return 0;
-
         var tracker = context.ChangeTracker;
         if (tracker.CascadeDeleteTiming != CascadeTiming.OnSaveChanges || tracker.DeleteOrphansTiming != CascadeTiming.OnSaveChanges)
             return ApplyAfterImmediateCascade(context, now, currentUser);
@@ -73,10 +70,13 @@ internal static class SoftDeleteConversion
         var explicitPass = true;
         while (true)
         {
-            var deleted = DeletedSoftDeletableEntries(context).Where(e => !converted.Contains(e.Entity)).ToList();
+            // An entity whose hard delete was requested stays Deleted; its cascade is real (later passes leave the
+            // dependents of a really deleted principal Deleted)
+            var deleted = DeletedSoftDeletableEntries(context)
+                .Where(e => !converted.Contains(e.Entity) && !context.IsHardDeleteEntity(e.Entity)).ToList();
             if (!explicitPass)
             {
-                var principals = new DeletedPrincipals(context);
+                var principals = DeletedPrincipals.Of(context);
                 deleted.RemoveAll(principals.IsDependentOfDeletedPrincipal);
                 if (deleted.Count == 0)
                 {
@@ -105,13 +105,16 @@ internal static class SoftDeleteConversion
     /// principal (through any of its foreign keys, by original value) is being deleted. Key values are compared with
     /// the key properties' key comparers (typed: full DateTime precision, value converters, custom comparers).
     /// </summary>
-    private sealed class DeletedPrincipals(DbContext context)
+    private sealed class DeletedPrincipals(List<EntityEntry> deleted)
     {
-        private readonly List<EntityEntry> _deleted =
-            context.ChangeTracker.Entries().Where(e => e.State == EntityState.Deleted).ToList();
+        private readonly List<EntityEntry> _deleted = deleted;
         private readonly Dictionary<IKey, HashSet<object?[]>> _byKey = [];
 
-        public bool IsDependentOfDeletedPrincipal(EntityEntry<ISoftDelete> entry)
+        /// <summary>The principals are every Deleted entry of <paramref name="context"/>.</summary>
+        public static DeletedPrincipals Of(DbContext context) =>
+            new(context.ChangeTracker.Entries().Where(e => e.State == EntityState.Deleted).ToList());
+
+        public bool IsDependentOfDeletedPrincipal(EntityEntry entry)
         {
             foreach (var foreignKey in entry.Metadata.GetForeignKeys())
             {
@@ -175,6 +178,38 @@ internal static class SoftDeleteConversion
         context.ChangeTracker.Entries<ISoftDelete>().Where(e => e.State == EntityState.Deleted).ToList();
 
     /// <summary>
+    /// With immediate cascade timing: the Deleted entities whose hard delete was requested, and the Deleted entities
+    /// that depend on one of them (transitively), which EF Core cascaded at <c>Remove()</c>. Empty when no hard delete
+    /// is requested.
+    /// </summary>
+    private static HashSet<object> HardDeletedWithCascade(DbContext context)
+    {
+        var result = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        if (!context.IsBypassSoftDeleteEnabled())
+            return result;
+
+        var deleted = context.ChangeTracker.Entries().Where(e => e.State == EntityState.Deleted).ToList();
+        var roots = deleted.Where(e => context.IsHardDeleteEntity(e.Entity)).ToList();
+        var pending = deleted.Except(roots).ToList();
+        foreach (var root in roots)
+            result.Add(root.Entity);
+
+        // Each round adds the dependents of what the previous rounds added; ends when a round adds nothing
+        var added = roots;
+        while (added.Count != 0 && pending.Count != 0)
+        {
+            var principals = new DeletedPrincipals(added);
+            added = pending.Where(principals.IsDependentOfDeletedPrincipal).ToList();
+            foreach (var entry in added)
+            {
+                result.Add(entry.Entity);
+                pending.Remove(entry);
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
     /// The conversion for a context that already cascaded at <c>Remove()</c>: restores what the cascade did to the
     /// loaded dependents of every soft-deleted entity, then converts the <see cref="ISoftDelete"/> entries that are
     /// still Deleted.
@@ -184,6 +219,15 @@ internal static class SoftDeleteConversion
         var softDeleteEntries = DeletedSoftDeletableEntries(context);
         if (softDeleteEntries.Count == 0)
             return 0;
+
+        // A requested hard delete and what it cascaded to stay real deletes
+        var hardDeleted = HardDeletedWithCascade(context);
+        if (hardDeleted.Count != 0)
+        {
+            softDeleteEntries.RemoveAll(e => hardDeleted.Contains(e.Entity));
+            if (softDeleteEntries.Count == 0)
+                return 0;
+        }
 
         // First undo the cascades (an ISoftDelete entry reached only through a restored dependent is restored too),
         // then soft-delete what is still Deleted

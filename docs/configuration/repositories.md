@@ -25,11 +25,15 @@ public sealed class ProductService(IUnitOfWork uow)
 | `GetRepository<TEntity, TKey>()` | the registered `IRepository<TEntity, TKey>`, or a generic `BaseRepository<TEntity, TKey>`; cached per unit of work |
 | `GetRepository<TRepository>()` | a custom repository registered in DI; throws `InvalidOperationException` when not registered |
 | `SaveChangesAsync()` / `SaveChangesAsync(ct)` | saves the context (interceptors run here) |
-| `BeginTransactionAsync()`, `CommitTransactionAsync()`, `RollbackTransactionAsync()` | explicit transaction |
+| `BeginTransactionAsync(ct)`, `CommitTransactionAsync(ct)`, `RollbackTransactionAsync(ct)` (also without a token) | explicit transaction; the token is passed to EF Core |
 | `ExecuteInTransactionAsync<T>(Func<Task<T>>)` | begin, run, save and commit; roll back and rethrow on failure (the real commit error surfaces) |
 | `HasChanges`, `DetachAllEntities()`, `Entry(entity)` | change tracker helpers |
 
-`CommitTransactionAsync()` saves pending changes before committing and rolls back if that fails.
+`CommitTransactionAsync()` saves pending changes before committing and rolls back if that fails (also when it is
+canceled; the rollback itself is not canceled). Errors swallowed while a unit of work is disposed (a failed rollback)
+are logged through `ILogger<UnitOfWork>`; when the rollback after a failed commit fails too, it is logged and the
+commit's exception is rethrown. A custom `IUnitOfWork` implementation that does not override the token overloads
+inherits default interface members that call the overloads without a token and drop it.
 
 ```csharp
 var orderId = await uow.ExecuteInTransactionAsync(async () =>

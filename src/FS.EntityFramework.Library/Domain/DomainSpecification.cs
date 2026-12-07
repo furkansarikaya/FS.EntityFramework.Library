@@ -395,15 +395,14 @@ public abstract class DomainSpecification<T> : ISpecification<T>
     /// ApplyPaging(2, 10); // Third page, 10 items
     /// </code>
     /// </example>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="pageIndex"/> is negative, <paramref name="pageSize"/> is not positive, or the offset
+    /// (<c>pageIndex * pageSize</c>) does not fit in an <see cref="int"/>.
+    /// </exception>
     protected DomainSpecification<T> ApplyPagingByIndex(int pageIndex, int pageSize)
     {
-        if (pageIndex < 0)
-            throw new ArgumentException("Page index must be non-negative", nameof(pageIndex));
-
-        if (pageSize <= 0)
-            throw new ArgumentException("Page size must be positive", nameof(pageSize));
-
-        Skip = pageIndex * pageSize;
+        // Checked: a large index overflowed into a negative Skip
+        Skip = Paging.IQueryablePaginateExtensions.Skip(pageIndex, pageSize, 0, nameof(pageIndex), nameof(pageSize));
         Take = pageSize;
         IsPagingEnabled = true;
         return this;

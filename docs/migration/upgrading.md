@@ -537,6 +537,23 @@ parameter of `AuditInterceptor` still wins over `timeProvider` when both are pas
 `SaveChangesAsync()` still hard deletes. The request is cleared when a pooled context returns to the pool and whenever
 the container hands out a context, so it can never turn a `Remove()` of a later request into a hard delete.
 
+The request covers only the entity passed to `HardDeleteAsync` (and what its delete cascades to). In 10.x it covered
+the whole context: every other delete saved with it was physical too. If you relied on that to hard delete several
+entities in one save, call `HardDeleteAsync` for each of them.
+
+### Paging arguments are validated
+
+`ToPaginate`/`ToPaginateAsync`, `GetPagedAsync`, `GetPagedWithFilterAsync`, `GetCursorPagedAsync` and
+`QueryableExtensions.ApplyPaging` throw `ArgumentOutOfRangeException` for a page size of 0 or less, a negative index
+(`ApplyPaging`: less than 1) or `from`, and an offset (`index * size`) larger than `int.MaxValue`. In 10.x a zero size
+returned `Pages = int.MaxValue` and negative values reached the database. Validate page numbers that come from
+clients before calling these methods, or map the exception to a 400 response.
+
+Specifications: `DomainSpecification.ApplyPagingByIndex` throws `ArgumentOutOfRangeException` (was `ArgumentException`,
+its base type, so `catch (ArgumentException)` still works) and also for an offset larger than `int.MaxValue`;
+`BaseSpecification.ApplyPaging(skip, take)` rejects a negative `skip` and a `take` of 0 or less; `FindPagedAsync`
+rejects a custom specification with `Skip < 0` or `Take <= 0` (it divided by zero).
+
 ### Smaller changes
 
 - `WithDetailedLogging()` registers `IDbContextLoggingConfiguration` as a singleton (was scoped).
@@ -544,6 +561,12 @@ the container hands out a context, so it can never turn a `Remove()` of a later 
 - `DomainRepository` search boxes value-type properties and lowercases with `ToLowerInvariant` (culture-independent).
 - `BaseRepository` include and paged queries honor `disableTracking: false`.
 - `UnitOfWork.ExecuteInTransactionAsync` surfaces the real commit failure.
+- `IUnitOfWork` has transaction overloads with a `CancellationToken` (default interface members); `UnitOfWork` and
+  `DomainUnitOfWork` pass the token to EF Core. A canceled commit rolls back (the rollback itself is not canceled).
+  Your own `IUnitOfWork` implementations compile unchanged, but the inherited defaults drop the token: override them.
+- `DomainEventDispatcher` logs handler failures through `ILogger<DomainEventDispatcher>` (was `Debug.WriteLine`), with
+  the exception the handler threw (a synchronous throw is no longer wrapped in `TargetInvocationException`).
+  `UnitOfWork` logs errors swallowed during disposal through `ILogger<UnitOfWork>`.
 - `UnitOfWork.GetRepository<TRepository>()` scans for repository types (for the error message) only in DEBUG builds of the library.
 - `DomainEventDispatcher(null)`, the obsolete timestamped generators and the obsolete `WithGuidV7`/`WithUlid(Func...)`
   overloads throw `ArgumentNullException` for `null` instead of failing later.

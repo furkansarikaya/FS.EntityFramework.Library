@@ -91,8 +91,9 @@ Without the fluent API: `services.AddDomainEvents()` / `AddDomainEvents<TDispatc
 
 The default `DomainEventDispatcher` dispatches events one after another in the order they were raised; the handlers of
 one event run concurrently. It resolves handlers from the scope that resolved the context. **It isolates handler
-failures**: an exception from one handler is counted in `events.handler.errors` (with [metrics](metrics.md) on) and
-does not stop the other handlers or the save. If you need a failing handler to abort the save, write a custom
+failures**: an exception from one handler is logged as an error through `ILogger<DomainEventDispatcher>` (with the
+exception the handler threw), counted in `events.handler.errors` (with [metrics](metrics.md) on), and does not stop
+the other handlers or the save. If you need a failing handler to abort the save, write a custom
 dispatcher that rethrows (`UsingCustomDispatcher<T>()`).
 
 Contexts that no DI scope resolved (created by `IDbContextFactory<TContext>`, with `new` from container options, or

@@ -60,16 +60,38 @@ public interface IUnitOfWork : IDisposable
     /// </summary>
     /// <returns>The database transaction</returns>
     Task<IDbContextTransaction> BeginTransactionAsync();
+    /// <summary>
+    /// Begins a transaction with cancellation support. The default implementation calls
+    /// <see cref="BeginTransactionAsync()"/> and drops the token: implementations other than <see cref="UnitOfWork"/>
+    /// should override it.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The database transaction.</returns>
+    Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken cancellationToken) => BeginTransactionAsync();
     
     /// <summary>
     /// Commits the current database transaction
     /// </summary>
     Task CommitTransactionAsync();
+    /// <summary>
+    /// Commits the current transaction with cancellation support. The default implementation calls
+    /// <see cref="CommitTransactionAsync()"/> and drops the token: implementations other than <see cref="UnitOfWork"/>
+    /// should override it.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    Task CommitTransactionAsync(CancellationToken cancellationToken) => CommitTransactionAsync();
     
     /// <summary>
     /// Rolls back the current database transaction
     /// </summary>
     Task RollbackTransactionAsync();
+    /// <summary>
+    /// Rolls back the current transaction with cancellation support. The default implementation calls
+    /// <see cref="RollbackTransactionAsync()"/> and drops the token: implementations other than <see cref="UnitOfWork"/>
+    /// should override it.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    Task RollbackTransactionAsync(CancellationToken cancellationToken) => RollbackTransactionAsync();
     
     // Bulk operations across multiple repositories
     

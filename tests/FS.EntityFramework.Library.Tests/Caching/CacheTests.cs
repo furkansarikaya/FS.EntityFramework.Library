@@ -65,6 +65,7 @@ public sealed class CacheTests
         Assert.NotNull(firstState);
         Assert.Same(firstState, Cached(store, "Store", first));
         Assert.Null(Cached(store, "Store", second));
-        Assert.Equal(false, firstState.GetType().GetField("BypassSoftDelete")!.GetValue(firstState)); // consumed by the save
+        // consumed by the save
+        Assert.Empty((HashSet<object>)firstState.GetType().GetProperty("HardDeleteEntities")!.GetValue(firstState)!);
     }
 }

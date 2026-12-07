@@ -115,9 +115,13 @@ await invoices.BulkDeleteAsync(i => i.Number.StartsWith("TMP"), saveChanges: tru
 ```
 
 - A soft delete writes only the three soft delete columns. Other pending changes of the same entity are not written.
-- `HardDeleteAsync` without `saveChanges: true` marks a hard delete request on the context. It ends with the next
-  **successful** save (a failed or canceled save keeps it, so a retry still hard deletes). It is cleared when a pooled
-  context goes back to the pool and whenever the container hands out a context.
+- `HardDeleteAsync` without `saveChanges: true` records a hard delete request for **that entity instance** on the
+  context. Only it (and what its delete cascades to) is deleted physically; every other delete saved with it is still a
+  soft delete. The request ends with the next **successful** save (a failed or canceled save keeps it, so a retry still
+  hard deletes). It is cleared when a pooled context goes back to the pool and whenever the container hands out a
+  context. A hard delete you back out of before saving (for example by setting the entry back to `Unchanged`) stays
+  requested for that same instance until the next successful save: a later `DeleteAsync`/`Remove()` of that instance
+  in the same context is a hard delete.
 - `RestoreAsync(entity)` throws `InvalidOperationException` for entities that are not `ISoftDelete`.
 
 ## Dependents of a soft-deleted principal

@@ -58,8 +58,10 @@ The parameterless `AggregateRoot()` constructor takes the id timestamp from `Tim
 `AggregateRoot(Guid id)` to set the id. `AggregateRoot<TKey>` does not assign ids; use
 [ID generation](configuration/id-generation.md) or set them yourself.
 
-`Version` can be mapped as a concurrency token (`b.Property(o => o.Version).IsConcurrencyToken()`); the integration
-suite verifies that a concurrent change is detected on PostgreSQL and SQL Server.
+`Version` can be mapped as a concurrency token (`b.Property(o => o.Version).IsConcurrencyToken()`); however, it
+currently increments only when a domain event is raised. Changes that raise no event do not advance the token and
+therefore are not protected from concurrent updates. The integration suite verifies the event-raising path on
+PostgreSQL and SQL Server.
 
 ## Value objects
 

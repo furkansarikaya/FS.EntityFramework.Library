@@ -83,7 +83,7 @@ public class DomainUnitOfWork : IDomainUnitOfWork, IAsyncDisposable
     /// <returns>A task representing the asynchronous operation</returns>
     public async Task BeginTransactionAsync(CancellationToken cancellationToken = default)
     {
-        await _efUnitOfWork.BeginTransactionAsync();
+        await _efUnitOfWork.BeginTransactionAsync(cancellationToken);
     }
 
     /// <summary>
@@ -93,7 +93,7 @@ public class DomainUnitOfWork : IDomainUnitOfWork, IAsyncDisposable
     /// <returns>A task representing the asynchronous operation</returns>
     public async Task CommitTransactionAsync(CancellationToken cancellationToken = default)
     {
-        await _efUnitOfWork.CommitTransactionAsync();
+        await _efUnitOfWork.CommitTransactionAsync(cancellationToken);
     }
 
     /// <summary>
@@ -103,7 +103,7 @@ public class DomainUnitOfWork : IDomainUnitOfWork, IAsyncDisposable
     /// <returns>A task representing the asynchronous operation</returns>
     public async Task RollbackTransactionAsync(CancellationToken cancellationToken = default)
     {
-        await _efUnitOfWork.RollbackTransactionAsync();
+        await _efUnitOfWork.RollbackTransactionAsync(cancellationToken);
     }
 
     /// <summary>

@@ -195,6 +195,30 @@ public abstract class SoftDeleteDependentsTests : IDisposable
         Assert.Equal(0, await fresh.Set<OrderComment>().IncludeDeleted().CountAsync(Ct));
         Assert.Equal(0, await fresh.Set<LineRemark>().IncludeDeleted().CountAsync(Ct));
     }
+
+    [Fact]
+    public async Task A_hard_delete_and_a_soft_delete_in_one_save_each_keep_their_kind()
+    {
+        // Regression (data loss): a pending hard delete turned every delete of the save into a physical one. Now the
+        // requested order and its cascade are deleted, and the other order is soft-deleted with its line kept.
+        var db = Db;
+        var hard = await db.Orders.Include(o => o.Lines).ThenInclude(l => l.Tags).Include(o => o.Lines).ThenInclude(l => l.Remarks)
+            .Include(o => o.Notes).Include(o => o.Comments).SingleAsync(o => o.Number == "A-1", Ct);
+        var soft = await db.Orders.Include(o => o.Lines).SingleAsync(o => o.Number == "A-3", Ct);
+        var orders = new FS.EntityFramework.Library.Repositories.BaseRepository<Order, Guid>(db);
+
+        await orders.HardDeleteAsync(hard, cancellationToken: Ct);
+        await orders.DeleteAsync(soft, cancellationToken: Ct);
+        await orders.SaveChangesAsync(Ct);
+
+        var fresh = _host.FreshContext();
+        Assert.False(await fresh.Orders.IncludeDeleted().AnyAsync(o => o.Number == "A-1", Ct));
+        var stored = await fresh.Orders.IncludeDeleted().SingleAsync(o => o.Number == "A-3", Ct);
+        Assert.Equal((true, _user), (stored.IsDeleted, stored.DeletedBy));
+        Assert.Equal(1, await fresh.OrderLines.CountAsync(l => l.OrderId == stored.Id, Ct));
+        Assert.Equal(0, await fresh.Set<OrderComment>().IncludeDeleted().CountAsync(Ct));
+        Assert.Equal(0, await fresh.Set<LineRemark>().IncludeDeleted().CountAsync(Ct));
+    }
 }
 
 /// <summary>Explicit changes made together with a soft delete (only possible to honor with deferred cascades).</summary>

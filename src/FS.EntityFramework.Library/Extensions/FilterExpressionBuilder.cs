@@ -336,16 +336,7 @@ public static partial class FilterExpressionBuilder
     /// sends it as a query parameter: one cached query and one server plan for every value, and no value in the SQL
     /// text. Sets (in/notin) become a collection parameter.
     /// </summary>
-    private static Expression AsParameter(object? value, Type type)
-    {
-        var holder = Activator.CreateInstance(typeof(ParameterHolder<>).MakeGenericType(type), value)!;
-        return Expression.Field(Expression.Constant(holder), nameof(ParameterHolder<object>.Value));
-    }
-
-    private sealed class ParameterHolder<TValue>(TValue value)
-    {
-        public readonly TValue Value = value;
-    }
+    private static Expression AsParameter(object? value, Type type) => QueryParameter.Bind(value, type);
 
     /// <summary>
     /// Builds a string method call expression (Contains, StartsWith, EndsWith).

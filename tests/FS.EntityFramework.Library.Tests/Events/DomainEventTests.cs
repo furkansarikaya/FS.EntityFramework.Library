@@ -7,6 +7,7 @@ using FS.EntityFramework.Library.FluentConfiguration;
 using FS.EntityFramework.Library.Interceptors;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace FS.EntityFramework.Library.Tests.Events;
 
@@ -90,6 +91,32 @@ public sealed class DomainEventTests
 
         Assert.Equal(["failing-async", "failing-sync", "placed:E-2"], host.Events.Entries.Order());
         Assert.Equal(1, await host.FreshContext().Orders.CountAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Handler_failures_are_logged_as_errors_with_the_exception_the_handler_threw()
+    {
+        // Regression: failures went to Debug.WriteLine only (invisible in Release), and a synchronous throw reached the
+        // log wrapped in a TargetInvocationException (MethodInfo.Invoke)
+        var logs = new LogCapture();
+        using var host = TestHost.Build(b => b.WithDomainEvents().UsingDefaultDispatcher()
+                .WithHandler<OrderPlaced, FailingSyncOrderPlacedHandler>()
+                .WithHandler<OrderPlaced, FailingAsyncOrderPlacedHandler>()
+                .Complete(),
+            services: s => s.AddSingleton<ILoggerProvider>(logs));
+        var order = new Order { Number = "E-3" };
+        order.Place();
+
+        host.Db.Orders.Add(order);
+        await host.Db.SaveChangesAsync(Ct);
+
+        var errors = logs.Errors<DomainEventDispatcher>();
+        Assert.Equal(2, errors.Count);
+        Assert.All(errors, e => Assert.IsType<InvalidOperationException>(e.Exception));
+        Assert.Equal(["async handler failure", "sync handler failure"], errors.Select(e => e.Exception!.Message).Order());
+        Assert.Contains(errors, e => e.Message.Contains(nameof(FailingSyncOrderPlacedHandler)) && e.Message.Contains(nameof(OrderPlaced)));
+        Assert.Contains(errors, e => e.Message.Contains(nameof(FailingAsyncOrderPlacedHandler)));
+        Assert.Equal(1, await host.FreshContext().Orders.CountAsync(Ct)); // still isolated: the save succeeded
     }
 
     [Fact]
@@ -353,6 +380,30 @@ public sealed class DomainEventTests
         Assert.Empty(order.DomainEvents);
         Assert.Equal(0, await unitOfWork.SaveChangesAsync(Ct));
         Assert.Single(host.Events.Entries);
+    }
+
+    [Fact]
+    public async Task DomainUnitOfWork_passes_the_cancellation_token_to_every_transaction_call()
+    {
+        // Regression: BeginTransactionAsync, CommitTransactionAsync and RollbackTransactionAsync took a token and
+        // dropped it
+        using var host = TestHost.Build(b => b.WithDomainDrivenDesign().Complete());
+        var unitOfWork = host.Services.GetRequiredService<IDomainUnitOfWork>();
+        using var canceled = new CancellationTokenSource();
+        await canceled.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => unitOfWork.BeginTransactionAsync(canceled.Token));
+        Assert.Null(host.Db.Database.CurrentTransaction);
+
+        await unitOfWork.BeginTransactionAsync(Ct);
+        host.Db.Orders.Add(new Order { Number = "C-1" });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => unitOfWork.CommitTransactionAsync(canceled.Token));
+        Assert.Null(host.Db.Database.CurrentTransaction);
+
+        await unitOfWork.BeginTransactionAsync(Ct);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => unitOfWork.RollbackTransactionAsync(canceled.Token));
+        Assert.Null(host.Db.Database.CurrentTransaction);
+        Assert.Equal(0, await host.FreshContext().Orders.CountAsync(Ct));
     }
 
     [Fact]

@@ -99,6 +99,45 @@ public sealed class SoftDeleteTests : IDisposable
     }
 
     [Fact]
+    public async Task A_hard_delete_request_covers_only_its_entity_when_saved_with_other_deletes()
+    {
+        // Regression (data loss): the request was one flag per context, so every delete saved with it was physical
+        var hard = await _products.GetByIdAsync(1, cancellationToken: Ct);
+        var soft = await _products.GetByIdAsync(2, cancellationToken: Ct);
+        await _products.HardDeleteAsync(hard!, cancellationToken: Ct);
+        await _products.DeleteAsync(soft!, cancellationToken: Ct);
+        await _products.SaveChangesAsync(Ct);
+
+        Assert.False(await _host.FreshContext().Products.IgnoreQueryFilters().AnyAsync(p => p.Id == 1, Ct));
+        var stored = await Stored(2);
+        Assert.Equal((true, "alice"), (stored.IsDeleted, stored.DeletedBy));
+    }
+
+    [Fact]
+    public async Task After_a_failed_save_the_retry_hard_deletes_only_the_requested_entity()
+    {
+        // The request survives a failed save (a retry still hard deletes), but only for its own entity: a delete made
+        // after the failure is soft
+        var alpha = await _products.GetByIdAsync(1, cancellationToken: Ct);
+        await _products.HardDeleteAsync(alpha!, cancellationToken: Ct);
+        var duplicate = new Product { Id = 3, Name = "duplicate key" }; // Gamma is stored with id 3
+        _host.Db.Products.Add(duplicate);
+        await Assert.ThrowsAsync<DbUpdateException>(() => _products.SaveChangesAsync(Ct));
+
+        _host.Db.Entry(duplicate).State = EntityState.Detached;
+        var beta = await _products.GetByIdAsync(2, cancellationToken: Ct);
+        await _products.DeleteAsync(beta!, cancellationToken: Ct);
+        await _products.SaveChangesAsync(Ct);
+
+        Assert.False(await _host.FreshContext().Products.IgnoreQueryFilters().AnyAsync(p => p.Id == 1, Ct));
+        Assert.True((await Stored(2)).IsDeleted);
+
+        // Consumed by the successful save
+        await _products.DeleteAsync((await _products.GetByIdAsync(3, cancellationToken: Ct))!, saveChanges: true, Ct);
+        Assert.True((await Stored(3)).IsDeleted);
+    }
+
+    [Fact]
     public async Task Hard_delete_bypass_is_per_context_instance()
     {
         var other = _host.FreshContext();

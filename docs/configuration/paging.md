@@ -14,6 +14,12 @@ Most paging APIs are **zero-based**; one is one-based. Check this first when a p
 
 APIs that receive one-based page numbers from clients should pass `page - 1` to the zero-based methods.
 
+Arguments are validated before any query runs: a page size of 0 or less, a negative index or `from` (`ApplyPaging`:
+an index below 1) and an offset (`index * size`) larger than `int.MaxValue` throw `ArgumentOutOfRangeException`
+(`ParamName` is the method's parameter name). The same rules apply to `DomainSpecification.ApplyPagingByIndex`,
+`BaseSpecification.ApplyPaging(skip, take)` (`skip >= 0`, `take > 0`) and to `FindPagedAsync` with a custom
+specification (`Skip >= 0`, `Take > 0`). `Pages` is `ceil(Count / Size)`.
+
 ## Offset paging
 
 ```csharp
@@ -92,6 +98,9 @@ Rules:
 - Ordering: the default is ascending by the cursor. With `orderBy: q => q.OrderByDescending(p => p.Id)` (optionally
   followed by `ThenBy`), `after` means "smaller key" and `before` means "greater key".
 - A projection overload exists: `GetCursorPagedAsync<TResult, TCursor>(selector, pageSize, after, before, cursorSelector, …)`.
+- The cursor value is sent as a query parameter (one SQL text and plan for every page), and `FirstCursor`/`LastCursor`
+  are read by the query itself, so the cursor selector may use a navigation that is not included or a nested lambda
+  (`c => c.Products.Count(p => p.IsActive)`).
 
 ## Specification paging
 

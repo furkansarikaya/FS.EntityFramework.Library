@@ -191,6 +191,11 @@ All four packages are released together as 11.0.0:
 - `IdGeneratorValueGeneratorFactory` (public infrastructure type, hidden from IntelliSense) so EF Core compiled models
   (`dotnet ef dbcontext optimize`) can reference the library's value generator.
 - `AuditInterceptor.SavedChanges`/`SavedChangesAsync` overrides (end a hard delete request only after a successful save).
+- `IUnitOfWork.BeginTransactionAsync(CancellationToken)`, `CommitTransactionAsync(CancellationToken)` and
+  `RollbackTransactionAsync(CancellationToken)` (default interface members that call the overloads without a token;
+  `UnitOfWork` implements them and passes the token to EF Core).
+- `UnitOfWork(DbContext, IServiceProvider, ILogger<UnitOfWork>? logger = null)`: trailing optional logger for errors
+  swallowed during disposal (falls back to the container's `ILogger<UnitOfWork>`, else nothing is logged).
 - Support for every context registration style after `Build()`: `AddDbContext`, `AddDbContextPool`,
   `AddDbContextFactory`, `AddPooledDbContextFactory`, any lifetime, under `ValidateScopes` and `ValidateOnBuild`;
   also `AddDbContext<TContext, TImplementation>()` and `AddDbContextPool<TContext, TImplementation>()` (the library
@@ -271,6 +276,39 @@ SQL Server) and covered by a regression test:
   physically deleted loaded dependents or set their foreign keys to `NULL`.
 - `HardDeleteAsync` without `saveChanges`, followed by a failed save, was forgotten; on a pooled context it could leak
   into the next lease and turn an unrelated `Remove()` into a hard delete.
+- **Data loss:** a pending hard delete request (`HardDeleteAsync` without `saveChanges`) was one flag per context, so
+  every other delete saved with it (`DeleteAsync(b)`, `Remove(b)`) was physical too. The request now covers only the
+  requested entity instances and what their delete cascades to; other deletes of the same save are soft deletes
+  (also with immediate cascade timing).
+- Cursor paging inlined the cursor value as a SQL constant (a new query plan per page, the value in the SQL text and
+  logs); it is bound as a parameter, like filter values. The entity overloads no longer compile the cursor selector on
+  every call: the cursor values are read by the query, so a cursor over a navigation that is not loaded works.
+  `pageSize = int.MaxValue` no longer overflows the look-ahead row. A cursor or projection selector with a nested
+  lambda (`c => c.Products.Count(p => p.Id > 0)`) threw `ArgumentException` (every parameter, also the nested
+  lambda's, was replaced).
+- Paging validated nothing: a zero `size` made `Pages` `int.MaxValue`, negative values reached the database and a
+  large index overflowed into a negative offset. `ToPaginate`/`ToPaginateAsync`, `GetPaged*`, `GetCursorPagedAsync`
+  and `ApplyPaging` throw `ArgumentOutOfRangeException` before querying. `DomainSpecification.ApplyPagingByIndex`
+  overflowed into a negative `Skip` (now `ArgumentOutOfRangeException`, was `ArgumentException` for the other
+  checks), `BaseSpecification.ApplyPaging` accepted a negative skip or a take of 0, and `DomainRepository.FindPagedAsync`
+  divided by zero for a custom specification with `Take = 0`.
+- `DomainUnitOfWork.BeginTransactionAsync`/`CommitTransactionAsync`/`RollbackTransactionAsync` dropped their
+  `CancellationToken`.
+- `DomainRepository` search inlined the search term as a SQL constant (a new query plan per term, the term in the SQL
+  text and logs); it is bound as a parameter, like filter values and cursors.
+- `DomainRepository` search: a `SearchProperties` selector with a nested lambda
+  (`o => o.Notes.Select(n => n.Text).FirstOrDefault()`) threw `ArgumentException` (the parameter replacer replaced
+  every parameter, also the nested lambda's).
+- `UnitOfWork.CommitTransactionAsync`: when the rollback after a failed commit failed too, its exception replaced the
+  commit's; the rollback failure is logged and the original exception is rethrown.
+- `DomainEventDispatcher` wrote handler failures to `Debug.WriteLine` only (invisible in Release builds); they are
+  logged as errors through `ILogger<DomainEventDispatcher>`. Handlers are called through a delegate cached per event
+  type instead of `MethodInfo.Invoke`, so a synchronous throw is logged as itself, not as a
+  `TargetInvocationException`. `UnitOfWork` logs the errors it swallows during disposal through `ILogger` as well.
+- The per-context DI scope table locked on the `ConditionalWeakTable` itself (one process-wide lock per context
+  resolve); it is lock free now (a slot per context, compare-and-swap on scope end).
+- Documentation: `AggregateRoot.Version` advances only when a domain event is raised, so as a concurrency token it does
+  not detect concurrent changes that raise no event (docs/domain-modeling.md).
 - `DomainUnitOfWork` dispatched each domain event twice when `DomainEventInterceptor` was configured.
 - `WithAutoHandlerDiscovery()` and `WithAutoRepositoryDiscovery()` scanned the library assembly instead of the calling
   application assembly.

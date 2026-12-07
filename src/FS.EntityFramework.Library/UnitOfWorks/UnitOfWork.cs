@@ -7,6 +7,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace FS.EntityFramework.Library.UnitOfWorks;
 
@@ -16,9 +18,19 @@ namespace FS.EntityFramework.Library.UnitOfWorks;
 /// </summary>
 /// <param name="context">The Entity Framework context</param>
 /// <param name="serviceProvider">The service provider for dependency injection</param>
-public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
+/// <param name="logger">
+/// Logger for errors that cleanup swallows (rollback or repository disposal failing during dispose). When null, the
+/// <see cref="ILogger{TCategoryName}"/> registered in <paramref name="serviceProvider"/> is used, or nothing is logged.
+/// </param>
+public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILogger<UnitOfWork>? logger = null)
     : IUnitOfWork, IAsyncDisposable
 {
+    /// <summary>
+    /// Logger for errors swallowed during cleanup (the given logger, the registered one, or a no-op logger).
+    /// </summary>
+    private readonly ILogger _logger =
+        logger ?? serviceProvider.GetService<ILogger<UnitOfWork>>() ?? NullLogger<UnitOfWork>.Instance;
+
     /// <summary>
     /// Optional metrics instance (null when metrics are not enabled)
     /// </summary>
@@ -208,25 +220,41 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
 
     // ===== TRANSACTION MANAGEMENT =====
     /// <summary>
-    /// Begin database transaction.
-    /// Bu method explicit transaction control sağlıyor.
+    /// Begins a database transaction.
     /// </summary>
-    public async Task<IDbContextTransaction> BeginTransactionAsync()
+    /// <returns>The database transaction.</returns>
+    public Task<IDbContextTransaction> BeginTransactionAsync() => BeginTransactionAsync(CancellationToken.None);
+
+    /// <summary>
+    /// Begins a database transaction; <paramref name="cancellationToken"/> is passed to EF Core.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The database transaction.</returns>
+    public async Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken cancellationToken)
     {
         if (_currentTransaction != null)
         {
             throw new InvalidOperationException("A transaction is already in progress");
         }
 
-        _currentTransaction = await context.Database.BeginTransactionAsync();
+        _currentTransaction = await context.Database.BeginTransactionAsync(cancellationToken);
         _metrics?.RecordTransaction("begin");
         return _currentTransaction;
     }
 
     /// <summary>
-    /// Commit current transaction.
+    /// Saves the pending changes and commits the current transaction.
     /// </summary>
-    public async Task CommitTransactionAsync()
+    public Task CommitTransactionAsync() => CommitTransactionAsync(CancellationToken.None);
+
+    /// <summary>
+    /// Saves the pending changes and commits the current transaction; <paramref name="cancellationToken"/> is passed
+    /// to the save and the commit. When either fails (also when it is canceled) the transaction is rolled back
+    /// without the token, so the rollback itself is not canceled, and ended; the original exception is rethrown even
+    /// when the rollback fails too (that failure is logged).
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public async Task CommitTransactionAsync(CancellationToken cancellationToken)
     {
         if (_currentTransaction == null)
         {
@@ -235,13 +263,22 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
 
         try
         {
-            await SaveChangesAsync();
-            await _currentTransaction.CommitAsync();
+            await SaveChangesAsync(cancellationToken);
+            await _currentTransaction.CommitAsync(cancellationToken);
             _metrics?.RecordTransaction("commit");
         }
-        catch
+        catch (Exception commitError)
         {
-            await RollbackTransactionAsync();
+            try
+            {
+                await RollbackTransactionAsync(CancellationToken.None);
+            }
+            catch (Exception rollbackError)
+            {
+                // A failing rollback (broken connection) must not hide why the commit failed
+                _logger.LogError(rollbackError, "Error rolling back the UnitOfWork transaction after a failed commit ({CommitError})",
+                    commitError.GetType().Name);
+            }
             throw;
         }
         finally
@@ -255,9 +292,16 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     }
 
     /// <summary>
-    /// Rollback current transaction.
+    /// Rolls back the current transaction.
     /// </summary>
-    public async Task RollbackTransactionAsync()
+    public Task RollbackTransactionAsync() => RollbackTransactionAsync(CancellationToken.None);
+
+    /// <summary>
+    /// Rolls back the current transaction; <paramref name="cancellationToken"/> is passed to EF Core. The transaction
+    /// is ended (disposed) even when the rollback fails or is canceled.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public async Task RollbackTransactionAsync(CancellationToken cancellationToken)
     {
         if (_currentTransaction == null)
         {
@@ -266,7 +310,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
 
         try
         {
-            await _currentTransaction.RollbackAsync();
+            await _currentTransaction.RollbackAsync(cancellationToken);
             _metrics?.RecordTransaction("rollback");
         }
         finally
@@ -458,7 +502,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
             catch (Exception ex)
             {
                 // Log disposal errors but don't throw (disposal should be safe)
-                System.Diagnostics.Debug.WriteLine($"Error disposing repository: {ex.Message}");
+                _logger.LogError(ex, "Error disposing repository {RepositoryType}", entry.Repository.GetType().Name);
             }
         }
 
@@ -737,7 +781,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
             catch (Exception ex)
             {
                 // Rollback can fail when the connection is already broken; disposal must not throw
-                System.Diagnostics.Debug.WriteLine($"Error rolling back the UnitOfWork transaction: {ex.Message}");
+                _logger.LogError(ex, "Error rolling back the UnitOfWork transaction during disposal");
             }
             finally
             {
@@ -752,7 +796,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
         catch (Exception ex)
         {
             // Log disposal errors but don't throw from Dispose
-            System.Diagnostics.Debug.WriteLine($"Error during UnitOfWork disposal: {ex.Message}");
+            _logger.LogError(ex, "Error during UnitOfWork disposal");
         }
     }
 
@@ -763,7 +807,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     /// dependency injection scope (or pool lease, or whoever passed it to the constructor), which disposes it, so other
     /// services of the same scope can keep using it. Further repository access through this unit of work throws
     /// <see cref="ObjectDisposedException"/>. Safe to call more than once; an exception during cleanup is swallowed
-    /// (written to <c>Debug</c> output only).
+    /// and logged through the unit of work's <see cref="ILogger"/>.
     /// </summary>
     public void Dispose()
     {
@@ -803,7 +847,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"Error rolling back the UnitOfWork transaction: {ex.Message}");
+                _logger.LogError(ex, "Error rolling back the UnitOfWork transaction during disposal");
             }
             finally
             {
@@ -817,7 +861,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Error during UnitOfWork disposal: {ex.Message}");
+            _logger.LogError(ex, "Error during UnitOfWork disposal");
         }
     }
 }

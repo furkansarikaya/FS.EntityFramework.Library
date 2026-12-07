@@ -4,6 +4,7 @@ using FS.EntityFramework.Library.Repositories;
 using FS.EntityFramework.Library.UnitOfWorks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace FS.EntityFramework.Library.Tests.UnitOfWork;
 
@@ -130,10 +131,10 @@ public sealed class UnitOfWorkTests
         using var host = TestHost.Build();
         var uow = host.UnitOfWork;
 
-        var transaction = await uow.BeginTransactionAsync();
+        var transaction = await uow.BeginTransactionAsync(Ct);
         Assert.Same(transaction, host.Db.Database.CurrentTransaction);
         host.Db.Products.Add(new Product { Name = "In transaction" });
-        await uow.CommitTransactionAsync();
+        await uow.CommitTransactionAsync(Ct);
 
         Assert.Null(host.Db.Database.CurrentTransaction);
         Assert.Equal(1, await host.FreshContext().Products.CountAsync(Ct));
@@ -145,10 +146,10 @@ public sealed class UnitOfWorkTests
         using var host = TestHost.Build();
         var uow = host.UnitOfWork;
 
-        await uow.BeginTransactionAsync();
+        await uow.BeginTransactionAsync(Ct);
         host.Db.Products.Add(new Product { Name = "Rolled back" });
         await uow.SaveChangesAsync(Ct);
-        await uow.RollbackTransactionAsync();
+        await uow.RollbackTransactionAsync(Ct);
 
         Assert.Null(host.Db.Database.CurrentTransaction);
         Assert.Equal(0, await host.FreshContext().Products.CountAsync(Ct));
@@ -161,18 +162,135 @@ public sealed class UnitOfWorkTests
         var uow = host.UnitOfWork;
 
         Assert.Equal("No transaction in progress",
-            (await Assert.ThrowsAsync<InvalidOperationException>(() => uow.CommitTransactionAsync())).Message);
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => uow.CommitTransactionAsync(Ct))).Message);
         Assert.Equal("No transaction in progress",
-            (await Assert.ThrowsAsync<InvalidOperationException>(() => uow.RollbackTransactionAsync())).Message);
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => uow.RollbackTransactionAsync(Ct))).Message);
 
-        await uow.BeginTransactionAsync();
+        await uow.BeginTransactionAsync(Ct);
         Assert.Equal("A transaction is already in progress",
-            (await Assert.ThrowsAsync<InvalidOperationException>(() => uow.BeginTransactionAsync())).Message);
-        await uow.RollbackTransactionAsync();
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => uow.BeginTransactionAsync(Ct))).Message);
+        await uow.RollbackTransactionAsync(Ct);
 
         // a new transaction can start once the previous one ended
+        await uow.BeginTransactionAsync(Ct);
+        await uow.CommitTransactionAsync(Ct);
+    }
+
+    [Fact]
+    public async Task Transaction_methods_pass_the_cancellation_token_to_EF_Core()
+    {
+        // Regression: IUnitOfWork had no overloads with a token, so the token never reached EF Core and a canceled
+        // commit still saved and committed
+        using var host = TestHost.Build();
+        var uow = host.UnitOfWork;
+        using var canceled = new CancellationTokenSource();
+        await canceled.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => uow.BeginTransactionAsync(canceled.Token));
+        Assert.Null(host.Db.Database.CurrentTransaction);
+
+        await uow.BeginTransactionAsync(Ct);
+        host.Db.Products.Add(new Product { Name = "canceled commit" });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => uow.CommitTransactionAsync(canceled.Token));
+        Assert.Null(host.Db.Database.CurrentTransaction); // rolled back (without the canceled token) and ended
+        Assert.Equal(0, await host.FreshContext().Products.CountAsync(Ct));
+
+        await uow.BeginTransactionAsync(Ct);
+        await uow.SaveChangesAsync(Ct);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => uow.RollbackTransactionAsync(canceled.Token));
+        Assert.Null(host.Db.Database.CurrentTransaction); // ended even though the rollback call was canceled
+        Assert.Equal(0, await host.FreshContext().Products.CountAsync(Ct));
+    }
+
+#pragma warning disable xUnit1051 // the overloads without a token are what this test covers
+    [Fact]
+    public async Task Transaction_methods_without_a_token_still_work()
+    {
+        using var host = TestHost.Build();
+        var uow = host.UnitOfWork;
+
         await uow.BeginTransactionAsync();
+        host.Db.Products.Add(new Product { Name = "kept" });
         await uow.CommitTransactionAsync();
+        await uow.BeginTransactionAsync();
+        host.Db.Products.Add(new Product { Name = "discarded" });
+        await uow.SaveChangesAsync(Ct);
+        await uow.RollbackTransactionAsync();
+
+        Assert.Equal(["kept"], await host.FreshContext().Products.Select(p => p.Name).ToListAsync(Ct));
+    }
+#pragma warning restore xUnit1051
+
+    [Fact]
+    public async Task Errors_swallowed_while_disposing_are_logged()
+    {
+        // Regression: a failed rollback during disposal was written to Debug output only (invisible in Release)
+        var logs = new LogCapture();
+        using var host = TestHost.Build(services: s => s.AddSingleton<ILoggerProvider>(logs));
+
+        // The registered unit of work uses the container's logger (Dispose)
+        var uow = host.UnitOfWork;
+        await BeginThenBreakConnection(uow);
+        uow.Dispose();
+
+        // An explicit logger (optional trailing constructor parameter) takes precedence (DisposeAsync)
+        var explicitLogs = new LogCapture();
+        using var factory = LoggerFactory.Create(b => b.AddProvider(explicitLogs));
+        host.Connection.Open();
+        var explicitUow = new UnitOfWorks.UnitOfWork(host.FreshContext(), host.Services, factory.CreateLogger<UnitOfWorks.UnitOfWork>());
+        await BeginThenBreakConnection(explicitUow);
+        await explicitUow.DisposeAsync();
+
+        var error = Assert.Single(logs.Errors<UnitOfWorks.UnitOfWork>());
+        Assert.Contains("rolling back", error.Message);
+        Assert.NotNull(error.Exception);
+        Assert.NotNull(Assert.Single(explicitLogs.Errors<UnitOfWorks.UnitOfWork>()).Exception);
+
+        async Task BeginThenBreakConnection(IUnitOfWork unitOfWork)
+        {
+            await unitOfWork.BeginTransactionAsync(Ct);
+            host.Connection.Close(); // ends the transaction under EF Core: its rollback now fails
+        }
+    }
+
+    [Fact]
+    public async Task A_failing_rollback_after_a_failed_commit_does_not_hide_the_commit_error()
+    {
+        // Regression: the rollback in CommitTransactionAsync's catch threw over the original exception
+        var logs = new LogCapture();
+        var breaker = new ConnectionBreakingSaveInterceptor();
+        using var host = TestHost.Build(b => b.WithInterceptor<ConnectionBreakingSaveInterceptor>(),
+            services: s => s.AddSingleton(breaker).AddSingleton<ILoggerProvider>(logs));
+        var uow = host.UnitOfWork;
+
+        await uow.BeginTransactionAsync(Ct);
+        host.Db.Products.Add(new Product { Name = "never saved" });
+        breaker.Armed = true;
+
+        await Assert.ThrowsAsync<CommitFailedException>(() => uow.CommitTransactionAsync(Ct));
+
+        var error = Assert.Single(logs.Errors<UnitOfWorks.UnitOfWork>());
+        Assert.Contains(nameof(CommitFailedException), error.Message);
+        Assert.NotNull(error.Exception);
+        Assert.Null(host.Db.Database.CurrentTransaction);
+    }
+
+    private sealed class CommitFailedException() : Exception("save failed");
+
+    /// <summary>When armed, closes the connection (so the rollback fails too) and fails the save.</summary>
+    private sealed class ConnectionBreakingSaveInterceptor : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+    {
+        public bool Armed { get; set; }
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
+            Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (!Armed)
+                return ValueTask.FromResult(result);
+            eventData.Context!.Database.GetDbConnection().Close();
+            throw new CommitFailedException();
+        }
     }
 
     [Fact]
@@ -181,12 +299,12 @@ public sealed class UnitOfWorkTests
         using var host = TestHost.Build();
         var uow = host.UnitOfWork;
 
-        await uow.BeginTransactionAsync();
+        await uow.BeginTransactionAsync(Ct);
         host.Db.Products.Add(new Product { Name = "valid" });
         await uow.SaveChangesAsync(Ct);
         host.Db.Products.Add(new Product { Name = null! });
 
-        await Assert.ThrowsAsync<DbUpdateException>(() => uow.CommitTransactionAsync());
+        await Assert.ThrowsAsync<DbUpdateException>(() => uow.CommitTransactionAsync(Ct));
 
         Assert.Null(host.Db.Database.CurrentTransaction);
         Assert.Equal(0, await host.FreshContext().Products.CountAsync(Ct));
@@ -242,8 +360,8 @@ public sealed class UnitOfWorkTests
         Assert.Null(host.Db.Database.CurrentTransaction);
         // the unit of work is usable again
         host.Db.ChangeTracker.Clear();
-        await uow.BeginTransactionAsync();
-        await uow.RollbackTransactionAsync();
+        await uow.BeginTransactionAsync(Ct);
+        await uow.RollbackTransactionAsync(Ct);
     }
 
     [Fact]
@@ -320,7 +438,7 @@ public sealed class UnitOfWorkTests
         using var host = TestHost.Build();
         var uow = host.UnitOfWork;
         var db = host.Db;
-        await uow.BeginTransactionAsync();
+        await uow.BeginTransactionAsync(Ct);
         var transaction = db.Database.CurrentTransaction;
         db.Products.Add(new Product { Name = "uncommitted" });
         await uow.SaveChangesAsync(Ct);
@@ -367,7 +485,7 @@ public sealed class UnitOfWorkTests
         var uow = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
         Assert.IsAssignableFrom<IAsyncDisposable>(uow);
         Assert.True(typeof(IAsyncDisposable).IsAssignableFrom(typeof(FS.EntityFramework.Library.Infrastructure.DomainUnitOfWork)));
-        await uow.BeginTransactionAsync();
+        await uow.BeginTransactionAsync(Ct);
         scope.ServiceProvider.GetRequiredService<TestDbContext>().Products.Add(new Product { Name = "uncommitted" });
         await uow.SaveChangesAsync(Ct);
 

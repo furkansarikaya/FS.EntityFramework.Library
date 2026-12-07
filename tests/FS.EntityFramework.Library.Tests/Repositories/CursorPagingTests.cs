@@ -1,4 +1,5 @@
 using FS.EntityFramework.Library.Interfaces;
+using Microsoft.EntityFrameworkCore;
 
 namespace FS.EntityFramework.Library.Tests.Repositories;
 
@@ -14,6 +15,115 @@ public sealed class CursorPagingTests : IDisposable
     }
 
     public void Dispose() => _host.Dispose();
+
+    [Fact]
+    public async Task Paging_rejects_a_page_size_that_is_not_positive_before_querying()
+    {
+        _host.Commands.Reset();
+
+        foreach (var size in new[] { 0, -1 })
+        {
+            // ParamName is the public parameter's name
+            Assert.Equal("pageSize", (await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                _products.GetCursorPagedAsync<int>(size, 0, 0, p => p.Id, cancellationToken: Ct))).ParamName);
+            Assert.Equal("pageSize", (await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                _products.GetCursorPagedAsync<string, int>(p => p.Name, size, 0, 0, p => p.Id, cancellationToken: Ct))).ParamName);
+            Assert.Equal("pageSize", (await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                _products.GetPagedAsync(0, size, cancellationToken: Ct))).ParamName);
+            Assert.Equal("pageSize", (await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                _products.GetPagedAsync(p => p.Id, 0, size, cancellationToken: Ct))).ParamName);
+        }
+        Assert.Equal("pageIndex", (await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            _products.GetPagedAsync(-1, 2, cancellationToken: Ct))).ParamName);
+        Assert.Equal("pageIndex", (await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            _products.GetPagedWithFilterAsync(new FS.EntityFramework.Library.Models.FilterModel(), -1, 2, cancellationToken: Ct))).ParamName);
+
+        Assert.Empty(_host.Commands.Commands);
+    }
+
+    [Fact]
+    public async Task The_largest_page_size_returns_everything_without_overflowing()
+    {
+        // Regression: Take(pageSize + 1) overflowed to int.MinValue for int.MaxValue (SQLite happened to read a
+        // negative LIMIT as "no limit"); the row limit sent must be int.MaxValue
+        _host.Commands.Reset();
+
+        var page = await _products.GetCursorPagedAsync<int>(int.MaxValue, 0, 0, p => p.Id, cancellationToken: Ct);
+        var projected = await _products.GetCursorPagedAsync<string, int>(p => p.Name, int.MaxValue, 0, 0, p => p.Id, cancellationToken: Ct);
+
+        Assert.Equal(10, page.Items.Count);
+        Assert.Equal((false, 10), (page.HasNext, page.LastCursor));
+        Assert.Equal(10, projected.Items.Count);
+        Assert.False(projected.HasNext);
+        var numbers = _host.Commands.ParameterValues.Where(v => v is int or long).Select(Convert.ToInt64).ToList();
+        Assert.All(numbers, n => Assert.True(n >= 0, $"negative parameter {n}"));
+        Assert.Equal(2, numbers.Count(n => n == int.MaxValue)); // the row limit of each query
+    }
+
+    [Fact]
+    public async Task A_cursor_or_selector_with_a_nested_lambda_works_in_both_overloads()
+    {
+        // Regression: the parameter replacer replaced every parameter, also those of nested lambdas (x => ...), which
+        // made the combined selector invalid (ArgumentException: ParameterExpression of type 'Product')
+        var db = _host.FreshContext();
+        var category = new Category { Id = 1, Name = "C" };
+        db.Categories.Add(category);
+        foreach (var product in await db.Products.ToListAsync(Ct))
+            product.Category = category;
+        await db.SaveChangesAsync(Ct);
+
+        var page = await _products.GetCursorPagedAsync<int>(3, (int?)1003, null,
+            p => p.Category!.Products.Count(x => x.Id > 0) * 100 + p.Id, cancellationToken: Ct);
+        var projected = await _products.GetCursorPagedAsync<int, int>(p => p.Category!.Products.Count(x => x.Stock >= p.Stock), 3,
+            (int?)1003, null, p => p.Category!.Products.Count(x => x.Id > 0) * 100 + p.Id, cancellationToken: Ct);
+
+        Assert.Equal([4, 5, 6], page.Items.Select(p => p.Id));
+        Assert.Equal((1004, 1006), (page.FirstCursor, page.LastCursor));
+        Assert.Equal([7, 6, 5], projected.Items); // products with at least this stock (stock = id)
+        Assert.Equal((1004, 1006), (projected.FirstCursor, projected.LastCursor));
+    }
+
+    [Fact]
+    public async Task Cursor_values_are_sent_as_parameters_not_inlined_in_the_sql()
+    {
+        // Regression: the cursor was an Expression.Constant, so each page had its own SQL text (a new query plan per
+        // value) and the value appeared in the SQL and in logs
+        _host.Commands.Reset();
+
+        var page = await _products.GetCursorPagedAsync<string>(2, "P05", null, p => p.Name, cancellationToken: Ct);
+        var projected = await _products.GetCursorPagedAsync<int, string>(p => p.Id, 2, null, "P05", p => p.Name, cancellationToken: Ct);
+        var next = await _products.GetCursorPagedAsync<string>(2, "P07", null, p => p.Name, cancellationToken: Ct);
+
+        Assert.Equal(["P06", "P07"], page.Items.Select(p => p.Name));
+        Assert.Equal([3, 4], projected.Items);
+        Assert.Equal(["P08", "P09"], next.Items.Select(p => p.Name));
+        var commands = _host.Commands.Commands;
+        Assert.Equal(3, commands.Count);
+        Assert.All(commands, sql => Assert.DoesNotContain("'P0", sql));
+        Assert.Equal(commands[0], commands[2]); // one SQL text for every cursor value
+    }
+
+    [Fact]
+    public async Task A_cursor_over_a_navigation_that_is_not_loaded_is_read_by_the_query()
+    {
+        // Regression: the cursor values of the page were computed by compiling the cursor selector (on every call) and
+        // running it on the loaded entities, where a navigation that is not included is null
+        var db = _host.FreshContext();
+        var category = new Category { Id = 1, Name = "C" };
+        db.Categories.Add(category);
+        foreach (var product in await db.Products.ToListAsync(Ct))
+            product.Category = category;
+        await db.SaveChangesAsync(Ct);
+
+        var first = await _products.GetCursorPagedAsync<string>(3, null, null, p => p.Category!.Name + ":" + p.Name, cancellationToken: Ct);
+        var second = await _products.GetCursorPagedAsync<string>(3, first.LastCursor, null, p => p.Category!.Name + ":" + p.Name, cancellationToken: Ct);
+
+        Assert.Equal(["P01", "P02", "P03"], first.Items.Select(p => p.Name));
+        Assert.Equal(("C:P01", "C:P03"), (first.FirstCursor, first.LastCursor));
+        Assert.All(first.Items, p => Assert.Null(p.Category)); // not loaded
+        Assert.Equal(["P04", "P05", "P06"], second.Items.Select(p => p.Name));
+        Assert.Equal("C:P06", second.LastCursor);
+    }
 
     [Fact]
     public async Task First_page_without_cursor_is_ordered_by_the_cursor()

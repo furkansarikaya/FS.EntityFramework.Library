@@ -72,8 +72,11 @@ public class BaseSpecification<T>
     /// </summary>
     /// <param name="skip">The number of items to skip</param>
     /// <param name="take">The number of items to take</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="skip"/> is negative or <paramref name="take"/> is not positive.</exception>
     protected void ApplyPaging(int skip, int take)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(skip);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(take);
         Skip = skip;
         Take = take;
         IsPagingEnabled = true;

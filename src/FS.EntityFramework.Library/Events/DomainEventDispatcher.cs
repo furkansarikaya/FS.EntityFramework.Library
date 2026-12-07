@@ -1,6 +1,9 @@
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using System.Runtime.CompilerServices;
 
 namespace FS.EntityFramework.Library.Events;
 
@@ -12,13 +15,22 @@ public class DomainEventDispatcher : IDomainEventDispatcher
     private readonly IServiceProvider _serviceProvider;
     private readonly FSEntityFrameworkMetrics? _metrics;
     private readonly TimeProvider _timeProvider;
+    private readonly ILogger<DomainEventDispatcher> _logger;
+
+    /// <summary>
+    /// Per event type: the handler service type and a typed call of its <c>Handle</c> method, built once (weak keys:
+    /// a collectible assembly's event types can still unload).
+    /// </summary>
+    private static readonly ConditionalWeakTable<Type, Invoker> Invokers = new();
 
     /// <summary>
     /// Initializes a new instance of the DomainEventDispatcher class
     /// </summary>
     /// <param name="serviceProvider">
     /// Service provider for resolving handlers, the optional <see cref="FSEntityFrameworkMetrics"/> and the
-    /// <see cref="TimeProvider"/> used to measure dispatch duration (falls back to <see cref="TimeProvider.System"/>).
+    /// <see cref="TimeProvider"/> used to measure dispatch duration (falls back to <see cref="TimeProvider.System"/>)
+    /// and the optional <see cref="ILogger{TCategoryName}"/> that records handler failures (nothing is logged without
+    /// one).
     /// </param>
     public DomainEventDispatcher(IServiceProvider serviceProvider)
     {
@@ -26,6 +38,7 @@ public class DomainEventDispatcher : IDomainEventDispatcher
         _serviceProvider = serviceProvider;
         _metrics = serviceProvider.GetService<FSEntityFrameworkMetrics>();
         _timeProvider = serviceProvider.GetTimeProviderOrSystem();
+        _logger = serviceProvider.GetService<ILogger<DomainEventDispatcher>>() ?? NullLogger<DomainEventDispatcher>.Instance;
     }
 
     /// <summary>
@@ -40,20 +53,18 @@ public class DomainEventDispatcher : IDomainEventDispatcher
         var eventTypeName = domainEventType.Name;
         var startTimestamp = _metrics != null ? _timeProvider.GetTimestamp() : 0L;
 
-        var handlerType = typeof(IDomainEventHandler<>).MakeGenericType(domainEventType);
-
-        var handlers = _serviceProvider.GetServices(handlerType);
-        var method = handlerType.GetMethod(nameof(IDomainEventHandler<IDomainEvent>.Handle));
+        var invoker = Invokers.GetValue(domainEventType, static type => new Invoker(type));
+        var handlers = _serviceProvider.GetServices(invoker.HandlerType);
 
         var tasks = new List<Task>();
         foreach (var handler in handlers)
         {
-            if (handler == null || method == null) continue;
+            if (handler == null) continue;
 
             try
             {
-                var result = method.Invoke(handler, [domainEvent, cancellationToken]);
-                if (result is Task task)
+                var task = invoker.Invoke(handler, domainEvent, cancellationToken);
+                if (task != null)
                 {
                     tasks.Add(WrapHandlerTask(task, eventTypeName, handler.GetType().Name));
                 }
@@ -61,8 +72,7 @@ public class DomainEventDispatcher : IDomainEventDispatcher
             catch (Exception ex)
             {
                 _metrics?.RecordEventHandlerError(eventTypeName, handler.GetType().Name);
-                System.Diagnostics.Debug.WriteLine(
-                    $"Error invoking handler {handler.GetType().Name} for event {eventTypeName}: {ex.Message}");
+                _logger.LogError(ex, "Error invoking handler {HandlerType} for event {EventType}", handler.GetType().Name, eventTypeName);
             }
         }
 
@@ -85,9 +95,34 @@ public class DomainEventDispatcher : IDomainEventDispatcher
         catch (Exception ex)
         {
             _metrics?.RecordEventHandlerError(eventTypeName, handlerTypeName);
-            System.Diagnostics.Debug.WriteLine(
-                $"Async error in handler {handlerTypeName} for event {eventTypeName}: {ex.Message}");
+            _logger.LogError(ex, "Async error in handler {HandlerType} for event {EventType}", handlerTypeName, eventTypeName);
         }
+    }
+
+    /// <summary>
+    /// Calls <see cref="IDomainEventHandler{TDomainEvent}.Handle"/> through a delegate bound to the event type instead
+    /// of <c>MethodInfo.Invoke</c>: no reflection call per handler, and an exception a handler throws synchronously
+    /// is logged as itself, not wrapped in a <see cref="System.Reflection.TargetInvocationException"/>.
+    /// </summary>
+    private sealed class Invoker
+    {
+        private readonly Func<object, IDomainEvent, CancellationToken, Task> _invoke;
+
+        public Invoker(Type eventType)
+        {
+            HandlerType = typeof(IDomainEventHandler<>).MakeGenericType(eventType);
+            var method = typeof(Invoker).GetMethod(nameof(InvokeTyped), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+                .MakeGenericMethod(eventType);
+            _invoke = method.CreateDelegate<Func<object, IDomainEvent, CancellationToken, Task>>();
+        }
+
+        /// <summary><c>IDomainEventHandler&lt;TEvent&gt;</c> for the event type.</summary>
+        public Type HandlerType { get; }
+
+        public Task Invoke(object handler, IDomainEvent domainEvent, CancellationToken cancellationToken) => _invoke(handler, domainEvent, cancellationToken);
+
+        private static Task InvokeTyped<TEvent>(object handler, IDomainEvent domainEvent, CancellationToken cancellationToken) where TEvent : IDomainEvent =>
+            ((IDomainEventHandler<TEvent>)handler).Handle((TEvent)domainEvent, cancellationToken);
     }
 
     /// <summary>
@@ -122,7 +157,7 @@ public class DomainEventDispatcher : IDomainEventDispatcher
         // Check every event before doing anything, so the operation is all-or-nothing
         foreach (var domainEvent in domainEvents)
         {
-            var handlerType = typeof(IDomainEventHandler<>).MakeGenericType(domainEvent.GetType());
+            var handlerType = Invokers.GetValue(domainEvent.GetType(), static type => new Invoker(type)).HandlerType;
             var handler = _serviceProvider.GetServices(handlerType).FirstOrDefault(h => h != null);
             if (handler != null)
             {

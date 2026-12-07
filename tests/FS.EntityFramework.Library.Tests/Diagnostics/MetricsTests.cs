@@ -52,10 +52,10 @@ public sealed class MetricsTests : IDisposable
         await products.DeleteAsync(alpha!, cancellationToken: Ct);
         await products.BulkDeleteAsync(p => p.Id == 2, cancellationToken: Ct);
         await unitOfWork.SaveChangesAsync(Ct);
-        await unitOfWork.BeginTransactionAsync();
-        await unitOfWork.RollbackTransactionAsync();
-        await unitOfWork.BeginTransactionAsync();
-        await unitOfWork.CommitTransactionAsync();
+        await unitOfWork.BeginTransactionAsync(Ct);
+        await unitOfWork.RollbackTransactionAsync(Ct);
+        await unitOfWork.BeginTransactionAsync(Ct);
+        await unitOfWork.CommitTransactionAsync(Ct);
 
         foreach (var operation in new[] { "add", "bulk_insert", "update", "delete", "bulk_delete" })
             Assert.Equal(1, _metrics.Sum("repository.operations", ("operation", operation)));

@@ -16,22 +16,25 @@ internal static class DbContextSoftDeleteExtensions
 {
     private sealed class State
     {
-        public bool BypassSoftDelete;
+        public HashSet<object> HardDeleteEntities { get; } = new(ReferenceEqualityComparer.Instance);
     }
 
     private static readonly ConditionalWeakTable<DbContext, State> Store = new();
 
-    internal static void EnableBypassSoftDelete(this DbContext context) =>
-        Store.GetOrCreateValue(context).BypassSoftDelete = true;
+    internal static void EnableBypassSoftDelete(this DbContext context, object entity) =>
+        Store.GetOrCreateValue(context).HardDeleteEntities.Add(entity);
 
     internal static void DisableBypassSoftDelete(this DbContext context)
     {
         if (Store.TryGetValue(context, out var state))
-            state.BypassSoftDelete = false;
+            state.HardDeleteEntities.Clear();
     }
 
     internal static bool IsBypassSoftDeleteEnabled(this DbContext context) =>
-        Store.TryGetValue(context, out var state) && state.BypassSoftDelete;
+        Store.TryGetValue(context, out var state) && state.HardDeleteEntities.Count != 0;
+
+    internal static bool IsHardDeleteEntity(this DbContext context, object entity) =>
+        Store.TryGetValue(context, out var state) && state.HardDeleteEntities.Contains(entity);
 
     /// <summary>
     /// Removes all per-context state of <paramref name="context"/> (pool return).

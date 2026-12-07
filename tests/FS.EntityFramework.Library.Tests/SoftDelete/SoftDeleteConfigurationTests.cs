@@ -119,4 +119,41 @@ public sealed class SoftDeleteConfigurationTests
             Assert.Equal(1, await db.Products.CountAsync(Ct));
         }
     }
+
+    [Fact]
+    public async Task A_pending_hard_delete_request_does_not_reach_the_next_lease_for_the_same_instance()
+    {
+        // The request is kept per entity instance; the pool reset must drop it, or an instance the application kept and
+        // attaches to the next lease would be hard deleted by a plain Remove()
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection("DataSource=:memory:");
+        connection.Open();
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(new Microsoft.Extensions.Time.Testing.FakeTimeProvider(TestHost.Start));
+        services.AddDbContextPool<TestDbContext>(o => o.UseSqlite(connection), poolSize: 1);
+        services.AddFSEntityFramework<TestDbContext>().WithSoftDelete().Build();
+        await using var provider = services.BuildServiceProvider();
+
+        TestDbContext leased;
+        Product kept;
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            leased = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            await leased.Database.EnsureCreatedAsync(Ct);
+            leased.Products.Add(new Product { Name = "a" });
+            await leased.SaveChangesAsync(Ct);
+            kept = await leased.Products.SingleAsync(Ct);
+            await new BaseRepository<Product, int>(leased).HardDeleteAsync(kept, saveChanges: false, Ct);
+        }
+
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            Assert.Same(leased, db);
+            db.Products.Attach(kept);
+            db.Products.Remove(kept);
+            await db.SaveChangesAsync(Ct);
+
+            Assert.True(await db.Products.IgnoreQueryFilters().Where(p => p.Id == kept.Id).Select(p => p.IsDeleted).SingleAsync(Ct));
+        }
+    }
 }

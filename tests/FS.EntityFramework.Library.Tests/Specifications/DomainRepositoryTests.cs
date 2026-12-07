@@ -138,6 +138,37 @@ public sealed class DomainRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task Search_properties_may_contain_a_nested_lambda()
+    {
+        // Regression: the parameter replacer replaced every parameter, also the nested lambda's (n => n.Text), so
+        // the search expression was invalid (ArgumentException: ParameterExpression of type 'OrderNote')
+        var spec = new TestSpec<Order>().Search("FRAG", o => o.Notes.Select(n => n.Text).FirstOrDefault()!, o => o.Number);
+
+        Assert.Equal(["A-1"], Numbers(await _orders.FindAsync(spec, Ct)));
+        Assert.Equal(["A-3"], Numbers(await _orders.FindAsync(new TestSpec<Order>().Search("a-3", o => o.Notes.Select(n => n.Text).FirstOrDefault()!, o => o.Number), Ct)));
+    }
+
+    [Fact]
+    public async Task The_search_term_is_sent_as_a_parameter_not_inlined_in_the_sql()
+    {
+        // Regression: the term was an Expression.Constant, so every term had its own SQL text (a new query plan per
+        // term) and the term appeared in the SQL and in logs
+        _host.Commands.Reset();
+
+        var first = await _orders.FindAsync(new TestSpec<Order>().Search("zq-1", o => o.Number), Ct);
+        var second = await _orders.FindAsync(new TestSpec<Order>().Search("a-3", o => o.Number), Ct);
+
+        Assert.Empty(first);
+        Assert.Equal(["A-3"], Numbers(second));
+        var commands = _host.Commands.Commands;
+        Assert.Equal(2, commands.Count);
+        Assert.All(commands, sql => Assert.DoesNotContain("zq-1", sql));
+        Assert.All(commands, sql => Assert.DoesNotContain("a-3", sql));
+        Assert.Equal(commands[0], commands[1]); // one SQL text for every term
+        Assert.Contains("zq-1", _host.Commands.ParameterValues.OfType<string>().Select(v => v.Trim('%')));
+    }
+
+    [Fact]
     public void ApplySearch_ignores_blank_terms_and_requires_properties()
     {
         var spec = new TestSpec<Order>().Search("  ", o => o.Number);
@@ -285,12 +316,45 @@ public sealed class DomainRepositoryTests : IDisposable
     {
         var spec = new TestSpec<Order>();
 
-        Assert.Equal("pageIndex", Assert.Throws<ArgumentException>(() => spec.Page(-1, 10)).ParamName);
-        Assert.Equal("pageSize", Assert.Throws<ArgumentException>(() => spec.Page(0, 0)).ParamName);
+        Assert.Equal("pageIndex", Assert.Throws<ArgumentOutOfRangeException>(() => spec.Page(-1, 10)).ParamName);
+        Assert.Equal("pageSize", Assert.Throws<ArgumentOutOfRangeException>(() => spec.Page(0, 0)).ParamName);
         Assert.Equal("skip", Assert.Throws<ArgumentException>(() => spec.SkipTake(-1, 10)).ParamName);
         Assert.Equal("take", Assert.Throws<ArgumentException>(() => spec.SkipTake(0, 0)).ParamName);
         Assert.Equal("count", Assert.Throws<ArgumentException>(() => spec.Top(0)).ParamName);
         Assert.False(spec.IsPagingEnabled);
+    }
+
+    [Fact]
+    public async Task Specification_paging_is_validated_and_a_zero_take_is_rejected_before_querying()
+    {
+        // Regression: ApplyPagingByIndex overflowed into a negative Skip for a large index, BaseSpecification.ApplyPaging
+        // accepted anything, and FindPagedAsync divided by zero for a custom specification with Take = 0
+        var index = Assert.Throws<ArgumentOutOfRangeException>(() => new TestSpec<Order>().Page(int.MaxValue, 2));
+        Assert.Equal("pageIndex", index.ParamName);
+        Assert.Equal("pageSize", Assert.Throws<ArgumentOutOfRangeException>(() => new TestSpec<Order>().Page(0, 0)).ParamName);
+        Assert.Equal("pageIndex", Assert.Throws<ArgumentOutOfRangeException>(() => new TestSpec<Order>().Page(-1, 2)).ParamName);
+        Assert.Equal("skip", Assert.Throws<ArgumentOutOfRangeException>(() => new PagedProducts(-1, 1)).ParamName);
+        Assert.Equal("take", Assert.Throws<ArgumentOutOfRangeException>(() => new PagedProducts(0, 0)).ParamName);
+
+        var zeroTake = new ZeroTakeSpec();
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => _orders.FindPagedAsync(zeroTake, Ct));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => _orders.FindPagedAsync(zeroTake, o => o.Id, Ct));
+
+        var last = await _orders.FindPagedAsync(new TestSpec<Order>().Asc(o => o.Number).Page(1, 1), Ct);
+        Assert.Equal((1, 1, 2, 2), (last.Index, last.Size, last.Count, last.Pages));
+    }
+
+    private sealed class PagedProducts : FS.EntityFramework.Library.Specifications.BaseSpecification<Product>
+    {
+        public PagedProducts(int skip, int take) => ApplyPaging(skip, take);
+    }
+
+    /// <summary>A custom specification that reports paging enabled with Take = 0 (re-implements the interface member).</summary>
+    private sealed class ZeroTakeSpec : DomainSpecification<Order>, FS.EntityFramework.Library.Domain.ISpecification<Order>
+    {
+        bool FS.EntityFramework.Library.Domain.ISpecification<Order>.IsPagingEnabled => true;
+        public override bool IsSatisfiedBy(Order candidate) => true;
+        public override System.Linq.Expressions.Expression<Func<Order, bool>> ToExpression() => _ => true;
     }
 
     [Fact]

@@ -26,13 +26,19 @@ namespace FS.EntityFramework.Library.Infrastructure;
 /// </para>
 /// <para>
 /// Bounded and leak free: the table has weak keys, so an entry never keeps a context alive and disappears with it,
-/// and the entry of a context that outlives its scope (pooled) is removed when the scope ends, so it never keeps a
+/// and the entry of a context that outlives its scope (pooled) is emptied when the scope ends, so it never keeps a
 /// disposed scope or its services alive.
 /// </para>
 /// </remarks>
 internal static class DbContextServiceScopes
 {
-    private static readonly ConditionalWeakTable<DbContext, IServiceProvider> Scopes = new();
+    /// <summary>
+    /// One slot per context, created on its first resolve and reused for every later lease of a pooled context.
+    /// Lock free: <see cref="ConditionalWeakTable{TKey,TValue}"/> is thread safe, and the slot's value is only
+    /// written with <see cref="Volatile"/> / <see cref="Interlocked"/>, so resolving a context never takes a lock
+    /// shared by the whole process. An empty slot keeps no scope alive.
+    /// </summary>
+    private static readonly ConditionalWeakTable<DbContext, StrongBox<IServiceProvider?>> Scopes = new();
 
     /// <summary>
     /// Records <paramref name="scopedServices"/> as the service provider of <paramref name="context"/>, replacing
@@ -40,25 +46,20 @@ internal static class DbContextServiceScopes
     /// </summary>
     /// <param name="context">The context.</param>
     /// <param name="scopedServices">The provider of the scope that resolved the context.</param>
-    internal static void Attach(DbContext context, IServiceProvider scopedServices)
-    {
-        lock (Scopes)
-            Scopes.AddOrUpdate(context, scopedServices);
-    }
+    internal static void Attach(DbContext context, IServiceProvider scopedServices) =>
+        Volatile.Write(ref Scopes.GetValue(context, static _ => new StrongBox<IServiceProvider?>()).Value, scopedServices);
 
     /// <summary>
     /// Removes the entry of <paramref name="context"/>, but only while it still points to
-    /// <paramref name="scopedServices"/> (a pooled context may already have been leased by another scope).
+    /// <paramref name="scopedServices"/> (a pooled context may already have been leased by another scope): a single
+    /// compare-and-swap, so an <see cref="Attach"/> of the next scope is never undone.
     /// </summary>
     /// <param name="context">The context.</param>
     /// <param name="scopedServices">The provider of the scope that is ending.</param>
     internal static void Detach(DbContext context, IServiceProvider scopedServices)
     {
-        lock (Scopes)
-        {
-            if (Scopes.TryGetValue(context, out var current) && ReferenceEquals(current, scopedServices))
-                Scopes.Remove(context);
-        }
+        if (Scopes.TryGetValue(context, out var slot))
+            Interlocked.CompareExchange(ref slot.Value, null, scopedServices);
     }
 
     /// <summary>
@@ -67,8 +68,8 @@ internal static class DbContextServiceScopes
     /// <param name="context">The context.</param>
     internal static void Detach(DbContext context)
     {
-        lock (Scopes)
-            Scopes.Remove(context);
+        if (Scopes.TryGetValue(context, out var slot))
+            Volatile.Write(ref slot.Value, null);
     }
 
     /// <summary>
@@ -79,7 +80,7 @@ internal static class DbContextServiceScopes
     /// <param name="context">The context.</param>
     /// <returns>The scoped service provider, or <see langword="null"/>.</returns>
     internal static IServiceProvider? Find(DbContext? context) =>
-        context != null && Scopes.TryGetValue(context, out var services) ? services : null;
+        context != null && Scopes.TryGetValue(context, out var slot) ? Volatile.Read(ref slot.Value) : null;
 
     /// <summary>
     /// Returns the services to use for one call on <paramref name="context"/>: the scope that resolved the context

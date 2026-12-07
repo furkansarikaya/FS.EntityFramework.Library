@@ -168,8 +168,9 @@ public class BaseRepository<TEntity, TKey>(
     /// <param name="cancellationToken">Cancellation token</param>
     public async Task HardDeleteAsync(TEntity entity, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
-        Context.EnableBypassSoftDelete();
         Context.Remove(entity);
+        // Recorded after Remove(): an entity that cannot be removed (not an entity of the model) leaves no request
+        Context.EnableBypassSoftDelete(entity);
         if (saveChanges)
             await SaveChangesAsync(cancellationToken);
     }
@@ -365,6 +366,7 @@ public class BaseRepository<TEntity, TKey>(
         bool disableTracking = true,
         CancellationToken cancellationToken = default)
     {
+        IQueryablePaginateExtensions.Skip(pageIndex, pageSize, 0, nameof(pageIndex), nameof(pageSize));
         var query = GetQueryable(disableTracking);
 
         query = query.ApplySpecification(predicate)
@@ -394,6 +396,7 @@ public class BaseRepository<TEntity, TKey>(
         bool disableTracking = true,
         CancellationToken cancellationToken = default)
     {
+        IQueryablePaginateExtensions.Skip(pageIndex, pageSize, 0, nameof(pageIndex), nameof(pageSize));
         var query = GetQueryable(disableTracking);
 
         var filterOptions = ResolveFilterOptions();
@@ -590,6 +593,7 @@ public class BaseRepository<TEntity, TKey>(
         Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
         CancellationToken cancellationToken = default)
     {
+        IQueryablePaginateExtensions.Skip(pageIndex, pageSize, 0, nameof(pageIndex), nameof(pageSize));
         var query = DbSet.AsNoTracking();
 
         if (predicate != null)
@@ -610,6 +614,7 @@ public class BaseRepository<TEntity, TKey>(
         Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
         CancellationToken cancellationToken = default)
     {
+        IQueryablePaginateExtensions.Skip(pageIndex, pageSize, 0, nameof(pageIndex), nameof(pageSize));
         var filterOptions = ResolveFilterOptions();
         var query = DbSet.AsNoTracking().ApplyFilter(filter, filterOptions);
 
@@ -672,6 +677,7 @@ public class BaseRepository<TEntity, TKey>(
         bool disableTracking,
         CancellationToken cancellationToken)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pageSize);
         var query = GetQueryable(disableTracking);
 
         if (predicate != null)
@@ -683,25 +689,26 @@ public class BaseRepository<TEntity, TKey>(
         query = ApplyCursor(query, bounds, cursorSelector, orderBy);
         var backward = bounds.Backward;
 
-        // Fetch one extra to determine if there are more
-        var items = await query.Take(pageSize + 1).ToListAsync(cancellationToken);
+        // The cursor values are read by the query next to each entity (no Compile() of the cursor selector per page,
+        // and a cursor over a navigation that is not loaded still has its value). One extra row tells whether there
+        // are more.
+        var items = await query.Take(LookAhead(pageSize)).Select(BuildCombinedSelector(IdentitySelector, cursorSelector))
+            .ToListAsync(cancellationToken);
         var hasMore = items.Count > pageSize;
 
         if (hasMore)
-            items = items.Take(pageSize).ToList();
+            items.RemoveAt(items.Count - 1);
         if (backward)
             items.Reverse();
 
-        var compiledSelector = cursorSelector.Compile();
-
         return new CursorPaginate<TEntity, TCursor>
         {
-            Items = items,
+            Items = items.ConvertAll(x => x.Value),
             Size = pageSize,
             HasNext = backward || hasMore,
             HasPrevious = backward ? hasMore : bounds.HasCursor,
-            FirstCursor = items.Count > 0 ? compiledSelector(items[0]) : default,
-            LastCursor = items.Count > 0 ? compiledSelector(items[^1]) : default
+            FirstCursor = items.Count > 0 ? items[0].Cursor : default,
+            LastCursor = items.Count > 0 ? items[^1].Cursor : default
         };
     }
 
@@ -738,6 +745,7 @@ public class BaseRepository<TEntity, TKey>(
         Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy,
         CancellationToken cancellationToken)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pageSize);
         var query = DbSet.AsNoTracking();
 
         if (predicate != null)
@@ -748,17 +756,17 @@ public class BaseRepository<TEntity, TKey>(
 
         // We need to get cursors before projection, so we project with cursor
         var combinedSelector = BuildCombinedSelector(selector, cursorSelector);
-        var items = await query.Take(pageSize + 1).Select(combinedSelector).ToListAsync(cancellationToken);
+        var items = await query.Take(LookAhead(pageSize)).Select(combinedSelector).ToListAsync(cancellationToken);
 
         var hasMore = items.Count > pageSize;
         if (hasMore)
-            items = items.Take(pageSize).ToList();
+            items.RemoveAt(items.Count - 1);
         if (backward)
             items.Reverse();
 
         return new CursorPaginate<TResult, TCursor>
         {
-            Items = items.Select(x => x.Value).ToList(),
+            Items = items.ConvertAll(x => x.Value),
             Size = pageSize,
             HasNext = backward || hasMore,
             HasPrevious = backward ? hasMore : bounds.HasCursor,
@@ -766,6 +774,15 @@ public class BaseRepository<TEntity, TKey>(
             LastCursor = items.Count > 0 ? items[^1].Cursor : default
         };
     }
+
+    /// <summary>The selector of the entity itself, combined with the cursor selector by the entity overloads.</summary>
+    private static readonly Expression<Func<TEntity, TEntity>> IdentitySelector = e => e;
+
+    /// <summary>
+    /// The number of rows to read for a page: one more than <paramref name="pageSize"/> to tell whether there are more
+    /// (<see cref="int.MaxValue"/> cannot have one more: the page is everything, so there is never a next page).
+    /// </summary>
+    private static int LookAhead(int pageSize) => pageSize == int.MaxValue ? pageSize : pageSize + 1;
 
     /// <summary>
     /// Backward paging is selected when <paramref name="beforeCursor"/> is given and <paramref name="afterCursor"/> is
@@ -855,7 +872,8 @@ public class BaseRepository<TEntity, TKey>(
     private static Expression CompareCursor<TCursor>(Expression cursor, TCursor value, ExpressionType comparison)
     {
         Expression left = cursor;
-        Expression right = Expression.Constant(value, typeof(TCursor));
+        // A parameter, never a constant: one query plan for every page, and the value stays out of the SQL text
+        Expression right = QueryParameter.Bind(value);
 
         // string has no < and > operators: compare string.Compare(cursor, value) with 0, which providers translate
         // to a plain comparison of the two strings
@@ -871,25 +889,28 @@ public class BaseRepository<TEntity, TKey>(
     private static readonly System.Reflection.MethodInfo StringCompareMethod =
         typeof(string).GetMethod(nameof(string.Compare), [typeof(string), typeof(string)])!;
 
+    /// <summary>
+    /// <c>e =&gt; (selector(e), cursorSelector(e))</c>. The lambda keeps the cursor selector's parameter, and only the
+    /// selector's own parameter is replaced in the selector's body, so a parameter of a nested lambda
+    /// (<c>c =&gt; c.Products.Count(p =&gt; p.Id &gt; 0)</c>) is left alone.
+    /// </summary>
     private static Expression<Func<TEntity, (TResult Value, TCursor Cursor)>> BuildCombinedSelector<TResult, TCursor>(
         Expression<Func<TEntity, TResult>> selector,
         Expression<Func<TEntity, TCursor>> cursorSelector)
     {
-        var parameter = Expression.Parameter(typeof(TEntity), "e");
+        var parameter = cursorSelector.Parameters[0];
+        var resultBody = new ParameterReplacer(selector.Parameters[0], parameter).Visit(selector.Body);
 
-        var resultBody = new ParameterReplacer(parameter).Visit(selector.Body);
-        var cursorBody = new ParameterReplacer(parameter).Visit(cursorSelector.Body);
-
-        var tupleType = typeof(ValueTuple<TResult, TCursor>);
-        var tupleConstructor = tupleType.GetConstructor([typeof(TResult), typeof(TCursor)])!;
-        var newTuple = Expression.New(tupleConstructor, resultBody, cursorBody);
+        var tupleConstructor = typeof(ValueTuple<TResult, TCursor>).GetConstructor([typeof(TResult), typeof(TCursor)])!;
+        var newTuple = Expression.New(tupleConstructor, resultBody, cursorSelector.Body);
 
         return Expression.Lambda<Func<TEntity, (TResult Value, TCursor Cursor)>>(newTuple, parameter);
     }
 
-    private class ParameterReplacer(ParameterExpression newParameter) : ExpressionVisitor
+    /// <summary>Replaces one parameter (and only that one) with another.</summary>
+    private sealed class ParameterReplacer(ParameterExpression from, ParameterExpression to) : ExpressionVisitor
     {
-        protected override Expression VisitParameter(ParameterExpression node) => newParameter;
+        protected override Expression VisitParameter(ParameterExpression node) => node == from ? to : node;
     }
 
     #endregion

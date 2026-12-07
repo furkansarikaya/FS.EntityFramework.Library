@@ -1,5 +1,6 @@
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Domain;
+using FS.EntityFramework.Library.Extensions;
 using FS.EntityFramework.Library.Paging;
 using Microsoft.EntityFrameworkCore;
 
@@ -173,6 +174,51 @@ public sealed class DomainPrimitivesTests
         Assert.Equal([1, 2], offset.Items);
         Assert.Throws<ArgumentException>(() => query.ToPaginate(0, 2, from: 1));
         await Assert.ThrowsAsync<ArgumentException>(() => query.ToPaginateAsync(0, 2, from: 1, cancellationToken: Ct));
+    }
+
+    [Fact]
+    public async Task ToPaginate_and_ApplyPaging_validate_their_arguments_before_querying()
+    {
+        // Regression: a zero size gave Pages = int.MaxValue (count / 0.0), negative values reached the database, and a
+        // large index overflowed into a negative offset
+        using var host = TestHost.Build();
+        Seed.NumberedProducts(host.Db, 5);
+        var query = host.Db.Products.OrderBy(p => p.Id).Select(p => p.Id);
+        host.Commands.Reset();
+
+        foreach (var (index, size, from) in new[] { (0, 0, 0), (0, -1, 0), (-1, 2, 0), (1, 2, -1), (int.MaxValue, 2, 0) })
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() => query.ToPaginate(index, size, from));
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => query.ToPaginateAsync(index, size, from, Ct));
+        }
+        Assert.Equal("pageIndex", Assert.Throws<ArgumentOutOfRangeException>(() => query.ApplyPaging(0, 2)).ParamName);
+        Assert.Equal("pageSize", Assert.Throws<ArgumentOutOfRangeException>(() => query.ApplyPaging(1, 0)).ParamName);
+        Assert.Equal("pageIndex", Assert.Throws<ArgumentOutOfRangeException>(() => query.ApplyPaging(int.MaxValue, 2)).ParamName);
+        Assert.Equal("size", Assert.Throws<ArgumentOutOfRangeException>(() => query.ToPaginate(0, 0)).ParamName);
+        Assert.Equal("index", Assert.Throws<ArgumentOutOfRangeException>(() => query.ToPaginate(int.MaxValue, 2)).ParamName);
+        Assert.Empty(host.Commands.Commands);
+
+        // The largest offset that fits is accepted
+        Assert.Empty(query.ToPaginate(int.MaxValue, 1).Items);
+    }
+
+    [Theory]
+    [InlineData(0, 3, 0)]
+    [InlineData(1, 3, 1)]
+    [InlineData(3, 3, 1)]
+    [InlineData(4, 3, 2)]
+    [InlineData(9, 3, 3)]
+    [InlineData(10, 3, 4)]
+    [InlineData(10, 1, 10)]
+    [InlineData(10, 10, 1)]
+    [InlineData(10, 11, 1)]
+    public void Pages_counts_the_last_partial_page(int count, int size, int pages)
+    {
+        var page = Enumerable.Range(1, count).AsQueryable().ToPaginate(0, size);
+
+        Assert.Equal((count, pages), (page.Count, page.Pages));
+        Assert.Equal(pages > 1, page.HasNext);
+        Assert.Equal(Math.Min(count, size), page.Items.Count);
     }
 
     [Fact]

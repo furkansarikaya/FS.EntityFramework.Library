@@ -7,10 +7,17 @@ namespace FS.EntityFramework.Library.Tests.Infrastructure;
 public sealed class CommandCounter : DbCommandInterceptor
 {
     private readonly List<string> _commands = [];
+    private readonly List<object?> _parameterValues = [];
 
     public IReadOnlyList<string> Commands
     {
         get { lock (_commands) return _commands.ToArray(); }
+    }
+
+    /// <summary>The values of every parameter the recorded commands sent, in order.</summary>
+    public IReadOnlyList<object?> ParameterValues
+    {
+        get { lock (_commands) return _parameterValues.ToArray(); }
     }
 
     /// <summary>Number of SELECT commands executed since the last <see cref="Reset"/>.</summary>
@@ -18,12 +25,21 @@ public sealed class CommandCounter : DbCommandInterceptor
 
     public void Reset()
     {
-        lock (_commands) _commands.Clear();
+        lock (_commands)
+        {
+            _commands.Clear();
+            _parameterValues.Clear();
+        }
     }
 
     private void Record(DbCommand command)
     {
-        lock (_commands) _commands.Add(command.CommandText);
+        lock (_commands)
+        {
+            _commands.Add(command.CommandText);
+            foreach (DbParameter parameter in command.Parameters)
+                _parameterValues.Add(parameter.Value);
+        }
     }
 
     public override InterceptionResult<DbDataReader> ReaderExecuting(DbCommand command, CommandEventData eventData,

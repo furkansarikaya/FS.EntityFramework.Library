@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using System.Reflection;
 using FS.EntityFramework.Library.Models;
+using FS.EntityFramework.Library.Paging;
 using Microsoft.EntityFrameworkCore;
 
 namespace FS.EntityFramework.Library.Extensions;
@@ -83,9 +84,15 @@ public static class QueryableExtensions
     /// <param name="pageIndex">The one-based page index (the first page is 1).</param>
     /// <param name="pageSize">The number of items per page</param>
     /// <returns>The query with pagination applied</returns>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="pageIndex"/> is less than 1, <paramref name="pageSize"/> is not positive, or the offset of the
+    /// page does not fit in an <see cref="int"/>.
+    /// </exception>
     public static IQueryable<T> ApplyPaging<T>(this IQueryable<T> query, int pageIndex, int pageSize)
     {
-        return query.Skip((pageIndex - 1) * pageSize).Take(pageSize);
+        ArgumentOutOfRangeException.ThrowIfLessThan(pageIndex, 1);
+        return query.Skip(IQueryablePaginateExtensions.Skip(pageIndex - 1, pageSize, 0, nameof(pageIndex), nameof(pageSize)))
+            .Take(pageSize);
     }
 
     /// <summary>
