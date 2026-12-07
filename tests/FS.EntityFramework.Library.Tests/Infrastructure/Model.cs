@@ -1,0 +1,226 @@
+using FS.EntityFramework.Library.Common;
+using FS.EntityFramework.Library.Domain;
+
+namespace FS.EntityFramework.Library.Tests.Infrastructure;
+
+// Test model shared by every test. One DbContext type (TestDbContext) maps all of it, so EF Core builds the model once
+// per configuration; tests that need a different model use their own small DbContext type (see BadModels.cs).
+
+public enum ProductStatus
+{
+    Draft,
+    Active,
+    Discontinued
+}
+
+/// <summary>int key, auditable, soft-deletable, tenant-filtered; carries one property of every filterable type.</summary>
+public class Product : BaseAuditableEntity<int>, ISoftDelete
+{
+    public string Name { get; set; } = string.Empty;
+    public string? Description { get; set; }
+    public decimal Price { get; set; }
+    public int Stock { get; set; }
+    public long Views { get; set; }
+    public double Rating { get; set; }
+    public float Weight { get; set; }
+    public short Rank { get; set; }
+    public bool IsActive { get; set; }
+    public ProductStatus Status { get; set; }
+    public DateTime? ReleasedAt { get; set; }
+    public DateOnly? AvailableFrom { get; set; }
+    public Guid? ExternalId { get; set; }
+    public int? ParentStock { get; set; }
+    public int Tenant { get; set; } = 1;
+    public int? CategoryId { get; set; }
+    public Category? Category { get; set; }
+
+    public bool IsDeleted { get; set; }
+    public DateTime? DeletedAt { get; set; }
+    public string? DeletedBy { get; set; }
+}
+
+public class Category : BaseEntity<int>
+{
+    public string Name { get; set; } = string.Empty;
+    public List<Product> Products { get; set; } = [];
+}
+
+/// <summary>long key.</summary>
+public class Customer : BaseEntity<long>
+{
+    public string Name { get; set; } = string.Empty;
+    public string? Email { get; set; }
+    public List<Order> Orders { get; set; } = [];
+}
+
+/// <summary>Value object, mapped as an owned type (ShippingAddress) and as a complex property (BillingAddress).</summary>
+public sealed class Address : ValueObject
+{
+    public Address(string street, string city)
+    {
+        Street = street;
+        City = city;
+    }
+
+    public string Street { get; private set; }
+    public string City { get; private set; }
+
+    protected override IEnumerable<object> GetEqualityComponents()
+    {
+        yield return Street;
+        yield return City;
+    }
+}
+
+/// <summary>Guid aggregate root (v7 id from its constructor), soft-deletable, tenant-filtered, raises domain events.</summary>
+public class Order : AggregateRoot, ISoftDelete
+{
+    public Order()
+    {
+    }
+
+    public Order(Guid id) : base(id)
+    {
+    }
+
+    public string Number { get; set; } = string.Empty;
+    public int Tenant { get; set; } = 1;
+    public int Priority { get; set; }
+    public long? CustomerId { get; set; }
+    public Customer? Customer { get; set; }
+    public List<OrderLine> Lines { get; set; } = [];
+    public List<OrderNote> Notes { get; set; } = [];
+    public Address? ShippingAddress { get; set; }
+    public Address BillingAddress { get; set; } = new(string.Empty, string.Empty);
+
+    public bool IsDeleted { get; set; }
+    public DateTime? DeletedAt { get; set; }
+    public string? DeletedBy { get; set; }
+
+    public void Place() => RaiseDomainEvent(new OrderPlaced(Id, Number));
+
+    public OrderLine AddLine(int productId, int quantity)
+    {
+        CheckRule(new QuantityMustBePositiveRule(quantity));
+        var line = new OrderLine { ProductId = productId, Quantity = quantity };
+        Lines.Add(line);
+        RaiseDomainEvent(new OrderLineAdded(Id, productId, quantity));
+        return line;
+    }
+}
+
+public class OrderLine : BaseEntity<int>
+{
+    public Guid OrderId { get; set; }
+    public int ProductId { get; set; }
+    public Product? Product { get; set; }
+    public int Quantity { get; set; }
+    public List<LineTag> Tags { get; set; } = [];
+}
+
+public class LineTag : BaseEntity<int>
+{
+    public int OrderLineId { get; set; }
+    public string Label { get; set; } = string.Empty;
+}
+
+public class OrderNote : BaseEntity<int>
+{
+    public Guid OrderId { get; set; }
+    public string Text { get; set; } = string.Empty;
+}
+
+public sealed class QuantityMustBePositiveRule(int quantity) : BusinessRule
+{
+    public override bool IsBroken() => quantity <= 0;
+    public override string Message => $"Quantity must be positive, was {quantity}.";
+}
+
+/// <summary>Aggregate root with a long key (no constructor-assigned id).</summary>
+public class Warehouse : AggregateRoot<long>
+{
+    public string Code { get; set; } = string.Empty;
+}
+
+/// <summary>string key.</summary>
+public class Document : BaseEntity<string>
+{
+    public string Title { get; set; } = string.Empty;
+}
+
+/// <summary>Guid key with EF Core's convention value generation (OnAdd), auditable, raises events.</summary>
+public class Shipment : BaseAuditableEntity<Guid>
+{
+    public string? Label { get; set; }
+    public void Ship() => AddDomainEvent(new ShipmentShipped(Id));
+    public void Ping() => AddDomainEvent(new ShipmentPinged());
+}
+
+/// <summary>Guid key configured with ConfigureAsGuidV7 (ValueGeneratedNever): filled by the interceptor at save.</summary>
+public class Parcel : BaseEntity<Guid>
+{
+    public string? Label { get; set; }
+}
+
+/// <summary>Ulid key mapped by ConfigureUlidEntities.</summary>
+public class Gadget : BaseEntity<Ulid>
+{
+    public string Name { get; set; } = string.Empty;
+}
+
+/// <summary>Ulid key mapped by ConfigureAsUlid.</summary>
+public class Widget : BaseEntity<Ulid>
+{
+}
+
+/// <summary>int key with Ulid and Ulid? plain properties (mapped by ConfigureUlidEntities).</summary>
+public class GadgetPart : BaseEntity<int>
+{
+    public Ulid? GadgetRef { get; set; }
+    public Ulid Code { get; set; }
+}
+
+/// <summary>TPH hierarchy whose root implements ISoftDelete; derived types are filtered through the root.</summary>
+public abstract class Animal : BaseEntity<int>, ISoftDelete
+{
+    public string Name { get; set; } = string.Empty;
+    public int Tenant { get; set; } = 1;
+    public bool IsDeleted { get; set; }
+    public DateTime? DeletedAt { get; set; }
+    public string? DeletedBy { get; set; }
+}
+
+public class Dog : Animal
+{
+    public bool GoodBoy { get; set; } = true;
+}
+
+public class Cat : Animal
+{
+    public int Lives { get; set; } = 9;
+}
+
+// ===== Domain events =====
+
+public sealed class OrderPlaced(Guid orderId, string number) : DomainEvent
+{
+    public Guid OrderId { get; } = orderId;
+    public string Number { get; } = number;
+}
+
+public sealed class OrderLineAdded(Guid orderId, int productId, int quantity) : DomainEvent
+{
+    public Guid OrderId { get; } = orderId;
+    public int ProductId { get; } = productId;
+    public int Quantity { get; } = quantity;
+}
+
+public sealed class ShipmentShipped(Guid shipmentId) : DomainEvent
+{
+    public Guid ShipmentId { get; } = shipmentId;
+}
+
+/// <summary>Event without any registered handler.</summary>
+public sealed class ShipmentPinged : DomainEvent;
+
+public sealed class FixedTimeEvent(DateTime occurredOn) : DomainEvent(occurredOn);

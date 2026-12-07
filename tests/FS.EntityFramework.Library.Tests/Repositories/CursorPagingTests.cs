@@ -1,0 +1,160 @@
+using FS.EntityFramework.Library.Interfaces;
+
+namespace FS.EntityFramework.Library.Tests.Repositories;
+
+public sealed class CursorPagingTests : IDisposable
+{
+    private readonly TestHarness _host = TestHost.Build();
+    private readonly IRepository<Product, int> _products;
+
+    public CursorPagingTests()
+    {
+        Seed.NumberedProducts(_host.Db, 10);
+        _products = _host.UnitOfWork.GetRepository<Product, int>();
+    }
+
+    public void Dispose() => _host.Dispose();
+
+    [Fact]
+    public async Task First_page_without_cursor_is_ordered_by_the_cursor()
+    {
+        var page = await _products.GetCursorPagedAsync<int>(3, 0, 0, p => p.Id, cancellationToken: Ct);
+
+        // default(int) cursors are not "no cursor" for a value type: 0 means "after id 0"
+        Assert.Equal([1, 2, 3], page.Items.Select(p => p.Id));
+        Assert.Equal(3, page.Size);
+        Assert.Equal(3, page.Count);
+        Assert.Equal(1, page.FirstCursor);
+        Assert.Equal(3, page.LastCursor);
+        Assert.True(page.HasNext);
+    }
+
+    [Fact]
+    public async Task Forward_paging_with_a_nullable_cursor_walks_all_pages()
+    {
+        var seen = new List<int>();
+        string? after = null;
+        var pages = 0;
+        while (true)
+        {
+            var page = await _products.GetCursorPagedAsync<string>(4, after, null, p => p.Name, cancellationToken: Ct);
+            pages++;
+            seen.AddRange(page.Items.Select(p => p.Id));
+            Assert.Equal(after != null, page.HasPrevious);
+            if (!page.HasNext)
+                break;
+            after = page.LastCursor;
+        }
+
+        Assert.Equal(3, pages);
+        Assert.Equal(Enumerable.Range(1, 10), seen);
+    }
+
+    [Fact]
+    public async Task After_cursor_returns_the_following_items()
+    {
+        var page = await _products.GetCursorPagedAsync<string>(3, "P06", null, p => p.Name, cancellationToken: Ct);
+
+        Assert.Equal(["P07", "P08", "P09"], page.Items.Select(p => p.Name));
+        Assert.True(page.HasPrevious);
+        Assert.True(page.HasNext);
+        Assert.Equal("P07", page.FirstCursor);
+        Assert.Equal("P09", page.LastCursor);
+    }
+
+    [Fact]
+    public async Task Before_cursor_returns_the_items_immediately_preceding_it()
+    {
+        // Backward pagination: from a page whose first item is P07, the previous page is P04..P06.
+        var page = await _products.GetCursorPagedAsync<string>(3, null, "P07", p => p.Name, cancellationToken: Ct);
+
+        Assert.Equal(["P04", "P05", "P06"], page.Items.Select(p => p.Name));
+        Assert.Equal("P04", page.FirstCursor);
+        Assert.Equal("P06", page.LastCursor);
+        Assert.True(page.HasPrevious); // P01..P03 are still before
+        Assert.True(page.HasNext);     // P07 is after
+    }
+
+    [Fact]
+    public async Task Before_cursor_on_the_first_page_has_no_previous()
+    {
+        var page = await _products.GetCursorPagedAsync<string>(3, null, "P03", p => p.Name, cancellationToken: Ct);
+
+        Assert.Equal(["P01", "P02"], page.Items.Select(p => p.Name));
+        Assert.False(page.HasPrevious);
+        Assert.True(page.HasNext);
+    }
+
+    [Fact]
+    public async Task Before_cursor_with_an_explicit_order_returns_the_preceding_items()
+    {
+        var page = await _products.GetCursorPagedAsync<string>(2, null, "P05", p => p.Name,
+            orderBy: q => q.OrderBy(p => p.Name), cancellationToken: Ct);
+
+        Assert.Equal(["P03", "P04"], page.Items.Select(p => p.Name));
+        Assert.True(page.HasPrevious);
+    }
+
+    [Fact]
+    public async Task Predicate_includes_tracking_and_custom_order_are_applied()
+    {
+        var page = await _products.GetCursorPagedAsync<string>(10, null, null, p => p.Name,
+            predicate: p => p.IsActive,
+            orderBy: q => q.OrderByDescending(p => p.Name),
+            includes: [p => p.Category!],
+            disableTracking: false,
+            cancellationToken: Ct);
+
+        Assert.Equal(["P10", "P08", "P06", "P04", "P02"], page.Items.Select(p => p.Name));
+        Assert.False(page.HasNext);
+        Assert.False(page.HasPrevious);
+        Assert.Equal(5, _host.Db.ChangeTracker.Entries<Product>().Count());
+    }
+
+    [Fact]
+    public async Task Empty_page_has_no_cursors()
+    {
+        var page = await _products.GetCursorPagedAsync<string>(3, "P10", null, p => p.Name, cancellationToken: Ct);
+
+        Assert.Empty(page.Items);
+        Assert.Null(page.FirstCursor);
+        Assert.Null(page.LastCursor);
+        Assert.False(page.HasNext);
+    }
+
+    [Fact]
+    public async Task Projected_cursor_paging_returns_projected_items_with_cursors()
+    {
+        var first = await _products.GetCursorPagedAsync<string, int>(p => p.Name, 4, 0, 0, p => p.Id, cancellationToken: Ct);
+        Assert.Equal(["P01", "P02", "P03", "P04"], first.Items);
+        Assert.Equal(1, first.FirstCursor);
+        Assert.Equal(4, first.LastCursor);
+        Assert.True(first.HasNext);
+
+        var next = await _products.GetCursorPagedAsync<string, int>(p => p.Name, 4, first.LastCursor, 0, p => p.Id,
+            predicate: p => p.Stock > 0, cancellationToken: Ct);
+        Assert.Equal(["P05", "P06", "P07", "P08"], next.Items);
+        Assert.True(next.HasPrevious);
+
+        var ordered = await _products.GetCursorPagedAsync<string, string>(p => p.Name, 20, null, null, p => p.Name,
+            orderBy: q => q.OrderByDescending(p => p.Id), cancellationToken: Ct);
+        Assert.Equal("P10", ordered.Items[0]);
+        Assert.False(ordered.HasNext);
+
+        var empty = await _products.GetCursorPagedAsync<string, string>(p => p.Name, 2, "zzz", null, p => p.Name, cancellationToken: Ct);
+        Assert.Empty(empty.Items);
+        Assert.Null(empty.LastCursor);
+    }
+
+    [Fact]
+    public async Task Projected_before_cursor_returns_the_items_immediately_preceding_it()
+    {
+        var page = await _products.GetCursorPagedAsync<int, string>(p => p.Id, 2, null, "P09", p => p.Name, cancellationToken: Ct);
+
+        Assert.Equal([7, 8], page.Items);
+        Assert.Equal("P07", page.FirstCursor);
+        Assert.Equal("P08", page.LastCursor);
+        Assert.True(page.HasPrevious);
+        Assert.True(page.HasNext);
+    }
+}

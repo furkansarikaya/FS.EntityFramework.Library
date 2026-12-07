@@ -1,0 +1,375 @@
+using FS.EntityFramework.Library.Attributes;
+using FS.EntityFramework.Library.Common;
+using FS.EntityFramework.Library.Domain;
+using FS.EntityFramework.Library.Events;
+using FS.EntityFramework.Library.Extensions;
+using FS.EntityFramework.Library.FluentConfiguration;
+using FS.EntityFramework.Library.Interceptors;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace FS.EntityFramework.Library.Tests.Events;
+
+public sealed class DomainEventTests
+{
+    private static TestHarness DefaultHost(Action<IDomainEventsConfigurationBuilder>? handlers = null)
+    {
+        var host = TestHost.Build(b =>
+        {
+            var events = b.WithDomainEvents().UsingDefaultDispatcher();
+            if (handlers == null)
+                events.WithHandler<OrderPlaced, OrderPlacedHandler>().WithHandler<OrderLineAdded, OrderLineAddedHandler>();
+            else
+                handlers(events);
+            events.Complete();
+        });
+        Seed.Products(host.FreshContext()); // order lines reference products 1 and 2
+        return host;
+    }
+
+    private static Order PlacedOrder()
+    {
+        var order = new Order(Guid.Parse("00000000-0000-7000-8000-0000000000aa")) { Number = "E-1" };
+        order.Place();
+        order.AddLine(1, 2);
+        order.AddLine(2, 3);
+        return order;
+    }
+
+    [Fact]
+    public async Task SaveChangesAsync_dispatches_events_in_raise_order_and_clears_them()
+    {
+        using var host = DefaultHost();
+        var order = PlacedOrder();
+
+        host.Db.Orders.Add(order);
+        var saved = await host.Db.SaveChangesAsync(Ct);
+
+        Assert.Equal(3, saved); // order + two lines
+        Assert.Equal(["placed:E-1", "line:1x2", "line:2x3"], host.Events.Entries);
+        Assert.Empty(order.DomainEvents);
+        Assert.Equal(4, order.Version); // 1 + one per raised event
+
+        await host.Db.SaveChangesAsync(Ct);
+        Assert.Equal(3, host.Events.Entries.Count); // nothing dispatched twice
+    }
+
+    [Fact]
+    public async Task Handler_exceptions_are_isolated_and_do_not_fail_the_save()
+    {
+        using var host = DefaultHost(e => e
+            .WithHandler<OrderPlaced, FailingSyncOrderPlacedHandler>()
+            .WithHandler<OrderPlaced, FailingAsyncOrderPlacedHandler>()
+            .WithHandler<OrderPlaced, OrderPlacedHandler>());
+        var order = new Order { Number = "E-2" };
+        order.Place();
+
+        host.Db.Orders.Add(order);
+        await host.Db.SaveChangesAsync(Ct);
+
+        Assert.Equal(["failing-async", "failing-sync", "placed:E-2"], host.Events.Entries.Order());
+        Assert.Equal(1, await host.FreshContext().Orders.CountAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Sync_SaveChanges_with_a_handled_event_throws_saves_nothing_and_keeps_the_events()
+    {
+        using var host = DefaultHost();
+        var order = PlacedOrder();
+        host.Db.Orders.Add(order);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => host.Db.SaveChanges());
+
+        Assert.Contains("'OrderPlaced' has an asynchronous handler ('OrderPlacedHandler')", ex.Message);
+        Assert.Contains("Call SaveChangesAsync() instead", ex.Message);
+        Assert.Equal(0, await host.FreshContext().Orders.CountAsync(Ct));
+        Assert.Equal(3, order.DomainEvents.Count);
+        Assert.Empty(host.Events.Entries);
+
+        Assert.Equal(3, await host.Db.SaveChangesAsync(Ct));
+        Assert.Equal(["placed:E-1", "line:1x2", "line:2x3"], host.Events.Entries);
+        Assert.Empty(order.DomainEvents);
+    }
+
+    [Fact]
+    public void Sync_SaveChanges_succeeds_with_unhandled_events_or_none()
+    {
+        using var host = DefaultHost();
+        var shipment = new Shipment();
+        shipment.Ping();
+
+        host.Db.Shipments.Add(shipment);
+        Assert.Equal(1, host.Db.SaveChanges());
+        Assert.Empty(shipment.DomainEvents);
+
+        shipment.Label = "x";
+        Assert.Equal(1, host.Db.SaveChanges());
+    }
+
+    [Fact]
+    public async Task Custom_dispatcher_without_sync_support_rejects_sync_SaveChanges()
+    {
+        using var host = TestHost.Build(b => b.WithDomainEvents().UsingCustomDispatcher<RecordingDispatcher>().Complete());
+        var order = new Order { Number = "C" };
+        order.Place();
+        host.Db.Orders.Add(order);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => host.Db.SaveChanges());
+        Assert.StartsWith("RecordingDispatcher does not support synchronous dispatch", ex.Message);
+        Assert.Contains("with 1 pending domain event(s)", ex.Message);
+
+        await host.Db.SaveChangesAsync(Ct);
+        Assert.Equal(["custom:OrderPlaced"], host.Events.Entries);
+        var info = host.Services.GetRequiredService<IDomainEventsConfigurationInfo>();
+        Assert.Equal("RecordingDispatcher", info.DispatcherType);
+        Assert.True(info.IsExplicitChoice);
+    }
+
+    [Fact]
+    public void Configuration_records_the_dispatcher_and_the_registered_clock_time()
+    {
+        using var host = DefaultHost();
+
+        var info = host.Services.GetRequiredService<IDomainEventsConfigurationInfo>();
+
+        Assert.Equal("DefaultDispatcher", info.DispatcherType);
+        Assert.Equal(TestHost.Start.UtcDateTime, info.ConfiguredAt);
+        Assert.Equal(DateTimeKind.Utc, info.ConfiguredAt.Kind);
+    }
+
+    [Fact]
+    public void Configuration_builder_rejects_incomplete_or_duplicate_dispatchers()
+    {
+        var builder = new ServiceCollection().AddFSEntityFramework<TestDbContext>();
+
+        var incomplete = Assert.Throws<InvalidOperationException>(() => builder.WithDomainEvents().Complete());
+        Assert.StartsWith("Domain events configuration is incomplete.", incomplete.Message);
+
+        var noDispatcher = builder.WithDomainEvents();
+        Assert.Same(builder, noDispatcher.Builder);
+        Assert.StartsWith("Domain event dispatcher has not been configured.",
+            Assert.Throws<InvalidOperationException>(() => noDispatcher.WithHandler<OrderPlaced, OrderPlacedHandler>()).Message);
+        Assert.Throws<InvalidOperationException>(() => noDispatcher.WithAutoHandlerDiscovery());
+        Assert.Throws<InvalidOperationException>(() => noDispatcher.WithAutoHandlerDiscovery(typeof(Order).Assembly));
+        Assert.Throws<InvalidOperationException>(() => noDispatcher.WithAutoHandlerDiscovery(typeof(Order).Assembly, typeof(Order).Assembly));
+        Assert.Throws<InvalidOperationException>(() => noDispatcher.WithAutoHandlerDiscoveryFromTypes(typeof(Order)));
+        Assert.Throws<InvalidOperationException>(() => noDispatcher.WithAttributeBasedDiscovery(typeof(Order).Assembly));
+        Assert.Throws<InvalidOperationException>(() => noDispatcher.WithCustomHandlerDiscovery(typeof(Order).Assembly));
+
+        var twice = builder.WithDomainEvents().UsingDefaultDispatcher();
+        Assert.StartsWith("Domain event dispatcher has already been configured.",
+            Assert.Throws<InvalidOperationException>(() => twice.UsingDefaultDispatcher()).Message);
+        Assert.Throws<InvalidOperationException>(() => twice.UsingCustomDispatcher<RecordingDispatcher>());
+    }
+
+    private static Type[] HandlersFor<TEvent>(IServiceCollection services) where TEvent : IDomainEvent =>
+        services.Where(d => d.ServiceType == typeof(IDomainEventHandler<TEvent>))
+            .Select(d => d.ImplementationType!)
+            .OrderBy(t => t.Name, StringComparer.Ordinal)
+            .ToArray();
+
+    [Fact]
+    public void Handler_discovery_variants_register_handlers_from_the_given_assemblies()
+    {
+        var assembly = typeof(DomainEventTests).Assembly;
+        Type[] placedHandlers = [typeof(FailingAsyncOrderPlacedHandler), typeof(FailingSyncOrderPlacedHandler), typeof(OrderPlacedHandler)];
+
+        IServiceCollection Discover(Action<IDomainEventsConfigurationBuilder> discover)
+        {
+            var services = new ServiceCollection();
+            var events = services.AddFSEntityFramework<TestDbContext>().WithDomainEvents().UsingDefaultDispatcher();
+            discover(events);
+            events.Complete();
+            return services;
+        }
+
+        Assert.Equal(placedHandlers, HandlersFor<OrderPlaced>(Discover(e => e.WithAutoHandlerDiscovery(assembly))));
+        Assert.Equal(placedHandlers, HandlersFor<OrderPlaced>(Discover(e => e.WithAutoHandlerDiscovery(assembly, typeof(DomainEvent).Assembly))));
+        Assert.Equal(placedHandlers, HandlersFor<OrderPlaced>(Discover(e => e.WithAutoHandlerDiscoveryFromTypes(typeof(Order), typeof(EventLog)))));
+        Assert.Equal(placedHandlers, HandlersFor<OrderPlaced>(Discover(e => e.WithAutoHandlerDiscovery())));
+
+        var custom = Discover(e => e.WithCustomHandlerDiscovery(assembly, t => t.Name.StartsWith("Failing"), ServiceLifetime.Transient));
+        Assert.Equal(placedHandlers[..2], HandlersFor<OrderPlaced>(custom));
+        Assert.All(custom.Where(d => d.ServiceType == typeof(IDomainEventHandler<OrderPlaced>)), d => Assert.Equal(ServiceLifetime.Transient, d.Lifetime));
+        Assert.Equal(placedHandlers, HandlersFor<OrderPlaced>(Discover(e => e.WithCustomHandlerDiscovery(assembly))));
+
+        var attributed = Discover(e => e.WithAttributeBasedDiscovery(assembly));
+        Assert.Empty(HandlersFor<OrderPlaced>(attributed));
+        var trail = attributed.Single(d => d.ServiceType == typeof(IDomainEventHandler<AuditTrailRecorded>));
+        Assert.Equal(typeof(AttributedTrailHandler), trail.ImplementationType);
+        Assert.Equal(ServiceLifetime.Transient, trail.Lifetime);
+    }
+
+    [Fact]
+    public void Service_collection_extensions_register_dispatchers_and_handlers()
+    {
+        var services = new ServiceCollection().AddDomainEvents();
+        Assert.Contains(services, d => d.ServiceType == typeof(IDomainEventDispatcher) && d.ImplementationType == typeof(DomainEventDispatcher));
+        Assert.Contains(services, d => d.ServiceType == typeof(DomainEventInterceptor));
+        Assert.Contains(services, d => d.ServiceType == typeof(TimeProvider));
+
+        var custom = new ServiceCollection().AddDomainEvents<RecordingDispatcher>();
+        Assert.Contains(custom, d => d.ServiceType == typeof(IDomainEventDispatcher) && d.ImplementationType == typeof(RecordingDispatcher));
+
+        var containing = new ServiceCollection().AddDomainEventHandlersFromAssemblyContaining<DomainEventTests>();
+        Assert.Contains(typeof(OrderPlacedHandler), HandlersFor<OrderPlaced>(containing));
+    }
+
+    [Fact]
+    public void Decorated_handler_registration_wraps_every_handler()
+    {
+        var assembly = typeof(DomainEventTests).Assembly;
+        var services = new ServiceCollection().AddSingleton(new EventLog());
+        services.AddDomainEventHandlersWithDecorator(assembly, typeof(HandlerDecorator));
+        using var provider = services.BuildServiceProvider();
+
+        // The decorator factory is invoked directly: HandlerDecorator is deliberately not a handler itself, so that
+        // assembly-wide discovery in other tests does not pick it up.
+        var decorated = services.Where(d => d.ServiceType == typeof(IDomainEventHandler<OrderPlaced>))
+            .Select(d => (HandlerDecorator)d.ImplementationFactory!(provider))
+            .Select(d => d.Inner.GetType())
+            .OrderBy(t => t.Name, StringComparer.Ordinal);
+
+        Assert.Equal([typeof(FailingAsyncOrderPlacedHandler), typeof(FailingSyncOrderPlacedHandler), typeof(OrderPlacedHandler)], decorated);
+        Assert.Contains(services, d => d.ServiceType == typeof(OrderPlacedHandler));
+
+        var plain = new ServiceCollection().AddDomainEventHandlersWithDecorator(assembly);
+        Assert.Equal(3, HandlersFor<OrderPlaced>(plain).Length);
+    }
+
+    [Fact]
+    public async Task Dispatcher_handles_single_events_and_validates_its_arguments()
+    {
+        using var host = DefaultHost();
+        var dispatcher = host.Services.GetRequiredService<IDomainEventDispatcher>();
+
+        await dispatcher.DispatchAsync(new OrderPlaced(Guid.Empty, "single"), Ct);
+        await dispatcher.DispatchAsync(new ShipmentPinged(), Ct); // no handler
+        dispatcher.Dispatch([new ShipmentPinged()]);
+
+        Assert.Equal(["placed:single"], host.Events.Entries);
+        Assert.Throws<ArgumentNullException>(() => new DomainEventDispatcher(null!));
+        Assert.Throws<ArgumentNullException>(() => dispatcher.Dispatch(null!));
+    }
+
+    [Fact]
+    public async Task Interceptor_without_dispatcher_leaves_events_pending()
+    {
+        using var host = TestHost.Build(b => b.WithInterceptor<DomainEventInterceptor>());
+        var interceptorContext = host.Db;
+        var order = new Order { Number = "N" };
+        order.Place();
+
+        interceptorContext.Orders.Add(order);
+        await interceptorContext.SaveChangesAsync(Ct);
+        interceptorContext.SaveChanges();
+
+        Assert.Single(order.DomainEvents);
+    }
+
+    [Fact]
+    public void Domain_event_time_is_normalized_to_utc_and_matches_the_event_id()
+    {
+        var utc = new DateTime(2031, 5, 6, 7, 8, 9, DateTimeKind.Utc);
+        var unspecified = DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
+        var local = utc.ToLocalTime();
+
+        foreach (var input in new[] { utc, unspecified, local })
+        {
+            var domainEvent = new FixedTimeEvent(input);
+            Assert.Equal(utc, domainEvent.OccurredOn);
+            Assert.Equal(DateTimeKind.Utc, domainEvent.OccurredOn.Kind);
+            Assert.Equal(7, domainEvent.EventId.Version);
+            Assert.Equal(new DateTimeOffset(utc).ToUnixTimeMilliseconds(), IdGeneration.IdGenerationTests.V7Millis(domainEvent.EventId));
+        }
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new FixedTimeEvent(new DateTime(1969, 12, 31, 0, 0, 0, DateTimeKind.Utc)));
+        Assert.Equal(DateTimeKind.Utc, new ShipmentPinged().OccurredOn.Kind);
+        Assert.NotEqual(new ShipmentPinged().EventId, new ShipmentPinged().EventId);
+    }
+
+    [Fact]
+    public async Task DomainUnitOfWork_dispatches_registered_aggregate_events_once()
+    {
+        using var host = TestHost.Build(b =>
+        {
+            b.WithDomainEvents().UsingDefaultDispatcher().WithHandler<OrderPlaced, OrderPlacedHandler>().Complete();
+            b.WithDomainDrivenDesign().WithRepository<Order, Guid>().Complete();
+        });
+        var unitOfWork = (FS.EntityFramework.Library.Infrastructure.DomainUnitOfWork)host.Services.GetRequiredService<IDomainUnitOfWork>();
+        var order = new Order { Number = "D-1" };
+        order.Place();
+        await host.Services.GetRequiredService<IDomainRepository<Order, Guid>>().AddAsync(order, Ct);
+
+        unitOfWork.RegisterAggregate(order);
+        unitOfWork.RegisterAggregate(order);
+        await unitOfWork.SaveChangesAsync(Ct);
+
+        // Regression: the interceptor already dispatched the events during the save; the unit of work dispatched
+        // the copies it had collected before the save a second time.
+        Assert.Equal(["placed:D-1"], host.Events.Entries);
+        Assert.Empty(order.DomainEvents);
+    }
+
+    [Fact]
+    public async Task DomainUnitOfWork_without_the_interceptor_dispatches_after_saving()
+    {
+        using var host = TestHost.Build(b => b.WithDomainDrivenDesign().Complete(), s => s
+            .AddScoped<IDomainEventDispatcher, DomainEventDispatcher>()
+            .AddScoped<IDomainEventHandler<OrderPlaced>, OrderPlacedHandler>());
+        var unitOfWork = (FS.EntityFramework.Library.Infrastructure.DomainUnitOfWork)host.Services.GetRequiredService<IDomainUnitOfWork>();
+        var order = new Order { Number = "D-2" };
+        order.Place();
+        var withoutEvents = new Order { Number = "D-3" };
+        host.Db.Orders.AddRange(order, withoutEvents);
+
+        unitOfWork.RegisterAggregate(order);
+        unitOfWork.RegisterAggregate(withoutEvents);
+        Assert.Equal(2, await unitOfWork.SaveChangesAsync(Ct));
+
+        Assert.Equal(["placed:D-2"], host.Events.Entries);
+        Assert.Empty(order.DomainEvents);
+        Assert.Equal(0, await unitOfWork.SaveChangesAsync(Ct));
+        Assert.Single(host.Events.Entries);
+    }
+
+    [Fact]
+    public async Task DomainUnitOfWork_passes_transactions_through_and_disposes_once()
+    {
+        using var host = TestHost.Build(b => b.WithDomainDrivenDesign().Complete());
+        var unitOfWork = host.Services.GetRequiredService<IDomainUnitOfWork>();
+
+        await unitOfWork.BeginTransactionAsync(Ct);
+        host.Db.Orders.Add(new Order { Number = "T-1" });
+        await unitOfWork.SaveChangesAsync(Ct);
+        await unitOfWork.RollbackTransactionAsync(Ct);
+        await unitOfWork.BeginTransactionAsync(Ct);
+        host.Db.Orders.Add(new Order { Number = "T-2" });
+        await unitOfWork.SaveChangesAsync(Ct);
+        await unitOfWork.CommitTransactionAsync(Ct);
+
+        Assert.Equal(["T-2"], await host.FreshContext().Orders.Select(o => o.Number).ToListAsync(Ct));
+        unitOfWork.Dispose();
+        unitOfWork.Dispose();
+    }
+}
+
+public sealed class AuditTrailRecorded : DomainEvent;
+
+[DomainEventHandler(ServiceLifetime = ServiceLifetime.Transient, Order = 1)]
+public sealed class AttributedTrailHandler : IDomainEventHandler<AuditTrailRecorded>
+{
+    public Task Handle(AuditTrailRecorded domainEvent, CancellationToken cancellationToken = default) => Task.CompletedTask;
+}
+
+[DomainEventHandler(IsEnabled = false)]
+public sealed class DisabledTrailHandler : IDomainEventHandler<AuditTrailRecorded>
+{
+    public Task Handle(AuditTrailRecorded domainEvent, CancellationToken cancellationToken = default) => Task.CompletedTask;
+}
+
+/// <summary>Not a handler itself: wraps whatever handler the decorated registration resolves.</summary>
+public sealed class HandlerDecorator(object inner)
+{
+    public object Inner { get; } = inner;
+}
