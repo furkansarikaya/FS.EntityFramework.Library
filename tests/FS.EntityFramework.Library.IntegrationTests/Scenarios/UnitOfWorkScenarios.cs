@@ -2,6 +2,8 @@ using System.Transactions;
 using FS.EntityFramework.Library.Extensions;
 using FS.EntityFramework.Library.FluentConfiguration;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace FS.EntityFramework.Library.IntegrationTests.Scenarios;
 
@@ -62,6 +64,29 @@ public abstract class UnitOfWorkScenarios(DatabaseServer server) : ProviderTest(
         Assert.Equal("business failure", failure.Message);
 
         AssertIds([1], await host.FreshContext().LogEntries.Select(l => l.Id).ToListAsync(Ct));
+    }
+
+    [Fact]
+    public async Task ExecuteInTransaction_works_with_a_retrying_execution_strategy_and_retries_the_operation()
+    {
+        // Regression: a retrying strategy (EnableRetryOnFailure) refused the transaction that ExecuteInTransactionAsync
+        // began. The strategy here retries a test exception without waiting; provider-agnostic (ReplaceService).
+        var host = Host(services: s => s.ConfigureDbContext<IntegrationDbContext>((_, o) =>
+            o.ReplaceService<IExecutionStrategyFactory, ProbeRetryingStrategyFactory>()));
+        var uow = host.UnitOfWork;
+        var attempts = 0;
+
+        var id = await uow.ExecuteInTransactionAsync(async token =>
+        {
+            attempts++;
+            await uow.GetRepository<LogEntry, int>().AddAsync(new LogEntry { Id = attempts, Level = "retry" }, saveChanges: true, token);
+            if (attempts == 1)
+                throw new ProbeTransientException(); // rolled back on the server, then the operation runs again
+            return attempts;
+        }, Ct);
+
+        Assert.Equal(2, id);
+        AssertIds([2], await host.FreshContext().LogEntries.Select(l => l.Id).ToListAsync(Ct));
     }
 
     [Fact]
@@ -178,3 +203,19 @@ public sealed class PostgresUnitOfWorkTests(DatabaseServers servers) : UnitOfWor
 
 public sealed class SqlServerUnitOfWorkTests(DatabaseServers servers) : UnitOfWorkScenarios(servers.SqlServer);
 
+public sealed class ProbeTransientException() : Exception("transient");
+
+/// <summary>Retries <see cref="ProbeTransientException"/> up to three times, without waiting.</summary>
+public sealed class ProbeRetryingStrategy(ExecutionStrategyDependencies dependencies)
+    : ExecutionStrategy(dependencies, maxRetryCount: 3, maxRetryDelay: TimeSpan.Zero)
+{
+    protected override bool ShouldRetryOn(Exception exception) => exception is ProbeTransientException;
+
+    protected override TimeSpan? GetNextDelay(Exception lastException) =>
+        ExceptionsEncountered.Count <= MaxRetryCount ? TimeSpan.Zero : null;
+}
+
+public sealed class ProbeRetryingStrategyFactory(ExecutionStrategyDependencies dependencies) : IExecutionStrategyFactory
+{
+    public IExecutionStrategy Create() => new ProbeRetryingStrategy(dependencies);
+}

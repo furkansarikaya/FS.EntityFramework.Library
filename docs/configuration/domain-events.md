@@ -96,7 +96,12 @@ is added by `Build()`, so keep a `WithDomainEvents()` chain or add `DomainEventI
 Registration rules, for every method above:
 
 - A handler already registered for an event is not registered again (it would run twice): `WithHandler<,>()` plus
-  assembly discovery, or two modules registering the same handler, give one registration.
+  assembly discovery, or two modules registering the same handler, give one registration. The first registration
+  wins, with its lifetime (a later `WithCustomHandlerDiscovery(..., ServiceLifetime.Transient)` does not change the
+  lifetime of a handler already registered as scoped). Only registrations by implementation type (and the library's
+  decorated ones) are recognized: a handler you registered with your own factory
+  (`AddScoped<IDomainEventHandler<E>>(sp => new MyHandler(...))`) is registered again by discovery; exclude it with
+  `WithCustomHandlerDiscovery`'s filter.
 - An open generic handler whose type parameter is the event (`LoggingHandler<T> : IDomainEventHandler<T>`, also
   post-save) is registered as an open generic and runs for every event its constraints allow. Other open generic shapes
   (`Handler<T, U>`, `Handler<T> : IDomainEventHandler<Wrapper<T>>`) are skipped.
@@ -154,7 +159,7 @@ event are skipped for that dispatch. To make failures abort the save, set `OnHan
 services.AddFSEntityFramework<AppDbContext>()
     .WithDomainEvents(options =>
     {
-        options.RunHandlersInParallel = false;                             // one handler after the other
+        options.RunHandlersInParallel = false;                             // the default: one handler after the other
         options.OnHandlerError = DomainEventHandlerErrorBehavior.Propagate; // a failing handler fails the save
         options.OrderHandlersByTypeName = true;                            // by full type name, not registration
         options.MaxDispatchPasses = 3;                                      // dispatch events raised by handlers
@@ -190,7 +195,8 @@ the previous one has finished. Inside a group the options above apply: parallel 
 or type-name order (`OrderHandlersByTypeName` sorts within a group only). With `OnHandlerError = Propagate` a failing
 group stops the later groups and fails the save; with `Isolate` the later groups run. The attribute is read from the
 type of the resolved handler however it was registered (`WithHandler<,>()` included; with
-`AddDomainEventHandlersWithDecorator` that is the decorator), and post-save handlers are grouped the same way. With
+`AddDomainEventHandlersWithDecorator` it is read from the decorated handler, not the decorator, and so is the type name
+for `OrderHandlersByTypeName`), and post-save handlers are grouped the same way. With
 equal or no `Order` values the dispatch is unchanged.
 
 ```csharp

@@ -34,7 +34,12 @@ public sealed class ProductService(IUnitOfWork uow)
 | `ExecuteInTransactionAsync(Func<CancellationToken, Task>, ct)`, `ExecuteInTransactionAsync<T>(Func<CancellationToken, Task<T>>, ct)` | begin, run, save and commit, passing `ct` to the operation, the begin and the commit; roll back and rethrow on failure (the real commit error surfaces; the rollback is not canceled) |
 | `HasChanges`, `DetachAllEntities()`, `Entry(entity)` | change tracker helpers |
 
-`ExecuteInTransactionAsync(Func<Task<T>>)` (no token, `T : IEquatable<T>`) is obsolete. `CommitTransactionAsync()` saves pending changes before committing and rolls back if that fails (also when it is
+`ExecuteInTransactionAsync` runs through the context's execution strategy, so it works with a retrying strategy
+(`EnableRetryOnFailure()`). On a transient failure such a strategy rolls back and runs the whole operation again, after
+`ChangeTracker.Clear()`: load or create the entities the operation changes inside it and do not rely on entities
+tracked before the call (with the default strategy it runs once and nothing is cleared). A nested call throws
+`InvalidOperationException` and leaves the outer transaction alone. `ExecuteInTransactionAsync(Func<Task<T>>)` (no
+token, `T : IEquatable<T>`) is obsolete. `CommitTransactionAsync()` saves pending changes before committing and rolls back if that fails (also when it is
 canceled; the rollback itself is not canceled). Errors swallowed while a unit of work is disposed (a failed rollback)
 are logged through `ILogger<UnitOfWork>`; when the rollback after a failed commit fails too, it is logged and the
 commit's exception is rethrown. A custom `IUnitOfWork` implementation that does not override the token overloads

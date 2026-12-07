@@ -235,11 +235,13 @@ repository operations go through `RepositoryOperationObserver` (metrics + activi
 the interface (also decorated: the decorator factory's target is recognized). Open generic handlers over their event
 type are registered as open generics, other open shapes skipped; decorators (constructor takes the interface they
 implement) are never scanned as handlers. `AddDomainEventHandlersWithDecorator` closes open decorators per event
-(constraint violation → undecorated), validates at registration, nests a second decorator.
+(constraint violation → undecorated), validates at registration, nests a second decorator; each decorator instance is
+bound to its handler type (`DecoratedHandlerTypes`, CWT) so Order/type-name order come from the decorated handler.
 
 **Ownership.** Each context has `IUnitOfWork<TContext>` (`UnitOfWork<TContext>`); the first configured context's is
-also the untyped `IUnitOfWork` (same instance) and `DbContext` (`TryAdd`), which domain repositories/`IDomainUnitOfWork`
-use. `UnitOfWork`/`DomainUnitOfWork.Dispose` never dispose the DI-owned context, `IUnitOfWork` or DI-resolved
+also the untyped `IUnitOfWork` (same instance) and `DbContext` (`TryAdd`); domain repositories take the context of their
+`IUnitOfWork` (`UnitOfWork.Context`), never a separately resolved `DbContext`. `ExecuteInTransactionAsync` runs through
+`Database.CreateExecutionStrategy()` (retries clear the tracker first). `UnitOfWork`/`DomainUnitOfWork.Dispose` never dispose the DI-owned context, `IUnitOfWork` or DI-resolved
 repositories; an open transaction is rolled back.
 
 ## Rules

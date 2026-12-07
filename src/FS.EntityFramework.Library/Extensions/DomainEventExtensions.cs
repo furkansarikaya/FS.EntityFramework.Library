@@ -419,8 +419,13 @@ public static class DomainEventExtensions
         public bool Contains(Type type) => decoratorType == type || inner?.Contains(type) == true;
 
         /// <summary>Creates the decorated handler.</summary>
-        public object Create(IServiceProvider provider) =>
-            ActivatorUtilities.CreateInstance(provider, decoratorType,
+        public object Create(IServiceProvider provider)
+        {
+            var decorator = ActivatorUtilities.CreateInstance(provider, decoratorType,
                 inner?.Create(provider) ?? provider.GetRequiredService(HandlerType));
+            // The dispatcher reads [DomainEventHandler(Order)] and the type-name order from the decorated handler
+            DecoratedHandlerTypes.Bind(decorator, HandlerType);
+            return decorator;
+        }
     }
 }

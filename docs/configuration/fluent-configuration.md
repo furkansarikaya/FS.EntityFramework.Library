@@ -48,8 +48,9 @@ services.AddFSEntityFramework<ReportingDbContext>().Build();
 public sealed class Exporter(IUnitOfWork sales, IUnitOfWork<ReportingDbContext> reporting) { /* ... */ }
 ```
 
-Domain repositories (`IDomainRepository<,>`) and `IDomainUnitOfWork` resolve the untyped `IUnitOfWork` and `DbContext`,
-so they work on the default context. Interceptors, audit, soft delete and the other features apply to each context as
+Domain repositories (`IDomainRepository<,>`) and `IDomainUnitOfWork` resolve the untyped `IUnitOfWork` and work on its
+context, the default one; a domain repository always takes the context of its unit of work, even when you register
+`DbContext` for another context. Interceptors, audit, soft delete and the other features apply to each context as
 its own chain configures them; container-wide registrations (for example `TimeProvider`, `FilterOptions`, domain event
 handlers and their dispatch options) are shared.
 

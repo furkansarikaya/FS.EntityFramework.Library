@@ -195,6 +195,23 @@ public sealed class HandlerRegistrationTests
     }
 
     [Fact]
+    public async Task Decorated_handlers_keep_their_order_groups_and_type_name_order()
+    {
+        // Regression: the dispatcher read [DomainEventHandler(Order)] and the type name from the decorator, so every
+        // decorated handler fell into group 0 and type-name order compared identical decorator names
+        using var host = TestHost.Build(b => b.WithDomainEvents(o => o.OrderHandlersByTypeName = true).UsingDefaultDispatcher().Complete(),
+            s => s.AddDomainEventHandlersWithDecorator(typeof(HandlerRegistrationTests).Assembly, typeof(RecordingDecorator<>)));
+        var handlers = host.Services.GetServices<IDomainEventHandler<DecoratedOrderProbe>>().ToArray();
+        Assert.All(handlers, h => Assert.IsType<RecordingDecorator<DecoratedOrderProbe>>(h));
+
+        await host.Services.GetRequiredService<IDomainEventDispatcher>().DispatchAsync(new DecoratedOrderProbe(), Ct);
+
+        // Late (Order 5) after the group 0 handlers, which run by type name: Aaa before Zzz (declared, so registered, first)
+        Assert.Equal(["probe:Aaa", "probe:Zzz", "probe:Late"],
+            host.Events.Entries.Where(e => e.StartsWith("probe:", StringComparison.Ordinal)).ToArray());
+    }
+
+    [Fact]
     public void A_partially_closed_generic_decorator_is_rejected()
     {
         var open = typeof(TwoParameterDecorator<,>);
@@ -229,6 +246,36 @@ public sealed class HandlerRegistrationTests
         Assert.IsType<ConstrainedDecorator<DecoratedProbe>>(
             Assert.Single(scope.ServiceProvider.GetServices<IDomainEventHandler<DecoratedProbe>>()));
         Assert.IsType<UndecoratedProbeHandler>(Assert.Single(scope.ServiceProvider.GetServices<IDomainEventHandler<UndecoratedProbe>>()));
+    }
+}
+
+public sealed class DecoratedOrderProbe() : DomainEvent(TestHost.Start.UtcDateTime);
+
+[DomainEventHandler(Order = 5)]
+public sealed class LateDecoratedProbeHandler(EventLog log) : IDomainEventHandler<DecoratedOrderProbe>
+{
+    public Task Handle(DecoratedOrderProbe domainEvent, CancellationToken cancellationToken = default)
+    {
+        log.Add("probe:Late");
+        return Task.CompletedTask;
+    }
+}
+
+public sealed class ZzzDecoratedProbeHandler(EventLog log) : IDomainEventHandler<DecoratedOrderProbe>
+{
+    public Task Handle(DecoratedOrderProbe domainEvent, CancellationToken cancellationToken = default)
+    {
+        log.Add("probe:Zzz");
+        return Task.CompletedTask;
+    }
+}
+
+public sealed class AaaDecoratedProbeHandler(EventLog log) : IDomainEventHandler<DecoratedOrderProbe>
+{
+    public Task Handle(DecoratedOrderProbe domainEvent, CancellationToken cancellationToken = default)
+    {
+        log.Add("probe:Aaa");
+        return Task.CompletedTask;
     }
 }
 

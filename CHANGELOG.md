@@ -26,6 +26,7 @@ Packages:
   context. The untyped `IUnitOfWork` is the same instance as the one of the first configured context; see
   [multiple contexts](docs/configuration/fluent-configuration.md#multiple-contexts). `AddFSEntityFramework<TContext>()`
   also registers `DbContext` (scoped, the first context; `TryAdd`), which domain repositories resolve.
+- `DomainRepository(IUnitOfWork)`: takes the context from the unit of work.
 - `IUnitOfWork.ExecuteInTransactionAsync(Func<CancellationToken, Task>, CancellationToken)` and
   `ExecuteInTransactionAsync<TResult>(Func<CancellationToken, Task<TResult>>, CancellationToken)` (any result type): the
   token goes to the operation, `BeginTransactionAsync` and `CommitTransactionAsync`; the rollback after a failure is not
@@ -317,7 +318,14 @@ Packages:
   although the convention and the docs leave integer keys to the database. Now: a temporary (store-generated) key is
   left alone; keys configured `ValueGeneratedNever()` are still filled. Migration: configure `ValueGeneratedNever()` on
   integer keys that should come from your generator.
-
+- **`ExecuteInTransactionAsync` clears the change tracker before a retried attempt.** It now runs through the context's
+  execution strategy (see Fixed); with a retrying strategy a transient failure runs the whole operation again after
+  `ChangeTracker.Clear()`. Migration: with a retrying strategy, load or create the entities the operation changes
+  inside it. Nothing changes with the default (non-retrying) strategy.
+- **`DomainRepository(IUnitOfWork, DbContext)` throws `ArgumentException`** when the context is not the context of the
+  library's `UnitOfWork`. Before: the repository read through the given context and wrote through the unit of work, so
+  a `DbContext` registration pointing at another context than the untyped `IUnitOfWork` mixed two contexts. Migration:
+  use the new `DomainRepository(IUnitOfWork)` constructor (or pass the unit of work's context).
 - **Target framework.** Before: `net10.0`, EF Core 10.0.5. Now: `net11.0` only, EF Core 11.0.0. Migration: move the
   project to .NET 11 and EF Core 11 (including your database provider package), or stay on 10.x.
 - **`UsingHttpContext()` moved to `FS.EntityFramework.Library.AspNetCore`.** Before: a member of
@@ -617,6 +625,14 @@ SQL Server) and covered by a regression test:
   applied to the handlers of every event, so those failed to resolve. An open generic decorator is now closed per event
   (events its constraints exclude stay undecorated), a closed one wraps only the interfaces it implements, and an
   unusable decorator throws `ArgumentException` at registration.
+- Handlers registered through `AddDomainEventHandlersWithDecorator` lost their `[DomainEventHandler(Order)]` group and
+  their `OrderHandlersByTypeName` position: the dispatcher read the decorator's type. It reads the decorated handler's.
+- Domain repositories (`AddDomainRepository`, `AddDomainRepositoriesFromAssembly`, `WithDomainDrivenDesign()`) took
+  their context from the registered `DbContext` and their unit of work from `IUnitOfWork`, which could be two different
+  contexts. They take the context of their unit of work now.
+- `IUnitOfWork.ExecuteInTransactionAsync` failed with a retrying execution strategy (`EnableRetryOnFailure()`): "does
+  not support user-initiated transactions". It runs through `Database.CreateExecutionStrategy()`; a transient failure
+  rolls back and runs the operation again (see Breaking changes).
 - A handler registered twice (two modules, or `WithHandler` plus assembly discovery) ran twice per event. Every handler
   registration method skips a handler already registered for the event.
 - `WithAttributeBasedDiscovery`/`AddAttributedDomainEventHandlers` ignored `[DomainEventHandler]` post-save handlers.

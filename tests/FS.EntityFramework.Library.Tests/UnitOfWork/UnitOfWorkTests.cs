@@ -467,6 +467,83 @@ public sealed class UnitOfWorkTests
         Assert.Null(host.Db.Database.CurrentTransaction);
     }
 
+    /// <summary>Retries <see cref="TransientProbeException"/> without waiting (the delay is zero).</summary>
+    private sealed class RetryingStrategy(Microsoft.EntityFrameworkCore.Storage.ExecutionStrategyDependencies dependencies)
+        : Microsoft.EntityFrameworkCore.Storage.ExecutionStrategy(dependencies, maxRetryCount: 3, maxRetryDelay: TimeSpan.Zero)
+    {
+        protected override bool ShouldRetryOn(Exception exception) => exception is TransientProbeException;
+        protected override TimeSpan? GetNextDelay(Exception lastException) =>
+            ExceptionsEncountered.Count <= MaxRetryCount ? TimeSpan.Zero : null;
+    }
+
+    private sealed class TransientProbeException() : Exception("transient");
+
+    private static (TestDbContext Db, FS.EntityFramework.Library.UnitOfWorks.UnitOfWork UnitOfWork, ServiceProvider Services)
+        RetryingUnitOfWork(Microsoft.Data.Sqlite.SqliteConnection connection)
+    {
+        var options = new DbContextOptionsBuilder<TestDbContext>()
+            .UseSqlite(connection, sqlite => sqlite.ExecutionStrategy(d => new RetryingStrategy(d))).Options;
+        var db = new TestDbContext(options);
+        db.Database.EnsureCreated();
+        var services = new ServiceCollection().BuildServiceProvider();
+        return (db, new FS.EntityFramework.Library.UnitOfWorks.UnitOfWork(db, services), services);
+    }
+
+    [Fact]
+    public async Task ExecuteInTransactionAsync_runs_through_a_retrying_execution_strategy_and_retries_the_whole_operation()
+    {
+        // Regression: a retrying strategy (EnableRetryOnFailure) refused the transaction ExecuteInTransactionAsync began
+        // ("does not support user-initiated transactions")
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection("DataSource=:memory:");
+        connection.Open();
+        var (db, uow, services) = RetryingUnitOfWork(connection);
+        await using var _ = db;
+        await using var __ = services;
+        var attempts = 0;
+
+        var name = await uow.ExecuteInTransactionAsync(async token =>
+        {
+            attempts++;
+            var product = new Product { Name = $"attempt-{attempts}" };
+            await uow.GetRepository<Product, int>().AddAsync(product, saveChanges: true, token);
+            if (attempts == 1)
+            {
+                db.Products.Add(new Product { Name = "pending" }); // tracked, not saved: cleared before the retry
+                throw new TransientProbeException(); // rolled back, then the whole operation runs again
+            }
+            Assert.DoesNotContain(db.ChangeTracker.Entries<Product>(), e => e.Entity.Name != product.Name);
+            return product.Name;
+        }, Ct);
+
+        Assert.Equal(2, attempts);
+        Assert.Equal("attempt-2", name);
+        Assert.Null(db.Database.CurrentTransaction);
+        // Only the second attempt is committed; the first attempt's row was rolled back
+        Assert.Equal(["attempt-2"], await db.Products.AsNoTracking().Select(p => p.Name).ToListAsync(Ct));
+
+        await uow.ExecuteInTransactionAsync(_ => Task.CompletedTask, Ct); // no transient failure: one run, no error
+#pragma warning disable CS0618 // the obsolete overload goes through the strategy too
+        Assert.Equal(3, await uow.ExecuteInTransactionAsync(() => Task.FromResult(3)));
+#pragma warning restore CS0618
+    }
+
+    [Fact]
+    public async Task A_rejected_nested_ExecuteInTransactionAsync_leaves_the_outer_transaction_alone()
+    {
+        using var host = TestHost.Build();
+        var uow = host.UnitOfWork;
+
+        await uow.ExecuteInTransactionAsync(async token =>
+        {
+            await uow.GetRepository<Product, int>().AddAsync(new Product { Name = "outer" }, saveChanges: true, token);
+            var nested = await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteInTransactionAsync(_ => Task.CompletedTask, token));
+            Assert.Equal("A transaction is already in progress", nested.Message);
+            Assert.NotNull(host.Db.Database.CurrentTransaction); // the outer transaction is still open
+        }, Ct);
+
+        Assert.Equal(["outer"], await host.FreshContext().Products.Select(p => p.Name).ToListAsync(Ct));
+    }
+
     [Fact]
     public async Task Default_ExecuteInTransactionAsync_of_a_custom_unit_of_work_passes_the_token_and_rolls_back()
     {

@@ -46,13 +46,20 @@ public static class DomainServicesExtensions
             serviceProvider =>
             {
                 var unitOfWork = serviceProvider.GetRequiredService<UnitOfWorks.IUnitOfWork>();
-                var context = serviceProvider.GetRequiredService<DbContext>();
-                return new Infrastructure.DomainRepository<TAggregate, TKey>(unitOfWork, context);
+                return new Infrastructure.DomainRepository<TAggregate, TKey>(unitOfWork, ContextOf(unitOfWork, serviceProvider));
             },
             serviceLifetime));
 
         return services;
     }
+
+    /// <summary>
+    /// The context of <paramref name="unitOfWork"/> (the library's <see cref="UnitOfWorks.UnitOfWork"/>), so a domain
+    /// repository always works on the context of its unit of work; the registered <see cref="DbContext"/> only for a
+    /// custom <see cref="UnitOfWorks.IUnitOfWork"/>.
+    /// </summary>
+    private static DbContext ContextOf(UnitOfWorks.IUnitOfWork unitOfWork, IServiceProvider serviceProvider) =>
+        unitOfWork is UnitOfWorks.UnitOfWork own ? own.Context : serviceProvider.GetRequiredService<DbContext>();
 
     /// <summary>
     /// Registers a custom domain repository implementation
@@ -111,8 +118,7 @@ public static class DomainServicesExtensions
                 serviceProvider =>
                 {
                     var unitOfWork = serviceProvider.GetRequiredService<UnitOfWorks.IUnitOfWork>();
-                    var context = serviceProvider.GetRequiredService<DbContext>();
-                    return Activator.CreateInstance(repositoryImplementationType, unitOfWork, context)!;
+                    return Activator.CreateInstance(repositoryImplementationType, unitOfWork, ContextOf(unitOfWork, serviceProvider))!;
                 },
                 serviceLifetime));
         }

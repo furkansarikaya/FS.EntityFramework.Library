@@ -149,7 +149,7 @@ public class DomainEventDispatcher : IDomainEventDispatcher
         var grouped = false;
         for (var i = 0; i < handlers.Count; i++)
         {
-            orders[i] = HandlerOrders.GetValue(handlers[i].GetType(), static type =>
+            orders[i] = HandlerOrders.GetValue(DecoratedHandlerTypes.Of(handlers[i]), static type =>
                 new StrongBox<int>(type.GetCustomAttribute<DomainEventHandlerAttribute>(inherit: true)?.Order ?? 0)).Value;
             grouped |= orders[i] != orders[0];
         }
@@ -183,7 +183,7 @@ public class DomainEventDispatcher : IDomainEventDispatcher
         Activity? activity, bool isolate, CancellationToken cancellationToken)
     {
         if (_options.OrderHandlersByTypeName)
-            handlers.Sort(static (x, y) => string.CompareOrdinal(x.GetType().FullName, y.GetType().FullName));
+            handlers.Sort(static (x, y) => string.CompareOrdinal(DecoratedHandlerTypes.Of(x).FullName, DecoratedHandlerTypes.Of(y).FullName));
 
         List<Task>? running = null;
         ExceptionDispatchInfo? failure = null;

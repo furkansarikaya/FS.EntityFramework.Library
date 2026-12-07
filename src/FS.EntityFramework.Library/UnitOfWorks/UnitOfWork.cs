@@ -48,6 +48,12 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     private readonly bool _tracingEnabled = serviceProvider.GetService<TracingEnabled>() != null;
 
     /// <summary>
+    /// The context this unit of work works on: domain repositories take theirs from here, so a repository and its unit
+    /// of work can never be bound to different contexts.
+    /// </summary>
+    internal DbContext Context => context;
+
+    /// <summary>
     /// Thread-safe repository cache with proper lifecycle management.
     /// Uses weak references to prevent memory leaks and supports safe disposal.
     /// </summary>
@@ -352,9 +358,34 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Runs through the context's execution strategy (<c>Database.CreateExecutionStrategy()</c>), so it also works with a
+    /// retrying strategy (for example <c>EnableRetryOnFailure()</c>), which refuses transactions begun outside it. On a
+    /// transient failure such a strategy rolls back and runs the whole operation again, in a new transaction. Before a
+    /// repeated attempt the change tracker is cleared (<c>ChangeTracker.Clear()</c>): what the failed attempt saved was
+    /// rolled back in the database but would still be tracked as saved. So the operation must be repeatable: load or
+    /// create the entities it changes inside it, and do not rely on entities tracked before the call. Post-save domain
+    /// events held for the failed transaction are discarded. With the default (non-retrying) strategy the operation runs
+    /// once and nothing is cleared.
+    /// </remarks>
     public async Task<TResult> ExecuteInTransactionAsync<TResult>(Func<CancellationToken, Task<TResult>> operation, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(operation);
+        var strategy = context.Database.CreateExecutionStrategy();
+        var attempt = 0;
+        return await strategy.ExecuteAsync(operation, async (op, token) =>
+        {
+            // A repeated attempt (retrying strategy): the entries of the failed one were rolled back in the database
+            if (++attempt > 1)
+                context.ChangeTracker.Clear();
+            return await RunInTransactionAsync(op, token);
+        }, cancellationToken);
+    }
+
+    /// <summary>One attempt of <see cref="ExecuteInTransactionAsync{TResult}(Func{CancellationToken, Task{TResult}}, CancellationToken)"/>.</summary>
+    private async Task<TResult> RunInTransactionAsync<TResult>(Func<CancellationToken, Task<TResult>> operation, CancellationToken cancellationToken)
+    {
+        // Outside the try: a nested call fails here and must not roll back the outer transaction
         await BeginTransactionAsync(cancellationToken);
         try
         {

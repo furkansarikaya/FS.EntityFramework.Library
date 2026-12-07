@@ -26,12 +26,36 @@ public class DomainRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity
     private readonly RepositoryOperationObserver _observer;
 
     /// <summary>
+    /// Initializes a new instance of the DomainRepository class over the context of <paramref name="unitOfWork"/>.
+    /// </summary>
+    /// <param name="unitOfWork">The unit of work: the library's <see cref="UnitOfWork"/>.</param>
+    /// <exception cref="ArgumentException"><paramref name="unitOfWork"/> is not a <see cref="UnitOfWork"/>, whose context
+    /// is known; use the constructor that takes the context.</exception>
+    public DomainRepository(IUnitOfWork unitOfWork)
+        : this(unitOfWork, (unitOfWork as UnitOfWork)?.Context ?? throw new ArgumentException(
+            $"The context of a '{unitOfWork?.GetType().Name}' is not known; pass it to DomainRepository(IUnitOfWork, DbContext).",
+            nameof(unitOfWork)))
+    {
+    }
+
+    /// <summary>
     /// Initializes a new instance of the DomainRepository class
     /// </summary>
     /// <param name="unitOfWork">The unit of work</param>
-    /// <param name="context">The DbContext instance</param>
+    /// <param name="context">The DbContext instance; with the library's <see cref="UnitOfWork"/> it must be the context of
+    /// that unit of work</param>
+    /// <exception cref="ArgumentException"><paramref name="context"/> is not the context of the library's
+    /// <see cref="UnitOfWork"/> <paramref name="unitOfWork"/>: reads would go to one context and writes to another.</exception>
     public DomainRepository(IUnitOfWork unitOfWork, DbContext context)
     {
+        ArgumentNullException.ThrowIfNull(unitOfWork);
+        ArgumentNullException.ThrowIfNull(context);
+        if (unitOfWork is UnitOfWork own && !ReferenceEquals(own.Context, context))
+            throw new ArgumentException(
+                $"The context '{context.GetType().Name}' is not the context of the unit of work ('{own.Context.GetType().Name}'): " +
+                "a domain repository reads through the context and writes through the unit of work, so both must be the same. " +
+                "With several contexts the untyped IUnitOfWork belongs to the first configured context; register DbContext for it " +
+                "or use DomainRepository(IUnitOfWork).", nameof(context));
         _unitOfWork = unitOfWork;
         _context = context;
         _efRepository = _unitOfWork.GetRepository<TAggregate, TKey>();

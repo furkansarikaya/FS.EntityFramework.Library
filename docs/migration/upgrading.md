@@ -393,7 +393,10 @@ services.AddFSEntityFramework<ReportingDbContext>().Build();
 public sealed class ReportService(IUnitOfWork<ReportingDbContext> reporting, IUnitOfWork sales) { ... }
 ```
 
-Domain repositories and `IDomainUnitOfWork` resolve the untyped registrations, so they use the first context. What to
+Domain repositories and `IDomainUnitOfWork` resolve the untyped `IUnitOfWork`, so they use the first context; a domain
+repository takes the context of its unit of work (in 10.x it took the registered `DbContext`, which could be another
+context). `new DomainRepository(unitOfWork, context)` throws `ArgumentException` when `context` is not the unit of
+work's; use `new DomainRepository(unitOfWork)`. What to
 do: inject `IUnitOfWork<TContext>` where a service needs another context, or configure the default context first. A
 `DbContext` registration of your own still wins when it comes after `AddFSEntityFramework`.
 
@@ -769,6 +772,10 @@ Behavior changes in the same area:
 - `DomainRepository` search boxes value-type properties and lowercases with `ToLowerInvariant` (culture-independent).
 - `BaseRepository` include and paged queries honor `disableTracking: false`.
 - `UnitOfWork.ExecuteInTransactionAsync` surfaces the real commit failure.
+- `ExecuteInTransactionAsync` runs through the context's execution strategy, so it now works with
+  `EnableRetryOnFailure()` (10.x threw "does not support user-initiated transactions"). A transient failure rolls back
+  and runs the whole operation again after `ChangeTracker.Clear()`: make the operation repeatable (load or create what it
+  changes inside it).
 - `IUnitOfWork.ExecuteInTransactionAsync(Func<Task<TKey>>)` is obsolete (CS0618). Use
   `ExecuteInTransactionAsync(async ct => ..., cancellationToken)` (or the overload without a result): the token reaches
   the operation, `BeginTransactionAsync` and `CommitTransactionAsync`, and any result type is accepted (the old overload

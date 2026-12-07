@@ -1,3 +1,4 @@
+using FS.EntityFramework.Library.Infrastructure;
 using FS.EntityFramework.Library.Extensions;
 using FS.EntityFramework.Library.FluentConfiguration;
 using FS.EntityFramework.Library.GuidV7.Extensions;
@@ -79,6 +80,41 @@ public sealed class ContextRegistrationTests : IDisposable
         await sp.GetRequiredService<IUnitOfWork<FsTestDbContext>>().GetRepository<TenantNote, int>()
             .AddAsync(new TenantNote { Text = "n" }, saveChanges: true, Ct);
         Assert.Equal(1, await second.Notes.CountAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Domain_repositories_take_the_context_of_their_unit_of_work_not_the_registered_DbContext()
+    {
+        // Regression: the repository read through the registered DbContext and wrote through IUnitOfWork; with
+        // DbContext pointed at another context the two halves worked on different contexts
+        using var otherConnection = new SqliteConnection("DataSource=:memory:");
+        otherConnection.Open();
+        var services = Services();
+        services.AddDbContext<TestDbContext>(o => o.UseSqlite(_connection));
+        services.AddDbContext<FsTestDbContext>(o => o.UseSqlite(otherConnection));
+        services.AddFSEntityFramework<TestDbContext>().Build();
+        services.AddFSEntityFramework<FsTestDbContext>().Build();
+        services.AddScoped<DbContext>(sp => sp.GetRequiredService<FsTestDbContext>()); // the application's own choice
+        services.AddDomainRepositoriesFromAssembly(typeof(Order).Assembly);         // Order: the scanning path
+        services.AddDomainServices().AddDomainRepository<Warehouse, long>();      // Warehouse: the explicit path (last wins)
+        await using var provider = services.BuildServiceProvider(Strict);
+        await using var scope = provider.CreateAsyncScope();
+        var sp = scope.ServiceProvider;
+        var first = sp.GetRequiredService<TestDbContext>();
+        await first.Database.EnsureCreatedAsync(Ct);
+
+        var warehouses = sp.GetRequiredService<FS.EntityFramework.Library.Domain.IDomainRepository<Warehouse, long>>();
+        await warehouses.AddAsync(new Warehouse { Code = "W" }, Ct);
+        await sp.GetRequiredService<FS.EntityFramework.Library.Domain.IDomainUnitOfWork>().SaveChangesAsync(Ct);
+
+        Assert.Equal(1, await warehouses.CountAsync(new TestSpec<Warehouse>(w => w.Code == "W"), Ct)); // read: same context
+        Assert.Equal(0, await sp.GetRequiredService<FS.EntityFramework.Library.Domain.IDomainRepository<Order, Guid>>()
+            .CountAsync(new TestSpec<Order>(), Ct)); // scanned repositories bind the same way (FsTestDbContext has no orders)
+
+        // Built by hand with a context that is not the unit of work's: refused; without one: the unit of work's
+        var unitOfWork = sp.GetRequiredService<IUnitOfWork>();
+        Assert.Throws<ArgumentException>(() => new DomainRepository<Warehouse, long>(unitOfWork, sp.GetRequiredService<FsTestDbContext>()));
+        Assert.Equal(1, await new DomainRepository<Warehouse, long>(unitOfWork).CountAsync(new TestSpec<Warehouse>(), Ct));
     }
 
     [Fact]
