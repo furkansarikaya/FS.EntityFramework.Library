@@ -75,7 +75,7 @@ internal sealed class DomainValidationStep(IServiceProvider services) : ISaveCha
     /// The entries to validate, as a list (a validator may query, and so track entities, while the loop runs), each
     /// entity once: every Added or Modified entry, then the entries whose aggregate a change belongs to: the top owner
     /// of a changed owned entry, and the tracked <see cref="IAggregateRoot"/> principals a changed (also deleted)
-    /// non-root entity references through its foreign keys, followed through non-root principals up to the root.
+    /// non-root entity belongs to (foreign keys whose principal navigates to it), up to the root.
     /// </summary>
     private static List<EntityEntry> Candidates(DbContext context)
     {
@@ -143,9 +143,10 @@ internal sealed class DomainValidationStep(IServiceProvider services) : ISaveCha
         public OwnerIndex Owners => _owners ??= new OwnerIndex(entries);
 
         /// <summary>
-        /// The tracked <see cref="IAggregateRoot"/> entries <paramref name="dependent"/> references through its foreign
-        /// keys (original values too, so a deleted or moved entity still finds its root), followed through non-root
-        /// principals. Each entity is visited once (no endless walk over cycles).
+        /// The tracked <see cref="IAggregateRoot"/> entries whose aggregate <paramref name="dependent"/> belongs to:
+        /// the principals of its foreign keys that have a navigation to it (original values too, so a deleted or moved
+        /// entity still finds its root), followed through non-root principals. Each entity is visited once (no endless
+        /// walk over cycles).
         /// </summary>
         public List<EntityEntry> RootsOf(EntityEntry dependent)
         {
@@ -158,7 +159,10 @@ internal sealed class DomainValidationStep(IServiceProvider services) : ISaveCha
                 var current = pending.Pop();
                 foreach (var foreignKey in current.Metadata.GetForeignKeys())
                 {
-                    if (foreignKey.IsOwnership)
+                    // Only relationships the principal navigates to (Order.Lines): a plain reference to another
+                    // aggregate (OrderLine.ProductId) or a many-to-many join row does not make its principal's
+                    // aggregate changed
+                    if (foreignKey.IsOwnership || foreignKey.PrincipalToDependent == null)
                         continue;
                     foreach (var principal in Principals(current, foreignKey))
                     {

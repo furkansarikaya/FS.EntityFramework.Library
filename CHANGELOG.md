@@ -127,7 +127,8 @@ Packages:
   Failures are isolated. See [Domain events](docs/configuration/domain-events.md#post-save-handlers).
 - **Domain validation** (`WithDomainDrivenDesign().WithDomainValidation()` or `services.AddDomainValidation()`; both
   did nothing in 10.x). Every save checks the Added and Modified entities (owned ones included), the owner of every
-  changed owned entity and the tracked aggregate root of every added, changed or removed child, that implement
+  changed owned entity and the tracked aggregate root of every added, changed or removed child (through the
+  root's navigation to it; references to other aggregates and many-to-many links are not followed), that implement
   `IValidatableEntity` (`GetInvariants()`) or have an `IDomainValidator<TEntity>` registered for their CLR type or a
   base class (resolved from the context's scope; `ValidateAsync` for `SaveChangesAsync()`, `Validate` for
   `SaveChanges()`), and throws `DomainValidationException` (a `BusinessRuleValidationException` with all

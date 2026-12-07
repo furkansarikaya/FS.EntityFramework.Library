@@ -217,7 +217,8 @@ failures always isolated.
 **Domain validation (`Interceptors/DomainValidationStep.cs`).** Opt-in `WithDomainValidation()`/`AddDomainValidation()`
 (marker `DomainValidationEnabled`, read by the bridge per save). Added/Modified entries (owned included), plus the
 top owner of changed owned entries (`OwnerIndex`) and the tracked `IAggregateRoot` principals of changed/deleted
-non-root entities (FK current + original values, through non-root principals, visited set); never Deleted, being
+non-root entities (FKs with `PrincipalToDependent` only, current + original values, through non-root principals,
+visited set); never Deleted, being
 soft-deleted in this save (original `IsDeleted` false), `AuditTrailEntry`, `OutboxMessage`; the trail fix-up save runs
 only the trail. Validators resolved once per service type per save:
 `IValidatableEntity.GetInvariants()` then `IDomainValidator<T>` for the CLR type and its base classes (from the

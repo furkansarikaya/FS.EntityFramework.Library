@@ -13,6 +13,22 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace FS.EntityFramework.Library.Tests.Domain;
 
+/// <summary>
+/// Aggregate roots linked many-to-many (a join entity without navigations of its own). Outside the Infrastructure
+/// namespace: repository scanning tests count the aggregate roots there.
+/// </summary>
+public class DvTagged : AggregateRoot<int>
+{
+    public string Name { get; set; } = string.Empty;
+    public List<DvLabel> Labels { get; set; } = [];
+}
+
+public class DvLabel : AggregateRoot<int>
+{
+    public string Name { get; set; } = string.Empty;
+    public List<DvTagged> Items { get; set; } = [];
+}
+
 /// <summary>A scoped service a validator depends on: one instance per request scope.</summary>
 public sealed class AccountPolicy
 {
@@ -163,6 +179,40 @@ public sealed class TouchOtherAccountsHandler(OutboxDbContext db) : IDomainEvent
         foreach (var other in db.Accounts.Local.Where(a => a.Name == "other"))
             other.Balance += 1;
         return Task.CompletedTask;
+    }
+}
+
+public sealed class AtLeastOneNoteValidator : IDomainValidator<Order>
+{
+    public IEnumerable<IBusinessRule> Validate(Order entity) =>
+        [new TestRule(entity.Notes.Count < 1, "order.min", "An order needs a note.")];
+}
+
+/// <summary>Records every check of a warehouse.</summary>
+public sealed class WarehouseRecordingValidator(EventLog log) : IDomainValidator<Warehouse>
+{
+    public IEnumerable<IBusinessRule> Validate(Warehouse entity)
+    {
+        log.Add("warehouse:" + entity.Code);
+        return [new TestRule(entity.Code == "broken", "warehouse", "Warehouse broken.")];
+    }
+}
+
+public sealed class LabelRecordingValidator(EventLog log) : IDomainValidator<DvLabel>
+{
+    public IEnumerable<IBusinessRule> Validate(DvLabel entity)
+    {
+        log.Add("label:" + entity.Name);
+        return [];
+    }
+}
+
+public sealed class TaggedRecordingValidator(EventLog log) : IDomainValidator<DvTagged>
+{
+    public IEnumerable<IBusinessRule> Validate(DvTagged entity)
+    {
+        log.Add("tagged:" + entity.Name);
+        return [];
     }
 }
 
@@ -620,6 +670,58 @@ public sealed class DomainValidationTests
 
         await host.Db.SaveChangesAsync(Ct);
         Assert.Equal(["order:R"], host.Events.Entries);
+    }
+
+    [Fact]
+    public async Task Removing_the_last_child_through_the_navigation_fails_an_at_least_one_rule()
+    {
+        using var host = Host(services: s => s.AddScoped<IDomainValidator<Order>, AtLeastOneNoteValidator>());
+        var order = new Order { Number = "M" };
+        order.Notes.Add(new OrderNote { Text = "a" });
+        host.Db.Orders.Add(order);
+        await host.Db.SaveChangesAsync(Ct);
+
+        order.Notes.RemoveAt(0); // documented way: the collection no longer holds it
+
+        Assert.Equal("order.min", (await Assert.ThrowsAsync<DomainValidationException>(() => host.Db.SaveChangesAsync(Ct))).ErrorCode);
+        Assert.Equal(1, await host.FreshContext().Set<OrderNote>().CountAsync(Ct));
+    }
+
+    [Fact]
+    public async Task A_reference_to_another_aggregate_does_not_validate_that_aggregate()
+    {
+        using var host = Host(services: s => s.AddScoped<IDomainValidator<Warehouse>, WarehouseRecordingValidator>()
+            .AddScoped<IDomainValidator<Order>, OrderRecordingValidator>());
+        var warehouse = new Warehouse { Code = "ok" };
+        var order = new Order { Number = "W" };
+        host.Db.AddRange(warehouse, order);
+        await host.Db.SaveChangesAsync(Ct);
+        warehouse.Code = "broken";
+        host.Db.Entry(warehouse).State = EntityState.Unchanged; // broken in memory (data the rule rejects), not changed
+
+        var note = new OrderNote { Text = "x" };
+        order.Notes.Add(note);
+        host.Db.Entry(note).Property("WarehouseId").CurrentValue = warehouse.Id; // the note references the warehouse
+
+        await host.Db.SaveChangesAsync(Ct); // the order (Notes) is checked, the referenced warehouse is not
+        Assert.Equal(["warehouse:ok", "order:W", "order:W"], host.Events.Entries);
+    }
+
+    [Fact]
+    public async Task A_many_to_many_link_does_not_validate_the_linked_roots()
+    {
+        using var host = Host(services: s => s.AddScoped<IDomainValidator<DvLabel>, LabelRecordingValidator>()
+            .AddScoped<IDomainValidator<DvTagged>, TaggedRecordingValidator>());
+        var label = new DvLabel { Name = "l" };
+        var tagged = new DvTagged { Name = "t" };
+        host.Db.AddRange(label, tagged);
+        await host.Db.SaveChangesAsync(Ct);
+
+        tagged.Labels.Add(label); // only the join row is Added
+
+        await host.Db.SaveChangesAsync(Ct);
+        Assert.Equal(["label:l", "tagged:t"], host.Events.Entries);
+        Assert.Single((await host.FreshContext().Set<DvTagged>().Include(t => t.Labels).SingleAsync(Ct)).Labels);
     }
 
     [Fact(Timeout = 60_000)] // guards against a hang only: without the visited set the walk would never end

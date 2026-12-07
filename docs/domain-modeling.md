@@ -238,12 +238,13 @@ What a save checks:
   checked when its own entry changed);
 - the owner of every Added, Modified or Deleted owned entity (the top of the ownership chain), even when the owner
   itself is unchanged: its rules may depend on the owned value;
-- the aggregate root of every Added, Modified or Deleted entity that is not an `IAggregateRoot` itself: every tracked
-  `IAggregateRoot` it references through a foreign key (its original value too, so a removed or moved child still finds
-  its root), following non-root principals up to the root (`LineTag` → `OrderLine` → `Order`). Adding, changing or
-  removing an `OrderLine` therefore checks the `Order`, even when the order itself is unchanged, and a rule such as
-  `OrderLineLimitRule` over `Lines` holds after every save. A child that references another aggregate's root (an
-  `OrderLine` with a `ProductId`) checks that root too when it is tracked. A root that is not tracked is not loaded;
+- the aggregate root of every Added, Modified or Deleted entity that is not an `IAggregateRoot` itself: the tracked
+  principal of each of its relationships whose principal has a navigation to it (`Order.Lines` for an `OrderLine`;
+  the foreign key's original value too, so a removed or moved child still finds its old root), followed through
+  non-root principals up to the root (`LineTag` → `OrderLine` → `Order`). Adding, changing or removing an `OrderLine`
+  therefore checks the `Order`, even when the order itself is unchanged. A reference without a navigation back
+  (`OrderLine.ProductId` → `Product`) and a many-to-many link (the join row) do not check the referenced roots: they
+  are other aggregates.
 - for each of them, the entity's `GetInvariants()`, then the validators registered for its CLR type, then those
   registered for each base class (`IDomainValidator<Order>` applies to a `SpecialOrder` too; validators for interfaces
   are not looked up), each validator resolved once per save;
@@ -251,6 +252,16 @@ What a save checks:
   `DomainValidationException`: `BrokenRules` holds all of its broken rules, `BrokenRule`/`ErrorCode` the first,
   `EntityType` and `EntityKey` (`null` while a store-generated key is not known) the entity. The message joins the
   rule messages only (like `BusinessRuleValidationException`, it is marked as safe to show). Nothing is written.
+
+Limits of the aggregate check:
+
+- the root is checked only when it is tracked. A child changed without its root loaded (a disconnected update, a
+  repository or query that loads only the child) does not check the root's rules: load the root, with the navigation
+  the rule reads, before you change the child;
+- a validator sees the entities as they are in memory. A child removed with `DbSet.Remove(child)` (or
+  `context.Remove`) is Deleted but stays in the root's collection until the save, so a rule such as "at least one
+  line" still counts it. Remove the child through the navigation (`order.Lines.Remove(line)`, which deletes a required
+  dependent), or let the rule skip children whose entry is Deleted.
 
 Not checked: Deleted entries and the roots they belong to when those are deleted too, entities this save soft-deletes
 (a delete converted to a soft delete, or `IsDeleted` set to `true`) and their roots in that case, the library's own

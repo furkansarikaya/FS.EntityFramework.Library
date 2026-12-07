@@ -410,4 +410,5 @@ public class LoopNode : BaseEntity<int>
     public string Name { get; set; } = string.Empty;
     public int? NextId { get; set; }
     public LoopNode? Next { get; set; }
+    public List<LoopNode> Previous { get; set; } = [];
 }

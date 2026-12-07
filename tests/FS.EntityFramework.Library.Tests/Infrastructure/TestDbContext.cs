@@ -2,6 +2,7 @@ using FS.EntityFramework.Library.Audit;
 using FS.EntityFramework.Library.Extensions;
 using FS.EntityFramework.Library.GuidV7.EntityFramework;
 using FS.EntityFramework.Library.UlidGenerator.EntityFramework;
+using FS.EntityFramework.Library.Tests.Domain;
 using Microsoft.EntityFrameworkCore;
 
 namespace FS.EntityFramework.Library.Tests.Infrastructure;
@@ -98,7 +99,9 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
 
         modelBuilder.Entity<LedgerAccount>().OwnsOne(a => a.Limit);
         modelBuilder.Entity<SavingsLedgerAccount>();
-        modelBuilder.Entity<LoopNode>().HasOne(n => n.Next).WithMany().HasForeignKey(n => n.NextId);
+        modelBuilder.Entity<OrderNote>().HasOne<Warehouse>().WithMany().HasForeignKey("WarehouseId").IsRequired(false); // reference to another aggregate
+        modelBuilder.Entity<DvTagged>().HasMany(t => t.Labels).WithMany(l => l.Items);
+        modelBuilder.Entity<LoopNode>().HasOne(n => n.Next).WithMany(n => n.Previous).HasForeignKey(n => n.NextId);
 
         // Library model conventions under test
         modelBuilder.ConfigureUlidEntities();
