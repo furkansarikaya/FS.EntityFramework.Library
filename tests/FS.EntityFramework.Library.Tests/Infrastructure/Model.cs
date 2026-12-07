@@ -403,3 +403,11 @@ public sealed class TestRule(bool broken, string errorCode, string message) : IB
     public string Message => message;
     public string ErrorCode => errorCode;
 }
+
+/// <summary>Self-referencing non-root entity: a cycle of foreign keys without an aggregate root.</summary>
+public class LoopNode : BaseEntity<int>
+{
+    public string Name { get; set; } = string.Empty;
+    public int? NextId { get; set; }
+    public LoopNode? Next { get; set; }
+}

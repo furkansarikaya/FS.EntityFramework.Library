@@ -5,7 +5,9 @@ namespace FS.EntityFramework.Library.Domain;
 /// written. <see cref="BusinessRuleValidationException.BrokenRule"/> and
 /// <see cref="BusinessRuleValidationException.ErrorCode"/> describe the first broken rule, <see cref="BrokenRules"/>
 /// all of them, in the order they were checked: the entity's <see cref="IValidatableEntity.GetInvariants"/> first,
-/// then its <see cref="IDomainValidator{TEntity}"/>s.
+/// then its <see cref="IDomainValidator{TEntity}"/>s. The message joins the messages of the broken rules (it may be shown
+/// to a client, as <see cref="BusinessRuleValidationException"/>'s); the entity is in <see cref="EntityType"/> and
+/// <see cref="EntityKey"/>.
 /// </summary>
 public sealed class DomainValidationException : BusinessRuleValidationException
 {
@@ -32,8 +34,7 @@ public sealed class DomainValidationException : BusinessRuleValidationException
     }
 
     private DomainValidationException(IBusinessRule[] rules, Type entityType, string? entityKey)
-        : base($"Domain validation failed for {entityType.Name} (key: {entityKey ?? "new"}): " +
-               string.Join("; ", rules.Select(rule => rule.Message)), rules[0])
+        : base(string.Join("; ", rules.Select(rule => rule.Message)), rules[0])
     {
         BrokenRules = Array.AsReadOnly(rules);
         EntityType = entityType;

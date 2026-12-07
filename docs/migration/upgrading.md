@@ -552,6 +552,8 @@ first page; pass `page - 1`.
 - `WithDomainValidation()` and `AddDomainValidation()` validate on save (they registered nothing in 10.x). Entities are
   checked only if they implement the new `IValidatableEntity` or have an `IDomainValidator<TEntity>`, so existing code
   behaves the same until you add either. See [Domain validation](../domain-modeling.md#domain-validation).
+  `DomainValidationException` derives from `BusinessRuleValidationException`: an existing
+  `catch (BusinessRuleValidationException)` around a save now also catches save-time validation failures.
 
 ### Interceptor subclasses
 

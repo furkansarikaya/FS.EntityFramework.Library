@@ -126,13 +126,14 @@ Packages:
   another's completion does not drop the outer one's.
   Failures are isolated. See [Domain events](docs/configuration/domain-events.md#post-save-handlers).
 - **Domain validation** (`WithDomainDrivenDesign().WithDomainValidation()` or `services.AddDomainValidation()`; both
-  did nothing in 10.x). Every save checks the Added and Modified entities, owned ones included, that implement
+  did nothing in 10.x). Every save checks the Added and Modified entities (owned ones included), the owner of every
+  changed owned entity and the tracked aggregate root of every added, changed or removed child, that implement
   `IValidatableEntity` (`GetInvariants()`) or have an `IDomainValidator<TEntity>` registered for their CLR type or a
   base class (resolved from the context's scope; `ValidateAsync` for `SaveChangesAsync()`, `Validate` for
   `SaveChanges()`), and throws `DomainValidationException` (a `BusinessRuleValidationException` with all
   `BrokenRules`, `EntityType`, `EntityKey`) before anything is written. It runs after the domain event handlers, so
-  what they added or changed is checked too. Deleted and soft-deleted entities, the change history and outbox rows are
-  not checked. `AddDomainValidatorsFromAssembly(assembly, lifetime)` registers validators by scanning.
+  what they added or changed is checked too. Deleted entities, entities the save soft-deletes, the change history and
+  outbox rows are not checked. `AddDomainValidatorsFromAssembly(assembly, lifetime)` registers validators by scanning.
   `BusinessRuleValidationException` is no longer sealed. See
   [Domain modeling](docs/domain-modeling.md#domain-validation).
 - **Handler order.** `[DomainEventHandler(Order = n)]` is read by the default dispatcher (it was ignored): the handlers

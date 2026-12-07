@@ -7,6 +7,7 @@ using FS.EntityFramework.Library.Outbox;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace FS.EntityFramework.Library.Interceptors;
@@ -14,12 +15,13 @@ namespace FS.EntityFramework.Library.Interceptors;
 /// <summary>
 /// Save-time domain validation (<c>WithDomainValidation()</c>/<c>AddDomainValidation()</c>). Created by
 /// <see cref="ScopedSaveChangesInterceptor"/> for one call, with the services of the context's scope. Checks every
-/// Added or Modified entry (owned entries included) whose entity implements <see cref="IValidatableEntity"/> or has an
-/// <see cref="IDomainValidator{TEntity}"/> registered for its CLR type or one of its base classes, and throws
-/// <see cref="DomainValidationException"/> for the first entry with broken rules, before anything is written.
-/// Deleted entries, soft-deleted entities (<see cref="ISoftDelete.IsDeleted"/>) and the library's own rows
-/// (<see cref="AuditTrailEntry"/>, <see cref="OutboxMessage"/>) are skipped. The bridge does not run it for the change
-/// history key fix-up save.
+/// Added or Modified entry (owned entries included), the owner of every changed owned entry and the aggregate root of
+/// every changed (also deleted) entity of an aggregate (see <see cref="Candidates"/>), through
+/// <see cref="IValidatableEntity"/> and the <see cref="IDomainValidator{TEntity}"/>s of the CLR type and its base
+/// classes, and throws <see cref="DomainValidationException"/> for the first entity with broken rules, before anything
+/// is written. Deleted entries, entities this save soft-deletes and the library's own rows
+/// (<see cref="AuditTrailEntry"/>, <see cref="OutboxMessage"/>) are not checked. The bridge does not run it for the
+/// change history key fix-up save.
 /// </summary>
 internal sealed class DomainValidationStep(IServiceProvider services) : ISaveChangesInterceptor
 {
@@ -58,24 +60,155 @@ internal sealed class DomainValidationStep(IServiceProvider services) : ISaveCha
         return result;
     }
 
+    /// <summary>The validators of each service type, resolved once per save.</summary>
+    private readonly Dictionary<Type, object?[]> _resolved = [];
+
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The service type is IDomainValidator<T> over the CLR type of a tracked entity (a reference type), so the enumerable over it shares canonical code; the validators are resolved from the container, which keeps their constructors. EF Core (DbContext) is itself not trim or AOT compatible, so applications using this library already accept run-time generic instantiation.")]
-    private IEnumerable<object?> Resolve(Type serviceType) => services.GetServices(serviceType);
+    private object?[] Resolve(Type serviceType)
+    {
+        if (!_resolved.TryGetValue(serviceType, out var validators))
+            _resolved[serviceType] = validators = services.GetServices(serviceType).ToArray();
+        return validators;
+    }
 
     /// <summary>
-    /// The entries to validate, as a list: a validator may query (and so track entities) while the loop runs.
+    /// The entries to validate, as a list (a validator may query, and so track entities, while the loop runs), each
+    /// entity once: every Added or Modified entry, then the entries whose aggregate a change belongs to: the top owner
+    /// of a changed owned entry, and the tracked <see cref="IAggregateRoot"/> principals a changed (also deleted)
+    /// non-root entity references through its foreign keys, followed through non-root principals up to the root.
     /// </summary>
     private static List<EntityEntry> Candidates(DbContext context)
     {
+        var entries = context.ChangeTracker.Entries().ToList();
         var candidates = new List<EntityEntry>();
-        foreach (var entry in context.ChangeTracker.Entries())
+        var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var graph = new AggregateGraph(entries);
+
+        foreach (var entry in entries)
         {
-            if (entry.State is not (EntityState.Added or EntityState.Modified) ||
-                entry.Entity is ISoftDelete { IsDeleted: true } or AuditTrailEntry or OutboxMessage)
+            if (entry.State is EntityState.Added or EntityState.Modified && IsValidated(entry) && seen.Add(entry.Entity))
+                candidates.Add(entry);
+        }
+
+        foreach (var entry in entries)
+        {
+            if (entry.State is not (EntityState.Added or EntityState.Modified or EntityState.Deleted) ||
+                entry.Entity is AuditTrailEntry or OutboxMessage)
                 continue;
-            candidates.Add(entry);
+
+            var changed = entry;
+            if (entry.Metadata.IsOwned())
+            {
+                // The owned entity is part of its owner: the owner's rules may depend on it
+                if (graph.Owners.FindRoot(entry) is not { } owner || owner.State == EntityState.Deleted)
+                    continue;
+                if (IsValidated(owner) && seen.Add(owner.Entity))
+                    candidates.Add(owner);
+                changed = owner;
+            }
+
+            if (changed.Entity is IAggregateRoot)
+                continue;
+            foreach (var root in graph.RootsOf(changed))
+            {
+                if (IsValidated(root) && seen.Add(root.Entity))
+                    candidates.Add(root);
+            }
         }
 
         return candidates;
+    }
+
+    /// <summary>
+    /// Whether an entry is checked: not deleted, not soft-deleted by this save (a soft-deleted row changed later is
+    /// checked), not one of the library's own rows.
+    /// </summary>
+    private static bool IsValidated(EntityEntry entry) =>
+        entry.State != EntityState.Deleted && entry.Entity is not (AuditTrailEntry or OutboxMessage) && !IsBeingSoftDeleted(entry);
+
+    private static bool IsBeingSoftDeleted(EntityEntry entry) =>
+        entry.Entity is ISoftDelete { IsDeleted: true } && entry.State != EntityState.Added &&
+        entry.Metadata.FindProperty(nameof(ISoftDelete.IsDeleted)) is { } property &&
+        entry.Property(property).OriginalValue is false;
+
+    /// <summary>
+    /// Finds the owners and the aggregate roots of changed entries among the tracked ones. The indexes are built only
+    /// when needed.
+    /// </summary>
+    private sealed class AggregateGraph(List<EntityEntry> entries)
+    {
+        private readonly Dictionary<IKey, Dictionary<KeyValues, EntityEntry>> _byKey = [];
+        private OwnerIndex? _owners;
+
+        public OwnerIndex Owners => _owners ??= new OwnerIndex(entries);
+
+        /// <summary>
+        /// The tracked <see cref="IAggregateRoot"/> entries <paramref name="dependent"/> references through its foreign
+        /// keys (original values too, so a deleted or moved entity still finds its root), followed through non-root
+        /// principals. Each entity is visited once (no endless walk over cycles).
+        /// </summary>
+        public List<EntityEntry> RootsOf(EntityEntry dependent)
+        {
+            var roots = new List<EntityEntry>();
+            var visited = new HashSet<object>(ReferenceEqualityComparer.Instance) { dependent.Entity };
+            var pending = new Stack<EntityEntry>();
+            pending.Push(dependent);
+            while (pending.Count > 0)
+            {
+                var current = pending.Pop();
+                foreach (var foreignKey in current.Metadata.GetForeignKeys())
+                {
+                    if (foreignKey.IsOwnership)
+                        continue;
+                    foreach (var principal in Principals(current, foreignKey))
+                    {
+                        if (!visited.Add(principal.Entity))
+                            continue;
+                        if (principal.Entity is IAggregateRoot)
+                            roots.Add(principal);
+                        else
+                            pending.Push(principal);
+                    }
+                }
+            }
+
+            return roots;
+        }
+
+        private IEnumerable<EntityEntry> Principals(EntityEntry dependent, IForeignKey foreignKey)
+        {
+            if (Find(foreignKey, dependent, original: false) is { } current)
+                yield return current;
+            if (dependent.State is not (EntityState.Modified or EntityState.Deleted))
+                yield break;
+            if (Find(foreignKey, dependent, original: true) is { } original)
+                yield return original;
+        }
+
+        private EntityEntry? Find(IForeignKey foreignKey, EntityEntry dependent, bool original)
+        {
+            var values = new object?[foreignKey.Properties.Count];
+            for (var i = 0; i < values.Length; i++)
+            {
+                var property = dependent.Property(foreignKey.Properties[i]);
+                if ((values[i] = original ? property.OriginalValue : property.CurrentValue) == null)
+                    return null;
+            }
+
+            var key = foreignKey.PrincipalKey;
+            if (!_byKey.TryGetValue(key, out var index))
+            {
+                _byKey[key] = index = [];
+                foreach (var entry in entries)
+                {
+                    if (!key.DeclaringEntityType.IsAssignableFrom(entry.Metadata))
+                        continue;
+                    index[new KeyValues(key.Properties, key.Properties.Select(p => entry.Property(p).CurrentValue).ToArray())] = entry;
+                }
+            }
+
+            return index.TryGetValue(new KeyValues(key.Properties, values), out var principal) ? principal : null;
+        }
     }
 
     private static List<IBusinessRule>? Invariants(object entity)

@@ -291,6 +291,9 @@ services.AddScoped<IDomainValidator<Order>, CreditLimitValidator>();
 // a broken rule fails the save with DomainValidationException (all broken rules); nothing is written
 ```
 
+The save checks the Added and Modified entities and the aggregate root of every changed, added or removed child or
+owned entity, so `OrderLineLimitRule` runs when a line is added to an unchanged order.
+
 ### Transactional outbox
 
 ```csharp

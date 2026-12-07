@@ -236,18 +236,31 @@ What a save checks:
 
 - every Added or Modified entry, including owned entities (an owned type can implement `IValidatableEntity`; it is
   checked when its own entry changed);
-- the entity's `GetInvariants()`, then the validators registered for its CLR type, then those registered for each base
-  class (`IDomainValidator<Order>` applies to a `SpecialOrder` too; validators for interfaces are not looked up);
+- the owner of every Added, Modified or Deleted owned entity (the top of the ownership chain), even when the owner
+  itself is unchanged: its rules may depend on the owned value;
+- the aggregate root of every Added, Modified or Deleted entity that is not an `IAggregateRoot` itself: every tracked
+  `IAggregateRoot` it references through a foreign key (its original value too, so a removed or moved child still finds
+  its root), following non-root principals up to the root (`LineTag` → `OrderLine` → `Order`). Adding, changing or
+  removing an `OrderLine` therefore checks the `Order`, even when the order itself is unchanged, and a rule such as
+  `OrderLineLimitRule` over `Lines` holds after every save. A child that references another aggregate's root (an
+  `OrderLine` with a `ProductId`) checks that root too when it is tracked. A root that is not tracked is not loaded;
+- for each of them, the entity's `GetInvariants()`, then the validators registered for its CLR type, then those
+  registered for each base class (`IDomainValidator<Order>` applies to a `SpecialOrder` too; validators for interfaces
+  are not looked up), each validator resolved once per save;
 - only the rules whose `IsBroken()` is `true`. The first entity with a broken rule fails the save with
   `DomainValidationException`: `BrokenRules` holds all of its broken rules, `BrokenRule`/`ErrorCode` the first,
-  `EntityType` and `EntityKey` (`null` while a store-generated key is not known) the entity. Nothing is written.
+  `EntityType` and `EntityKey` (`null` while a store-generated key is not known) the entity. The message joins the
+  rule messages only (like `BusinessRuleValidationException`, it is marked as safe to show). Nothing is written.
 
-Not checked: Deleted entries, entities whose `ISoftDelete.IsDeleted` is `true` (also after a delete was converted to a
-soft delete), the library's own change history and outbox rows, and the key fix-up save of the change history.
+Not checked: Deleted entries and the roots they belong to when those are deleted too, entities this save soft-deletes
+(a delete converted to a soft delete, or `IsDeleted` set to `true`) and their roots in that case, the library's own
+change history and outbox rows, and the key fix-up save of the change history. A row that was soft-deleted by an
+earlier save and is changed now is checked, as is a restore.
 
 `SaveChangesAsync()` runs the check after the domain event handlers, so entities they added or changed are checked too.
-The handlers have already run when a rule fails; what they changed in the context is not written, but their other side
-effects are not undone. `SaveChanges()` has no handlers to run (see
-[Domain events](configuration/domain-events.md)) and checks after audit and soft delete. A validator may query the
-context; it should not change tracked entities. Without `WithDomainValidation()`/`AddDomainValidation()` nothing is
-checked and nothing is resolved.
+The handlers have already run when a rule fails, and their other side effects are not undone. A failed save writes
+nothing in this save, but every change stays in the context, the handlers' changes included: the next
+`SaveChanges` writes them. If you give up, call `ChangeTracker.Clear()` or discard the context. `SaveChanges()` has no
+handlers to run (see [Domain events](configuration/domain-events.md)) and checks after audit and soft delete. A
+validator may query the context; it should not change tracked entities. Without
+`WithDomainValidation()`/`AddDomainValidation()` nothing is checked and nothing is resolved.

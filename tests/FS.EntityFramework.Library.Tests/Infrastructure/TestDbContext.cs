@@ -98,6 +98,7 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
 
         modelBuilder.Entity<LedgerAccount>().OwnsOne(a => a.Limit);
         modelBuilder.Entity<SavingsLedgerAccount>();
+        modelBuilder.Entity<LoopNode>().HasOne(n => n.Next).WithMany().HasForeignKey(n => n.NextId);
 
         // Library model conventions under test
         modelBuilder.ConfigureUlidEntities();
