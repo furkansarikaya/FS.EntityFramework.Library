@@ -47,7 +47,8 @@ behavior at model-building time or at runtime, not at compile time. The full lis
   (list in the changelog): trim and AOT analyzers report them at your call site. The packages remain not trimmable and
   not AOT compatible, as EF Core is not fully compatible either.
 - Implementing or overriding an annotated member needs the same attributes (IL2046/IL3051 otherwise): the
-  `GetPagedWithFilterAsync` overloads of `IRepository`/`BaseRepository`, `WithAutoRepositoryDiscovery` of
+  `GetPagedWithFilterAsync` and `GetKeysetPaged…Async` overloads of `IRepository`/`BaseRepository`,
+  `FindKeysetPagedAsync` of `IDomainRepository`/`DomainRepository`, `WithAutoRepositoryDiscovery` of
   `IDomainConfigurationBuilder`, the `WithAutoHandlerDiscovery…`/`WithAttributeBasedDiscovery`/`WithCustomHandlerDiscovery`
   members of `IDomainEventsConfigurationBuilder`, and `WithChangeHistory` of `IAuditConfigurationBuilder`.
 
@@ -121,14 +122,6 @@ Then go through the behavior changes below. Each one says what you have to do; "
 behavior that was wrong.
 
 ## Breaking and behavior changes
-
-### New members on `IRepository`
-
-`IRepository<TEntity,TKey>` gained the set-based members `SoftDeleteWhereAsync`, `RestoreWhereAsync`,
-`PurgeDeletedAsync`, `ExecuteDeleteWhereAsync`, `HardDeleteWhereAsync` and `ExecuteUpdateWhereAsync`. Custom repository
-implementations must add them or derive from `BaseRepository<TEntity,TKey>`. They run directly in the database and
-bypass the change tracker, save interceptors, domain events, audit-trail capture, aggregate-version interceptors and
-the tenant write guard; see [Set-based repository operations](../configuration/soft-delete.md#set-based-repository-operations).
 
 ### Soft delete bypasses keep your other filters
 
@@ -688,6 +681,35 @@ counted separately (`AddAsync(saveChanges: true)` is one `add`).
 or a host, the meter is created by the factory, which owns it. `new FSEntityFrameworkMetrics()` still creates its own
 meter.
 
+### Repository interfaces
+
+Only code that implements `IRepository<TEntity, TKey>` or `IDomainRepository<TAggregate, TKey>` directly is affected;
+classes deriving from `BaseRepository<,>`/`DomainRepository<,>` and callers compile unchanged (apart from the
+`IEnumerable` → `IReadOnlyList` change below, which only breaks code that assigns the result to a more specific type
+or overrides the methods).
+
+| Before (10.x) | Now (11.0) | Migration |
+|---|---|---|
+| `IRepository.FindAsync(...)`, `FindAsync<TResult>(...)` return `Task<IEnumerable<T>>` | `Task<IReadOnlyList<T>>` | change the return type of implementations and overrides; callers can index and use `Count` |
+| `IDomainRepository.FindAsync(spec)`, `FindAsync<TResult>(spec, selector)`, `FindWithSelectorAsync(...)` return `Task<IEnumerable<T>>` | `Task<IReadOnlyList<T>>` | same |
+| — | new `IRepository` members: `GetByIdsAsync`, `MaxByAsync`, `MinByAsync`, `GetAsync(ISpecification<T>)`, `StreamAsync` (4 overloads), `GetKeysetPagedAsync` (3), `GetKeysetPagedWithFilterAsync`, `BulkUpdateAsync` | implement them, or derive from `BaseRepository` |
+| — | new set-based `IRepository` members: `SoftDeleteWhereAsync`, `RestoreWhereAsync`, `PurgeDeletedAsync`, `ExecuteDeleteWhereAsync`, `HardDeleteWhereAsync`, `ExecuteUpdateWhereAsync` | implement them, or derive from `BaseRepository`; see the note below |
+| — | new `IDomainRepository` members: `StreamAsync(spec)`, `FindKeysetPagedAsync` | implement them, or derive from `DomainRepository` |
+| `BulkUpdate(entities)` | `[Obsolete]`, use `BulkUpdateAsync(entities)` (same behavior) | rename the call |
+| `IDomainEventDispatcher` | new `DispatchAfterSaveAsync` with a default that does nothing | implement it if a custom dispatcher should run [post-save handlers](../configuration/domain-events.md#post-save-handlers) |
+
+The set-based members run directly in the database and bypass the change tracker, save interceptors, domain events,
+audit-trail capture, aggregate-version interceptors and the tenant write guard; see
+[Set-based repository operations](../configuration/soft-delete.md#set-based-repository-operations).
+`BulkUpdateAsync` is not one of them: it updates through the change tracker.
+
+Behavior changes in the same area:
+
+- `MaxByAsync`/`MinByAsync` skip rows whose selector value is `null` (as LINQ's `MaxBy`/`MinBy`), so the result is
+  the same on every provider.
+- Domain event dispatch is unchanged by default (`DomainEventDispatchOptions` defaults: parallel handlers, isolated
+  failures, registration order, one dispatch pass).
+
 ### Smaller changes
 
 - `WithDetailedLogging()` registers `IDbContextLoggingConfiguration` as a singleton (was scoped).
@@ -714,6 +736,8 @@ meter.
 | Keys generated on `Add()`, compiled model support | [ID generation](../configuration/id-generation.md) |
 | Nested filter paths, `FilterOptions` (`SearchableProperties`, `DateTimeKind`), `WithNestedFilterPaths()`, `WithFilterOptions()` | [Filtering](../configuration/filtering.md) |
 | Cursor paging with nullable value-type cursors | [Paging](../configuration/paging.md) |
+| Composite keyset paging, streaming, `GetByIdsAsync`, `MaxByAsync`/`MinByAsync` | [Paging](../configuration/paging.md#composite-keyset-paging), [Repositories](../configuration/repositories.md#batch-reads) |
+| Domain event dispatch options, dispatch passes, post-save handlers | [Domain events](../configuration/domain-events.md#dispatch-options) |
 | `AddDbContextPool`, `AddDbContextFactory` and singleton contexts fully supported | [Fluent configuration](../configuration/fluent-configuration.md#how-build-works) |
 | Provider behavior verified on PostgreSQL and SQL Server | [Database providers](../providers.md) |
 

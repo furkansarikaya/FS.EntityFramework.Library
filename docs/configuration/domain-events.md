@@ -70,15 +70,19 @@ A dispatcher must be chosen first; the other methods and `Complete()` throw `Inv
 
 | Method | Registers |
 |---|---|
-| `WithAutoHandlerDiscovery()` | every `IDomainEventHandler<T>` in the assembly that calls it |
+| `WithAutoHandlerDiscovery()` | every `IDomainEventHandler<T>` and `IDomainEventPostSaveHandler<T>` in the assembly that calls it |
 | `WithAutoHandlerDiscovery(assembly)` / `(params Assembly[])` | handlers in the given assemblies |
 | `WithAutoHandlerDiscoveryFromTypes(params Type[])` | handlers in the assemblies containing the types |
-| `WithAttributeBasedDiscovery(assembly)` | handlers marked `[DomainEventHandler]` (`ServiceLifetime`, `IsEnabled`, `Order`) |
+| `WithAttributeBasedDiscovery(assembly)` | `IDomainEventHandler<T>`s marked `[DomainEventHandler]` (`ServiceLifetime`, `IsEnabled`, `Order`); not post-save handlers |
 | `WithCustomHandlerDiscovery(assembly, filter, lifetime)` | handlers matching your filter |
 | `WithHandler<TEvent, THandler>()` | one handler |
+| `WithPostSaveHandler<TEvent, THandler>()` | one [post-save handler](#post-save-handlers) |
+| `WithDispatchOptions(options => ...)` | [dispatch options](#dispatch-options) (also `WithDomainEvents(options => ...)`) |
 
 Without the fluent API: `services.AddDomainEvents()` / `AddDomainEvents<TDispatcher>()` and the
-`AddDomainEventHandler*` extension methods (namespace `FS.EntityFramework.Library.Extensions`).
+`AddDomainEventHandler*` / `AddDomainEventPostSaveHandler` extension methods (namespace
+`FS.EntityFramework.Library.Extensions`). The assembly scans register both handler interfaces;
+`AddDomainEventHandlersWithDecorator` wraps `IDomainEventHandler<T>`s only.
 
 `IDomainEventsConfigurationInfo` (singleton) tells at runtime which dispatcher was configured and when.
 
@@ -93,13 +97,133 @@ Without the fluent API: `services.AddDomainEvents()` / `AddDomainEvents<TDispatc
 3. EF Core then writes the changes.
 
 The default `DomainEventDispatcher` dispatches events one after another in the order they were raised; the handlers of
-one event run concurrently. It resolves handlers from the scope that resolved the context. **It isolates handler
-failures**: an exception from one handler is logged as an error through `ILogger<DomainEventDispatcher>` (with the
-exception the handler threw), counted in `fs.efcore.domain_event.handler.errors` (with [metrics](metrics.md) on), and does not stop
-the other handlers or the save. A handler that cannot be resolved (its constructor or a dependency throws) is
-isolated the same way (logged, counted, the save goes on); since the container resolves the handlers of an event
-together, all handlers of that event are skipped for that dispatch. If you need a failing handler to abort the save, write a custom
-dispatcher that rethrows (`UsingCustomDispatcher<T>()`).
+one event run concurrently, in registration order. It resolves handlers from the scope that resolved the context.
+**It isolates handler failures**: an exception from one handler is logged as an error through
+`ILogger<DomainEventDispatcher>` (with the exception the handler threw), counted in
+`fs.efcore.domain_event.handler.errors` (with [metrics](metrics.md) on), and does not stop the other handlers or the
+save. A handler that cannot be resolved (its constructor or a dependency throws) is isolated the same way (logged,
+counted, the save goes on); since the container resolves the handlers of an event together, all handlers of that
+event are skipped for that dispatch. To make failures abort the save, set `OnHandlerError = Propagate` (below).
+
+### Dispatch options
+
+```csharp
+services.AddFSEntityFramework<AppDbContext>()
+    .WithDomainEvents(options =>
+    {
+        options.RunHandlersInParallel = false;                             // one handler after the other
+        options.OnHandlerError = DomainEventHandlerErrorBehavior.Propagate; // a failing handler fails the save
+        options.OrderHandlersByTypeName = true;                            // by full type name, not registration
+        options.MaxDispatchPasses = 3;                                      // dispatch events raised by handlers
+    })
+        .UsingDefaultDispatcher()
+        .WithAutoHandlerDiscovery()
+    .Complete()
+    .Build();
+```
+
+| Option | Default | Effect |
+|---|---|---|
+| `RunHandlersInParallel` | `true` | `false` awaits each handler before starting the next. |
+| `OnHandlerError` | `Isolate` | `Propagate`: the first failure is counted (not logged: the caller gets it) and thrown after the handlers that already started have finished; no further handler starts and the save fails. |
+| `OrderHandlersByTypeName` | `false` | Orders the handlers of an event by full type name, for a stable order across registrations. |
+| `MaxDispatchPasses` | `1` | See [dispatch passes](#dispatch-passes). Applied by the interceptor, with any dispatcher. |
+
+The defaults are the 10.x behavior. The options are a container-wide singleton; the first three apply to the default
+dispatcher only (a custom dispatcher decides itself). Events of one save are always dispatched one after another.
+
+### Dispatch passes
+
+Handlers that change entities can raise new events (`order.Place()` in a handler of `PaymentReceived`). With the
+default `MaxDispatchPasses = 1` those events are not dispatched by the save that raised them: they stay on their
+entities for the next save (10.x behavior). With `MaxDispatchPasses = n`, the interceptor collects again after each
+pass and dispatches the new events in the same save, up to `n` passes. Events still pending after the last pass fail
+the save with `InvalidOperationException` (a handler cycle, or too low a limit): nothing is written, the pending events
+stay on their entities, the message names their types. Each pass removes exactly the events it dispatched, so events
+raised during a pass are never lost. With the [transactional outbox](outbox.md), the integration events of every pass are
+written in the same save.
+
+### Post-save handlers
+
+`IDomainEventPostSaveHandler<TEvent>.HandleAfterSave(event, cancellationToken)` runs **after** the rows were written
+(`SavedChanges`), for every event of the save, all passes included. Use it for work that must only happen for a
+successful save: e-mail, cache invalidation, publishing to a broker.
+
+```csharp
+public sealed class SendConfirmation(IEmailSender email) : IDomainEventPostSaveHandler<OrderPlaced>
+{
+    public Task HandleAfterSave(OrderPlaced e, CancellationToken ct) => email.SendOrderPlacedAsync(e.OrderId, ct);
+}
+```
+
+When does it run?
+
+| Save | Post-save handlers |
+|---|---|
+| no open transaction (`SaveChangesAsync` committed its own transaction) | right after the save, before `SaveChangesAsync` returns |
+| inside `IUnitOfWork`/`IDomainUnitOfWork` `BeginTransactionAsync` … `CommitTransactionAsync` | after the commit, from `CommitTransactionAsync`; discarded on rollback, on a failed commit and when the unit of work is disposed with the transaction open |
+| inside `Database.BeginTransaction()` (a transaction the library did not start) | held for that transaction: the library cannot see its commit. Call `context.DispatchPostSaveDomainEventsAsync(transaction)` right after `transaction.CommitAsync()`. |
+| inside a `TransactionScope` | held for the ambient transaction: dropped automatically when the scope aborts; after `scope.Complete()` and the scope's end call `context.DispatchPostSaveDomainEventsAsync()`. |
+| failed or canceled save, rolled back transaction | never |
+| synchronous `SaveChanges()` | refused, as for pre-save handlers (see below) |
+
+Post-save failures are always isolated (logged and counted, never thrown): the data is already committed, so failing
+the call would invite a retry that saves twice. Post-save handlers run in parallel with each other unless
+`RunHandlersInParallel = false`. They run in-process and once: if the process stops between the commit and the
+handler, the work is lost. Where that is not acceptable, use the [transactional outbox](outbox.md): an
+`IIntegrationEvent` is written in the same transaction and published with retries.
+
+Held events belong to their transaction. They run only for its commit (never after a rollback, never on the commit
+of another transaction), and events of a transaction that ended without a dispatch (rolled back, disposed after an
+exception, or committed without the call) are discarded by the context's next save or unit of work
+`BeginTransactionAsync`, with a warning (category `FS.EntityFramework.Library.Events.PostSaveDomainEvents`). After a
+rollback nothing is needed; `context.DiscardPostSaveDomainEvents(transaction)` drops them at once. A pooled context
+drops held events when it returns to the pool.
+
+```csharp
+await using var transaction = await db.Database.BeginTransactionAsync(ct);
+// ... SaveChangesAsync() one or more times ...
+await transaction.CommitAsync(ct);
+await db.DispatchPostSaveDomainEventsAsync(transaction, ct);
+```
+
+**Post-save events follow unaccepted changes.** EF Core's retry pattern for user transactions with an execution
+strategy saves with `SaveChangesAsync(acceptAllChangesOnSuccess: false)`, rolls back on a transient failure and saves
+the same changes again in a new transaction. Pre-save handlers run once, in the first attempt (the events are removed
+from the entities then). The post-save events of an attempt whose transaction ended uncommitted are therefore not
+discarded while the changes it wrote are still pending (tracked and not accepted): the next save, which writes those
+changes again, takes them over, and they run once, for the commit of that save's transaction.
+
+```csharp
+var strategy = db.Database.CreateExecutionStrategy();
+await strategy.ExecuteAsync(async () =>
+{
+    await using var transaction = await db.Database.BeginTransactionAsync(ct);
+    await db.SaveChangesAsync(acceptAllChangesOnSuccess: false, ct);
+    await transaction.CommitAsync(ct);
+    db.ChangeTracker.AcceptAllChanges();
+    await db.DispatchPostSaveDomainEventsAsync(transaction, ct);
+});
+```
+
+- After `ChangeTracker.Clear()` or `AcceptAllChanges()` the changes are given up: their held events are discarded
+  (with the warning) by the next save.
+- The decision is made per event: an event is taken over only while the entity that raised it is still tracked in the
+  state it was saved in. An entity given up on its own (detached, or set to `Unchanged`) drops its events with the
+  warning; the other events of that save are not affected.
+- A synchronous `SaveChanges()` cannot run post-save handlers, so while such events wait it throws
+  `InvalidOperationException` before anything is written: retry with `SaveChangesAsync()`.
+- Any next save takes them over, also a different one: it writes the pending changes too, so their events run with
+  that save's commit (or right away without a transaction).
+- A save that accepts its changes (the default) and is rolled back drops its events, as above.
+
+**Savepoints are not tracked.** `RollbackToSavepointAsync` inside a transaction is invisible to the library: the
+events of saves made after the savepoint stay in the transaction's group and run on its commit although their rows
+were rolled back. If you roll back to a savepoint, discard with `context.DiscardPostSaveDomainEvents(transaction)`
+and re-raise what still applies, or avoid post-save handlers for that work.
+
+A custom `IDomainEventDispatcher` inherits a `DispatchAfterSaveAsync` that does nothing; implement it to support
+post-save handlers.
 
 Contexts that no DI scope resolved (created by `IDbContextFactory<TContext>`, with `new` from container options, or
 registered as singletons) dispatch in a short-lived scope created for the save. A handler there gets its own
@@ -107,23 +231,25 @@ instances of scoped services, including a different `DbContext`: entities it add
 **not** part of the save and are discarded. In such handlers use the event's data and your own context or factory, and
 save explicitly. (10.x dispatched no events at all for these contexts.)
 
-Because dispatch happens before the database write, a handler must not assume the save succeeded. For work that must
-only happen after a commit (sending e-mail, publishing to a broker), raise an `IIntegrationEvent` and let the
-[transactional outbox](outbox.md) write it in the same transaction and publish it afterwards, or publish from your own
-code after `SaveChangesAsync` returns. An integration event is a domain event too: its handlers still run during the
-save.
+Because dispatch happens before the database write, a pre-save handler must not assume the save succeeded. For work
+that must only happen after a commit, use a [post-save handler](#post-save-handlers) (in-process, at most once) or
+raise an `IIntegrationEvent` and let the [transactional outbox](outbox.md) write it in the same transaction and
+publish it afterwards (durable, with retries). An integration event is a domain event too: its handlers still run
+during the save.
 
 ## Synchronous `SaveChanges()`
 
 Handlers are asynchronous. The synchronous `SaveChanges()` does not block on them (that could deadlock). Instead:
 
-- if any pending event has a registered handler, `SaveChanges()` throws `InvalidOperationException`
+- if any pending event has a registered handler (pre-save or post-save), `SaveChanges()` throws `InvalidOperationException`
   ("… call SaveChangesAsync() …"). The check runs before audit, soft delete conversion and key generation, so nothing
   was changed: the events stay on their entities and a later `SaveChangesAsync()` dispatches them;
 - if no pending event has a handler, the save succeeds and the events are cleared.
 
 Use `SaveChangesAsync()` wherever entities raise events. A custom `IDomainEventDispatcher` inherits a default
 `Dispatch(IReadOnlyList<IDomainEvent>)` that throws for any pending event; implement it to support synchronous saves.
+`MaxDispatchPasses` applies to synchronous dispatch too: the interceptor removes the dispatched events and dispatches
+those the dispatcher raised in the next pass.
 
 ## `IDomainUnitOfWork`
 

@@ -20,6 +20,21 @@ public static class DomainEventsConfigurationExtensions
     {
         return new DomainEventsConfigurationBuilder(builder);
     }
+
+    /// <summary>
+    /// Starts the domain events configuration with dispatch policies:
+    /// <c>WithDomainEvents(o =&gt; o.MaxDispatchPasses = 3).UsingDefaultDispatcher()...Complete()</c>. Same as
+    /// <c>WithDomainEvents().WithDispatchOptions(configure)</c>.
+    /// </summary>
+    /// <param name="builder">The FS.EntityFramework builder.</param>
+    /// <param name="configure">Sets the <see cref="DomainEventDispatchOptions"/>.</param>
+    /// <returns>The domain events configuration builder for further configuration</returns>
+    public static IDomainEventsConfigurationBuilder WithDomainEvents(this IFSEntityFrameworkBuilder builder,
+        Action<DomainEventDispatchOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        return new DomainEventsConfigurationBuilder(builder).WithDispatchOptions(configure);
+    }
 }
 
 /// <summary>
@@ -27,6 +42,14 @@ public static class DomainEventsConfigurationExtensions
 /// </summary>
 public interface IDomainEventsConfigurationBuilder
 {
+    /// <summary>
+    /// Configures the dispatch policies (<see cref="DomainEventDispatchOptions"/>: passes per save, handler
+    /// concurrency, order and failure behavior). Container-wide; the last call wins.
+    /// </summary>
+    /// <param name="configure">Sets the options.</param>
+    /// <returns>The domain events configuration builder for further configuration</returns>
+    IDomainEventsConfigurationBuilder WithDispatchOptions(Action<DomainEventDispatchOptions> configure);
+
     /// <summary>
     /// Gets the parent FS.EntityFramework builder
     /// </summary>
@@ -107,6 +130,17 @@ public interface IDomainEventsConfigurationBuilder
     IDomainEventsConfigurationBuilder WithHandler<TEvent, [DynamicallyAccessedMembers(TrimAnnotations.Service)] THandler>()
         where TEvent : class, FS.EntityFramework.Library.Common.IDomainEvent
         where THandler : class, IDomainEventHandler<TEvent>;
+
+    /// <summary>
+    /// Manually registers a post-save domain event handler (<see cref="IDomainEventPostSaveHandler{TDomainEvent}"/>),
+    /// which runs after the save is committed
+    /// </summary>
+    /// <typeparam name="TEvent">The domain event type</typeparam>
+    /// <typeparam name="THandler">The handler implementation</typeparam>
+    /// <returns>The domain events configuration builder for further configuration</returns>
+    IDomainEventsConfigurationBuilder WithPostSaveHandler<TEvent, [DynamicallyAccessedMembers(TrimAnnotations.Service)] THandler>()
+        where TEvent : class, FS.EntityFramework.Library.Common.IDomainEvent
+        where THandler : class, IDomainEventPostSaveHandler<TEvent>;
     
     /// <summary>
     /// Completes the domain events configuration and returns to the main builder

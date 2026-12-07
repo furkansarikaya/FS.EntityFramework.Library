@@ -53,3 +53,15 @@ public sealed class FailingOrderPlacedHandler : IDomainEventHandler<OrderPlaced>
         throw new InvalidOperationException("handler failure");
     }
 }
+
+/// <summary>Post-save handler: records the event and whether another connection already sees the committed row.</summary>
+public sealed class PostSaveOrderPlacedHandler(EventLog log, IServiceScopeFactory scopes) : IDomainEventPostSaveHandler<OrderPlaced>
+{
+    public async Task HandleAfterSave(OrderPlaced domainEvent, CancellationToken cancellationToken = default)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var other = scope.ServiceProvider.GetRequiredService<IntegrationDbContext>();
+        var visible = await other.Orders.AnyAsync(o => o.Id == domainEvent.OrderId, cancellationToken);
+        log.Add($"after:{domainEvent.Number}:row-visible={visible}");
+    }
+}

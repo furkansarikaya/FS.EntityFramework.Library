@@ -24,7 +24,7 @@ you can expect them in your application.
 |---|---|---|
 | `equals`, `contains`, `startswith`, `endswith` filters, `SearchTerm` | **case-sensitive**: `"al"` does not match `"Alpha"` | **case-insensitive** |
 | `ORDER BY` a string | `en_US.utf8` (glibc): case is a secondary difference; spaces and punctuation are ignored at the first level | case-insensitive; `%` sorts before digits |
-| String cursors (`GetCursorPagedAsync<string>`) | follow the server order, no gaps or repeats | same |
+| String cursors (`GetCursorPagedAsync<string>`) and string keyset keys (`GetKeysetPagedAsync`) | follow the server order, no gaps or repeats | same |
 
 The library translates these filters to plain SQL comparisons (`=`, `LIKE`), so they follow the column collation. If
 you need case-insensitive matching on PostgreSQL, use a case-insensitive collation or `citext` for the column. Specification
@@ -59,6 +59,10 @@ When comparing values read back in tests, round to the provider's precision (mic
 |---|---|---|
 | Byte comparison order | RFC 4122 / string order | bytes 10–15 first, then 8–9, 6–7, 4–5, 0–3 (`SqlGuid` order) |
 | `ORDER BY` a GUID v7 key | follows creation time | **does not** follow creation time (bytes 10–15 of a v7 GUID are random) |
+
+Cursor and keyset paging by a `Guid` key compare in SQL (`CompareTo` is translated to `>`/`<`), so a walk follows the
+server's `ORDER BY` on both servers, without gaps or repeats; on SQL Server that order is not the .NET `Guid` order
+(the integration suite pins both). Do not compare the order of pages with a list sorted in memory.
 
 Do not rely on `ORDER BY Id` for creation order on SQL Server; sort by `CreatedAt` or another timestamp. ULID keys are
 stored as 26-character strings (`character varying(26)` / `nvarchar(26)`) and sort by creation time on both servers,

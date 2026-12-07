@@ -46,4 +46,21 @@ public interface IDomainEventDispatcher
         throw new InvalidOperationException(
             $"{GetType().Name} does not support synchronous dispatch of domain events, and SaveChanges() was called " +
             $"with {domainEvents.Count} pending domain event(s). Call SaveChangesAsync() instead. Nothing was saved.");
+
+    /// <summary>
+    /// Runs the <see cref="IDomainEventPostSaveHandler{TDomainEvent}"/>s of events whose save has been committed.
+    /// Called by <c>DomainEventInterceptor</c> after <c>SaveChangesAsync()</c>, or after the commit of the transaction
+    /// the save ran in (see <see cref="IDomainEventPostSaveHandler{TDomainEvent}"/>).
+    /// </summary>
+    /// <param name="domainEvents">The events, in the order they were dispatched (never empty).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task representing the asynchronous operation.</returns>
+    /// <remarks>
+    /// The default implementation does nothing, so a custom dispatcher written for earlier versions ignores post-save
+    /// handlers; implement it to support them. An exception thrown here reaches the caller of
+    /// <c>SaveChangesAsync()</c>/<c>CommitTransactionAsync()</c> although the data is committed: the default dispatcher
+    /// isolates handler failures instead.
+    /// </remarks>
+    Task DispatchAfterSaveAsync(IReadOnlyList<IDomainEvent> domainEvents, CancellationToken cancellationToken = default) =>
+        Task.CompletedTask;
 }

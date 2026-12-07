@@ -94,6 +94,59 @@ public sealed class MetricsTests : IDisposable
     }
 
     [Fact]
+    public async Task Stream_operation_is_measured_from_enumeration_start_to_completion()
+    {
+        Seed.NumberedProducts(_host.Db, 3);
+        var products = _host.UnitOfWork.GetRepository<Product, int>();
+        var time = _host.Time;
+        var stream = products.StreamAsync(cancellationToken: Ct);
+        Assert.Empty(_metrics.Get("fs.efcore.repository.operations", ("fs.efcore.operation", "stream")));
+
+        await foreach (var _ in stream.WithCancellation(Ct))
+        {
+            Assert.Empty(_metrics.Get("fs.efcore.repository.operations", ("fs.efcore.operation", "stream")));
+            time.Advance(TimeSpan.FromMilliseconds(100)); // the consumer's time between rows is part of the operation
+        }
+
+        Assert.Equal(1, _metrics.Sum("fs.efcore.repository.operations", ("fs.efcore.operation", "stream")));
+        var duration = Assert.Single(_metrics.Get("fs.efcore.repository.operation.duration", ("fs.efcore.operation", "stream")));
+        Assert.Equal(0.3, duration.Value, 6);
+        Assert.False(duration.Tags.ContainsKey("error.type"));
+    }
+
+    [Fact]
+    public async Task An_abandoned_stream_is_measured_once_without_error()
+    {
+        Seed.NumberedProducts(_host.Db, 3);
+        var products = _host.UnitOfWork.GetRepository<Product, int>();
+
+        await foreach (var _ in products.StreamAsync(cancellationToken: Ct))
+            break;
+
+        var duration = Assert.Single(_metrics.Get("fs.efcore.repository.operation.duration", ("fs.efcore.operation", "stream")));
+        Assert.False(duration.Tags.ContainsKey("error.type"));
+        Assert.Empty(_metrics.Get("fs.efcore.repository.operation.errors"));
+    }
+
+    [Fact]
+    public async Task A_canceled_stream_is_measured_as_an_error()
+    {
+        Seed.NumberedProducts(_host.Db, 3);
+        var products = _host.UnitOfWork.GetRepository<Product, int>();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in products.StreamAsync(cancellationToken: cancellation.Token))
+                await cancellation.CancelAsync();
+        });
+
+        var duration = Assert.Single(_metrics.Get("fs.efcore.repository.operation.duration", ("fs.efcore.operation", "stream")));
+        Assert.NotNull(duration.Tags.GetValueOrDefault("error.type"));
+        Assert.Single(_metrics.Get("fs.efcore.repository.operation.errors", ("fs.efcore.operation", "stream")));
+    }
+
+    [Fact]
     public async Task Soft_delete_metric_does_not_count_entities_that_end_up_hard_deleted()
     {
         // Nit: a LineRemark (ISoftDelete) removed explicitly together with its plain OrderLine is converted in the
@@ -239,7 +292,7 @@ public sealed class MetricsTests : IDisposable
 
         await products.AddAsync(new Product { Id = 1, Name = "a" }, saveChanges: true, Ct); // + nested save
         _host.Db.ChangeTracker.Clear();
-        await products.BulkUpdate([new Product { Id = 1, Name = "b" }], saveChanges: true, Ct);
+        await products.BulkUpdateAsync([new Product { Id = 1, Name = "b" }], saveChanges: true, Ct);
         _host.Db.ChangeTracker.Clear();
         await products.CountAsync(cancellationToken: Ct);
         await products.ExistsAsync(p => p.Id == 1, Ct);
@@ -250,6 +303,15 @@ public sealed class MetricsTests : IDisposable
         await products.GetAllAsync(cancellationToken: Ct);
         await products.GetPagedAsync(0, 10, cancellationToken: Ct);
         await products.GetCursorPagedAsync<int>(10, null, null, p => p.Id, cancellationToken: Ct);
+        await products.GetByIdsAsync([1], cancellationToken: Ct);
+        await products.MaxByAsync(p => p.Id, cancellationToken: Ct);
+        await products.MinByAsync(p => p.Id, cancellationToken: Ct);
+        await products.GetAsync(new TestSpec<Product>(), Ct);
+        await products.GetKeysetPagedAsync(10, null, null, k => k.Ascending(p => p.Name), cancellationToken: Ct);
+        await products.GetKeysetPagedWithFilterAsync(new FS.EntityFramework.Library.Models.FilterModel(), 10, null, null, Ct);
+        await foreach (var _ in products.StreamAsync(cancellationToken: Ct))
+        {
+        }
         await products.DeleteAsync(1, saveChanges: true, Ct); // + nested lookup, delete and save
         await products.RestoreAsync(1, saveChanges: true, Ct); // + nested restore and save
         await products.HardDeleteAsync(1, saveChanges: true, Ct); // + nested lookup, delete and save
@@ -258,7 +320,8 @@ public sealed class MetricsTests : IDisposable
         foreach (var operation in new[]
                  {
                      "add", "bulk_update", "count", "exists", "any", "find", "first_or_default", "single_or_default",
-                     "get_all", "get_paged", "get_cursor_paged", "delete", "restore", "hard_delete", "save_changes"
+                     "get_all", "get_paged", "get_cursor_paged", "get_by_ids", "max_by", "min_by", "get", "get_keyset_paged",
+                     "get_keyset_paged_with_filter", "stream", "delete", "restore", "hard_delete", "save_changes"
                  })
         {
             Assert.Equal(1, _metrics.Sum("fs.efcore.repository.operations", ("fs.efcore.operation", operation)));

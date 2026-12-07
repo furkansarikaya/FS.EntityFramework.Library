@@ -37,6 +37,19 @@ public sealed class TenantHardeningTests
     private static IRepository<Invoice, int> Repository(TenantHarness<TenantDbContext> host, string tenant) =>
         host.Scope(tenant).ServiceProvider.GetRequiredService<IUnitOfWork>().GetRepository<Invoice, int>();
 
+    [Fact]
+    public async Task GetByIdAsync_does_not_return_another_tenants_row_that_the_context_tracks()
+    {
+        // Regression: a DbSet.Find shortcut returned the tracked row without the "FS.Tenant" filter
+        using var host = Seeded();
+        var scope = host.Scope(A);
+        var db = scope.ServiceProvider.GetRequiredService<TenantDbContext>();
+        var foreign = await db.Invoices.IgnoreTenantFilter().SingleAsync(i => i.Number == "B-1", Ct); // tracked
+
+        var repository = scope.ServiceProvider.GetRequiredService<IUnitOfWork>().GetRepository<Invoice, int>();
+        Assert.Null(await repository.GetByIdAsync(foreign.Id, cancellationToken: Ct));
+    }
+
     // ===== disconnected writes: the TenantId concurrency token =====
 
     [Fact]
@@ -72,7 +85,7 @@ public sealed class TenantHardeningTests
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() =>
             Repository(host, A).UpdateAsync(new Invoice { Id = bId, Number = "pwned", TenantId = A }, saveChanges: true, Ct));
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() =>
-            Repository(host, A).BulkUpdate([new Invoice { Id = bId, Number = "pwned", TenantId = A }], saveChanges: true, Ct));
+            Repository(host, A).BulkUpdateAsync([new Invoice { Id = bId, Number = "pwned", TenantId = A }], saveChanges: true, Ct));
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() =>
             Repository(host, A).DeleteAsync(new Invoice { Id = bId, TenantId = A }, saveChanges: true, Ct)); // soft delete
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() =>

@@ -57,6 +57,34 @@ public static class DomainEventExtensions
     }
 
     /// <summary>
+    /// Adds a post-save domain event handler (<see cref="IDomainEventPostSaveHandler{TDomainEvent}"/>, scoped)
+    /// </summary>
+    /// <typeparam name="TEvent">The domain event type</typeparam>
+    /// <typeparam name="THandler">The handler implementation</typeparam>
+    /// <param name="services">The service collection</param>
+    /// <returns>The service collection for chaining</returns>
+    public static IServiceCollection AddDomainEventPostSaveHandler<TEvent, [DynamicallyAccessedMembers(TrimAnnotations.Service)] THandler>(this IServiceCollection services)
+        where TEvent : class, IDomainEvent
+        where THandler : class, IDomainEventPostSaveHandler<TEvent>
+    {
+        services.AddScoped<IDomainEventPostSaveHandler<TEvent>, THandler>();
+        return services;
+    }
+
+    /// <summary>Whether <paramref name="type"/> is <see cref="IDomainEventHandler{TDomainEvent}"/>.</summary>
+    private static bool IsPreSaveHandlerInterface(Type type) =>
+        type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IDomainEventHandler<>);
+
+    /// <summary>
+    /// Whether <paramref name="type"/> is a handler interface that assembly scanning registers:
+    /// <see cref="IDomainEventHandler{TDomainEvent}"/> or <see cref="IDomainEventPostSaveHandler{TDomainEvent}"/>
+    /// (the decorator overload wraps <see cref="IDomainEventHandler{TDomainEvent}"/> only).
+    /// </summary>
+    private static bool IsHandlerInterface(Type type) =>
+        type.IsGenericType && (type.GetGenericTypeDefinition() == typeof(IDomainEventHandler<>) ||
+                               type.GetGenericTypeDefinition() == typeof(IDomainEventPostSaveHandler<>));
+
+    /// <summary>
     /// Automatically scans and registers all domain event handlers from the specified assembly
     /// </summary>
     /// <param name="services">The service collection</param>
@@ -70,13 +98,13 @@ public static class DomainEventExtensions
         var handlerTypes = assembly.GetTypes()
             .Where(type => type.IsClass && !type.IsAbstract)
             .Where(type => type.GetInterfaces()
-                .Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IDomainEventHandler<>)))
+                .Any(IsHandlerInterface))
             .ToList();
 
         foreach (var handlerType in handlerTypes)
         {
             var interfaceTypes = handlerType.GetInterfaces()
-                .Where(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IDomainEventHandler<>));
+                .Where(IsHandlerInterface);
 
             foreach (var interfaceType in interfaceTypes)
             {
@@ -162,14 +190,14 @@ public static class DomainEventExtensions
         var handlerTypes = assembly.GetTypes()
             .Where(type => type.IsClass && !type.IsAbstract)
             .Where(type => type.GetInterfaces()
-                .Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IDomainEventHandler<>)))
+                .Any(IsHandlerInterface))
             .Where(filter ?? (_ => true))
             .ToList();
 
         foreach (var handlerType in handlerTypes)
         {
             var interfaceTypes = handlerType.GetInterfaces()
-                .Where(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IDomainEventHandler<>));
+                .Where(IsHandlerInterface);
 
             foreach (var interfaceType in interfaceTypes)
             {
@@ -196,13 +224,13 @@ public static class DomainEventExtensions
         var handlerTypes = assembly.GetTypes()
             .Where(type => type.IsClass && !type.IsAbstract)
             .Where(type => type.GetInterfaces()
-                .Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IDomainEventHandler<>)))
+                .Any(IsPreSaveHandlerInterface))
             .ToList();
 
         foreach (var handlerType in handlerTypes)
         {
             var interfaceTypes = handlerType.GetInterfaces()
-                .Where(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IDomainEventHandler<>));
+                .Where(IsPreSaveHandlerInterface);
 
             foreach (var interfaceType in interfaceTypes)
             {

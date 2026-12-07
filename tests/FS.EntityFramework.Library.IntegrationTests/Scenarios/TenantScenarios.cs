@@ -90,6 +90,33 @@ public abstract class TenantScenarios(DatabaseServer server) : ProviderTest(serv
     }
 
     [Fact]
+    public async Task Keyset_pages_and_GetById_stay_inside_the_tenant()
+    {
+        var host = TenantHost();
+        var scope = host.CreateScope();
+        ((CurrentTenant)scope.ServiceProvider.GetRequiredService<ITenantProvider>()).CurrentTenantId = Alpha;
+        var accounts = scope.ServiceProvider.GetRequiredService<FS.EntityFramework.Library.UnitOfWorks.IUnitOfWork>()
+            .GetRepository<Account, int>();
+
+        var walked = new List<int>();
+        string? cursor = null;
+        for (var pageNumber = 0; pageNumber < 5; pageNumber++)
+        {
+            var page = await accounts.GetKeysetPagedAsync(1, cursor, null, keys => keys.Descending(a => a.Name), cancellationToken: Ct);
+            walked.AddRange(page.Items.Select(a => a.Id));
+            if (!page.HasNext) break;
+            cursor = page.LastCursor;
+        }
+        AssertIds([2, 1], walked); // a3 is soft deleted, b4 belongs to beta
+
+        // a row of another tenant that this context tracks (loaded around the filter) is not returned by id
+        var db = scope.ServiceProvider.GetRequiredService<IntegrationDbContext>();
+        await db.Accounts.IgnoreTenantFilter().SingleAsync(a => a.Id == 4, Ct);
+        Assert.Null(await accounts.GetByIdAsync(4, cancellationToken: Ct));
+        Assert.NotNull(await accounts.GetByIdAsync(1, cancellationToken: Ct));
+    }
+
+    [Fact]
     public async Task Soft_delete_bypasses_keep_the_tenant_and_IgnoreTenantFilter_keeps_soft_delete()
     {
         var host = TenantHost();

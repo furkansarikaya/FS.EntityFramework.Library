@@ -138,6 +138,59 @@ public sealed class DomainEventTests
     }
 
     [Fact]
+    public async Task Configured_propagation_aborts_save_on_handler_failure()
+    {
+        using var host = TestHost.Build(b => b.WithDomainEvents(options => options.OnHandlerError = DomainEventHandlerErrorBehavior.Propagate)
+            .UsingDefaultDispatcher()
+            .WithHandler<OrderPlaced, FailingSyncOrderPlacedHandler>()
+            .Complete());
+        var order = new Order { Number = "E-policy" };
+        order.Place();
+        host.Db.Orders.Add(order);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => host.Db.SaveChangesAsync(Ct));
+
+        Assert.Equal("sync handler failure", exception.Message);
+        Assert.Empty(await host.FreshContext().Orders.ToListAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Configured_handler_order_uses_full_type_name()
+    {
+        using var host = TestHost.Build(b => b.WithDomainEvents(options => options.OrderHandlersByTypeName = true)
+            .UsingDefaultDispatcher()
+            .WithHandler<OrderPlaced, ZOrderPlacedHandler>()
+            .WithHandler<OrderPlaced, AOrderPlacedHandler>()
+            .Complete());
+
+        await host.Services.GetRequiredService<IDomainEventDispatcher>()
+            .DispatchAsync(new OrderPlaced(Guid.Parse("00000000-0000-7000-8000-0000000000ab"), "E-order"), Ct);
+
+        Assert.Equal(["A", "Z"], host.Events.Entries);
+    }
+
+    [Fact]
+    public async Task Configured_sequential_handlers_wait_for_each_handler()
+    {
+        using var host = TestHost.Build(b => b.WithDomainEvents(options => options.RunHandlersInParallel = false)
+            .UsingDefaultDispatcher()
+            .WithHandler<OrderPlaced, SequentialOrderPlacedHandler>()
+            .WithHandler<OrderPlaced, FollowingOrderPlacedHandler>()
+            .Complete());
+        var gate = new DispatchGate();
+        host.Root.GetRequiredService<GateHolder>().Gate = gate;
+
+        var dispatch = host.Services.GetRequiredService<IDomainEventDispatcher>()
+            .DispatchAsync(new OrderPlaced(Guid.Parse("00000000-0000-7000-8000-0000000000ac"), "E-sequential"), Ct);
+        await gate.Started.Task;
+        Assert.Equal(["first-started"], host.Events.Entries);
+
+        gate.Release.SetResult();
+        await dispatch;
+        Assert.Equal(["first-started", "first-finished", "second"], host.Events.Entries);
+    }
+
+    [Fact]
     public async Task Handler_failures_are_logged_as_errors_with_the_exception_the_handler_threw()
     {
         // Regression: failures went to Debug.WriteLine only (invisible in Release), and a synchronous throw reached the
@@ -264,7 +317,12 @@ public sealed class DomainEventTests
     public void Handler_discovery_variants_register_handlers_from_the_given_assemblies()
     {
         var assembly = typeof(DomainEventTests).Assembly;
-        Type[] placedHandlers = [typeof(FailingAsyncOrderPlacedHandler), typeof(FailingSyncOrderPlacedHandler), typeof(OrderPlacedHandler)];
+        Type[] placedHandlers =
+        [
+            typeof(AOrderPlacedHandler), typeof(ChainingOrderPlacedHandler), typeof(CyclingOrderPlacedHandler),
+            typeof(FailingAsyncOrderPlacedHandler), typeof(FailingSyncOrderPlacedHandler), typeof(FollowingOrderPlacedHandler),
+            typeof(OrderPlacedHandler), typeof(SequentialOrderPlacedHandler), typeof(ZOrderPlacedHandler)
+        ];
 
         IServiceCollection Discover(Action<IDomainEventsConfigurationBuilder> discover)
         {
@@ -281,7 +339,7 @@ public sealed class DomainEventTests
         Assert.Equal(placedHandlers, HandlersFor<OrderPlaced>(Discover(e => e.WithAutoHandlerDiscovery())));
 
         var custom = Discover(e => e.WithCustomHandlerDiscovery(assembly, t => t.Name.StartsWith("Failing"), ServiceLifetime.Transient));
-        Assert.Equal(placedHandlers[..2], HandlersFor<OrderPlaced>(custom));
+        Assert.Equal([typeof(FailingAsyncOrderPlacedHandler), typeof(FailingSyncOrderPlacedHandler)], HandlersFor<OrderPlaced>(custom));
         Assert.All(custom.Where(d => d.ServiceType == typeof(IDomainEventHandler<OrderPlaced>)), d => Assert.Equal(ServiceLifetime.Transient, d.Lifetime));
         Assert.Equal(placedHandlers, HandlersFor<OrderPlaced>(Discover(e => e.WithCustomHandlerDiscovery(assembly))));
 
@@ -322,11 +380,16 @@ public sealed class DomainEventTests
             .Select(d => d.Inner.GetType())
             .OrderBy(t => t.Name, StringComparer.Ordinal);
 
-        Assert.Equal([typeof(FailingAsyncOrderPlacedHandler), typeof(FailingSyncOrderPlacedHandler), typeof(OrderPlacedHandler)], decorated);
+        Assert.Equal(
+        [
+            typeof(AOrderPlacedHandler), typeof(ChainingOrderPlacedHandler), typeof(CyclingOrderPlacedHandler),
+            typeof(FailingAsyncOrderPlacedHandler), typeof(FailingSyncOrderPlacedHandler), typeof(FollowingOrderPlacedHandler),
+            typeof(OrderPlacedHandler), typeof(SequentialOrderPlacedHandler), typeof(ZOrderPlacedHandler)
+        ], decorated);
         Assert.Contains(services, d => d.ServiceType == typeof(OrderPlacedHandler));
 
         var plain = new ServiceCollection().AddDomainEventHandlersWithDecorator(assembly);
-        Assert.Equal(3, HandlersFor<OrderPlaced>(plain).Length);
+        Assert.Equal(9, HandlersFor<OrderPlaced>(plain).Length);
     }
 
     [Fact]

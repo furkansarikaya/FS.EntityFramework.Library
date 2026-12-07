@@ -41,6 +41,33 @@ Packages:
   stamps, soft delete `DeletedBy` and change history read the user through it. An application registration wins in
   any order, also without `WithAudit()` (then `WithSoftDelete()` fills `DeletedBy` too; see the
   [upgrade guide](docs/migration/upgrading.md#audit-user-and-stamps)).
+- **Composite keyset paging.** `IRepository.GetKeysetPagedAsync` (predicate, `BaseSpecification<T>` or
+  `DomainSpecification<T>`), `GetKeysetPagedWithFilterAsync(FilterModel)` and `IDomainRepository.FindKeysetPagedAsync`
+  page by several keys with mixed directions (`keys => keys.Descending(o => o.CreatedAt).Ascending(o => o.Number)`),
+  the primary key appended as tie-breaker, forward and backward. Opaque Base64Url cursors carry the key values and a
+  checksum (an integrity check, **not** a signature); values are bound as parameters. Nullable keys, value-converted,
+  shadow and unsupported types are rejected with the reason. The `FilterModel` overload applies `SortableProperties`,
+  `ExcludeFromFiltering()`, `MaxSortItems` and `MaxPageSize` (see [Paging](docs/configuration/paging.md#composite-keyset-paging)).
+- **Streaming.** `IRepository.StreamAsync` (predicate, projection, `BaseSpecification<T>`, `DomainSpecification<T>`)
+  and `IDomainRepository.StreamAsync(spec)` return `IAsyncEnumerable<T>` over `AsAsyncEnumerable()`; the `stream`
+  operation is measured over the whole enumeration (completed, abandoned, canceled or failed).
+- `IRepository.GetByIdsAsync`, `MaxByAsync`/`MinByAsync` (null values skipped, as LINQ), `GetAsync(ISpecification<T>)` (everything a
+  `DomainSpecification<T>` configures, as `DomainRepository` applies it) and `BulkUpdateAsync`.
+- **Domain event dispatch options** (`WithDomainEvents(options => ...)` or `.WithDispatchOptions(...)`):
+  `RunHandlersInParallel`, `OnHandlerError` (`Isolate`/`Propagate`), `OrderHandlersByTypeName` and
+  `MaxDispatchPasses` (events raised by handlers are dispatched in the same save, up to the limit; a handler cycle
+  fails the save). The defaults are the 10.x behavior.
+- **Post-save domain event handlers.** `IDomainEventPostSaveHandler<TEvent>` (`WithPostSaveHandler<,>()`, assembly
+  scanning, `AddDomainEventPostSaveHandler<,>()`) runs after the rows were written, for every event of the save; inside
+  a unit of work transaction after `CommitTransactionAsync` (discarded on rollback). Held events belong to their
+  transaction and never run after a rollback or on another transaction's commit: for transactions the library did not
+  start, `DispatchPostSaveDomainEventsAsync(transaction)` runs them after your commit (a `TransactionScope`'s after it
+  completed: `DispatchPostSaveDomainEventsAsync()`); events of a transaction that ended without that call are
+  discarded with a warning by the next save. Post-save events follow unaccepted changes, so the execution strategy
+  retry pattern (`SaveChangesAsync(false)`, rollback, save again in a new transaction) runs them once, for the
+  committed attempt; an event is taken over only while its own entity is still pending (a detached entity drops its
+  events), and a synchronous `SaveChanges()` refuses to take them over (`InvalidOperationException`). Savepoint rollbacks are not tracked (documented).
+  Failures are isolated. See [Domain events](docs/configuration/domain-events.md#post-save-handlers).
 - Dynamic filtering now supports `FilterableProperties` and `SortableProperties`, request limits for filter items,
   sort items, `in` values and page size, and `ExcludeFromFiltering()` model configuration. Defaults preserve the existing behavior.
 
@@ -63,10 +90,14 @@ Packages:
   generic code at run time carry `[RequiresUnreferencedCode]`/`[RequiresDynamicCode]`: assembly scanning
   (`WithAutoRepositoryDiscovery`, `WithAutoHandlerDiscovery…`, `AddDomainEventHandlersFrom…`, `WithRepositoriesFromAssembly`,
   `ComplexValueObjectsFromAssembly`, `ConfigureUlidEntities`), dynamic filtering (`BuildFilterExpression`, `ApplyFilter`,
-  `ApplySort`, `GetPagedWithFilterAsync`), `WithChangeHistory()` and the `FSDbContext` constructors (as EF Core's
+  `ApplySort`, `GetPagedWithFilterAsync`), keyset paging (`GetKeysetPaged…Async`, `FindKeysetPagedAsync`),
+  `WithChangeHistory()` and the `FSDbContext` constructors (as EF Core's
   `DbContext`).
 - Dynamic filter operator aliases resolve directly to `FilterOperator` values through a frozen, case-insensitive map. Invalid operators retain the existing `ArgumentException` behavior.
 - Unit of Work repository caches use runtime `Type` keys, and repeated sort/include/string method reflection is resolved once and cached.
+- `BulkUpdate` is obsolete; use `BulkUpdateAsync` (same tracked update).
+- `DomainRepository` and `BaseRepository` share one specification evaluator, so `DomainSpecification<T>` means the same
+  through `IRepository.GetAsync`, keyset paging and streaming as through `IDomainRepository`.
 
 ### Breaking changes
 
@@ -74,14 +105,18 @@ Packages:
   (see [soft delete](docs/configuration/soft-delete.md#set-based-repository-operations)).
 - **`IRepository<TEntity,TKey>` has new members** (`SoftDeleteWhereAsync`, `RestoreWhereAsync`, `PurgeDeletedAsync`,
   `ExecuteDeleteWhereAsync`, `HardDeleteWhereAsync`, `ExecuteUpdateWhereAsync`). Custom implementations must add them or
-  inherit from `BaseRepository<TEntity,TKey>` (see [upgrade guide](docs/migration/upgrading.md#new-members-on-irepository)).
+  inherit from `BaseRepository<TEntity,TKey>` (see [upgrade guide](docs/migration/upgrading.md#repository-interfaces)).
 
 - **Trimming annotations reach your code.** Calling the APIs listed under *Changed* from a project that runs the trim
   or AOT analyzers now reports IL2026/IL3050 (and IL2091 where a generic argument does not carry the annotations of the
   type parameter it is passed to). Mark your own entry points the same way or suppress with a justification; nothing
   changes at run time. Entity, aggregate and context type parameters now carry `[DynamicallyAccessedMembers]`, so a
   generic method of yours that forwards its own type parameter needs the same annotation.
-
+- **Repository interfaces.** `IRepository<TEntity, TKey>` and `IDomainRepository<TAggregate, TKey>` have new members
+  (above) without default implementations; `FindAsync`/`FindAsync<TResult>` (both interfaces) and
+  `IDomainRepository.FindWithSelectorAsync` return `IReadOnlyList<T>` instead of `IEnumerable<T>`. Migration: classes
+  deriving from `BaseRepository`/`DomainRepository` need nothing; direct implementations add the members and change
+  the return types (see [upgrade guide](docs/migration/upgrading.md#repository-interfaces)).
 - **Metrics follow the OpenTelemetry conventions.** Before: `repository.operations`, `events.dispatch.duration` (ms),
   attributes `operation`, `error_type`, ... Now: `fs.efcore.*` instruments, durations in seconds (`s`) with advised
   bucket boundaries, annotation units (`{operation}`, ...), attributes `fs.efcore.*` and `error.type` (full exception

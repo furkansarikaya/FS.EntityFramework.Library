@@ -1,5 +1,6 @@
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.FluentConfiguration;
+using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 
@@ -75,6 +76,99 @@ internal sealed class RepositoryOperationObserver(
     /// </summary>
     internal Task<TResult> Measure<TState, TResult>(string operation, TState state, Func<TState, Task<TResult>> action) =>
         IsObserved ? MeasureState(operation, state, action) : action(state);
+
+    /// <summary>Observes the complete lifetime of an asynchronous enumeration.</summary>
+    internal async IAsyncEnumerable<T> MeasureStream<T>(string operation, IAsyncEnumerable<T> source,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        if (!IsObserved)
+        {
+            await foreach (var item in source.WithCancellation(cancellationToken).ConfigureAwait(false))
+                yield return item;
+            yield break;
+        }
+
+        using var activity = FSEntityFrameworkTracing.StartActivity(tracingEnabled, "fs.efcore.repository." + operation);
+        if (activity is { IsAllDataRequested: true })
+        {
+            activity.SetTag(FSEntityFrameworkMetrics.OperationTag, operation);
+            activity.SetTag(FSEntityFrameworkTracing.EntityTypeTag, _entityTypeName);
+        }
+        var recordMetrics = metrics is { RepositoryEnabled: true } && !RepositoryOperationScope.Active;
+        var start = recordMetrics ? timeProvider.GetTimestamp() : 0L;
+        var previousScope = RepositoryOperationScope.Active;
+        RepositoryOperationScope.Active = true;
+        string? errorType = null;
+        var errorRecorded = false;
+        IAsyncEnumerator<T>? enumerator = null;
+        try
+        {
+            try
+            {
+                enumerator = source.GetAsyncEnumerator(cancellationToken);
+            }
+            catch (Exception exception)
+            {
+                errorType = FSEntityFrameworkTracing.ErrorType(exception);
+                activity?.SetError(exception);
+                if (recordMetrics)
+                {
+                    metrics!.RecordRepositoryError(operation, errorType);
+                    errorRecorded = true;
+                }
+                throw;
+            }
+            while (true)
+            {
+                bool hasNext;
+                try
+                {
+                    hasNext = await enumerator.MoveNextAsync();
+                }
+                catch (Exception exception)
+                {
+                    errorType = FSEntityFrameworkTracing.ErrorType(exception);
+                    activity?.SetError(exception);
+                    if (recordMetrics)
+                    {
+                        metrics!.RecordRepositoryError(operation, errorType);
+                        errorRecorded = true;
+                    }
+                    throw;
+                }
+                if (!hasNext) break;
+                // Do not classify repository work performed by the consumer between MoveNext calls as nested inside
+                // this stream; the measured duration still spans the full enumeration.
+                RepositoryOperationScope.Active = previousScope;
+                yield return enumerator.Current;
+                RepositoryOperationScope.Active = true;
+            }
+        }
+        finally
+        {
+            try
+            {
+                if (enumerator is not null) await enumerator.DisposeAsync();
+            }
+            catch (Exception exception)
+            {
+                errorType ??= FSEntityFrameworkTracing.ErrorType(exception);
+                activity?.SetError(exception);
+                if (recordMetrics && !errorRecorded)
+                    metrics!.RecordRepositoryError(operation, errorType);
+                throw;
+            }
+            finally
+            {
+                RepositoryOperationScope.Active = previousScope;
+                if (recordMetrics)
+                {
+                    metrics!.RecordRepositoryOperation(operation);
+                    metrics.RecordRepositoryDuration(operation, timeProvider.GetElapsedTime(start).TotalSeconds, errorType);
+                }
+            }
+        }
+    }
 
     // Separate method: the capturing lambda's closure is allocated only on the observed path
     private Task<TResult> MeasureState<TState, TResult>(string operation, TState state, Func<TState, Task<TResult>> action) =>

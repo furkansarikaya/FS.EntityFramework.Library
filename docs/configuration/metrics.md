@@ -43,9 +43,11 @@ name of the exception type) on failures.
 `fs.efcore.operation` values (lower_snake_case): `add`, `update`, `delete`, `hard_delete`, `restore`, `bulk_insert`,
 `bulk_update`, `bulk_delete`, `save_changes`, `get`, `get_by_id`, `get_all`, `get_with_includes`,
 `get_with_include_string`, `first_or_default`, `single_or_default`, `any`, `exists`, `find`, `count`, `get_paged`,
-`get_paged_with_filter`, `get_cursor_paged`. `DomainRepository` specification queries use the same names where the
+`get_paged_with_filter`, `get_cursor_paged`, `get_keyset_paged`, `get_keyset_paged_with_filter`, `get_by_ids`,
+`max_by`, `min_by`, `stream` (measured from the first row request to the end of the enumeration). `DomainRepository`
+specification queries use the same names where the
 query is the same (`find`, `any`, `count`, `first_or_default`, `single_or_default`, `get_by_id` with a selector) plus
-`find_with_selector` and `find_paged`; its `GetByIdAsync`, `AddAsync`, `UpdateAsync` and `RemoveAsync` delegate to the
+`find_with_selector`, `find_paged` and `find_keyset_paged`; its `GetByIdAsync`, `AddAsync`, `UpdateAsync` and `RemoveAsync` delegate to the
 `IRepository` and are measured there (`get_by_id`, `add`, `update`, `delete`). Projection overloads use the name of the
 method they mirror.
 
@@ -94,6 +96,7 @@ creates the source up front to make that unlikely, but matching by name is alway
 | `fs.efcore.unit_of_work.save_changes` | | `UnitOfWork.SaveChangesAsync` |
 | `fs.efcore.unit_of_work.transaction.begin` / `.commit` / `.rollback` | `fs.efcore.transaction.operation` | `UnitOfWork` transaction methods |
 | `fs.efcore.domain_event.dispatch` | `fs.efcore.event.type`, `fs.efcore.handler.count` | `DomainEventDispatcher`, one per event |
+| `fs.efcore.domain_event.dispatch_after_save` | `fs.efcore.event.type`, `fs.efcore.handler.count` | `DomainEventDispatcher`, one per event when the [post-save handlers](domain-events.md#post-save-handlers) run |
 | `fs.efcore.outbox.publish` | `fs.efcore.outbox.message.type`, `fs.efcore.outbox.message.id` | `OutboxProcessor<TContext>`, one per publish attempt |
 
 A failed operation sets the activity status to `Error` and adds `error.type` (the full name of the exception type); the

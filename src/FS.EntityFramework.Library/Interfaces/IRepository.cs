@@ -179,8 +179,61 @@ public interface IRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)
     /// <param name="entities">The entities to update</param>
     /// <param name="saveChanges">Whether to immediately save changes to the database</param>
     /// <param name="cancellationToken">Cancellation token</param>
+    [Obsolete("Use BulkUpdateAsync. BulkUpdate will be removed in the next major version.")]
     Task BulkUpdate(IEnumerable<TEntity> entities, bool saveChanges = false, CancellationToken cancellationToken = default);
-    
+
+    /// <summary>
+    /// Updates multiple entities through the change tracker (<c>UpdateRange</c>: every entity is marked
+    /// <c>Modified</c>, all columns are written, interceptors, audit and concurrency tokens apply) and, with
+    /// <paramref name="saveChanges"/>, saves them. Not a set-based <c>ExecuteUpdate</c>: use
+    /// <c>ExecuteUpdateWhereAsync</c> for that.
+    /// </summary>
+    /// <param name="entities">The entities to update</param>
+    /// <param name="saveChanges">Whether to immediately save changes to the database</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    Task BulkUpdateAsync(IEnumerable<TEntity> entities, bool saveChanges = false, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Gets the entities whose primary key is in <paramref name="ids"/>, in one query: <c>WHERE Id IN (...)</c> with
+    /// the keys bound as parameters, never as SQL text (EF Core's parameterized collection translation; how many
+    /// parameters, padded or a single array/JSON parameter, depends on EF Core and the provider). Keys without an
+    /// entity are left out; the order of the result is not defined.
+    /// </summary>
+    /// <param name="ids">The primary keys; an empty collection returns an empty list without a query.</param>
+    /// <param name="disableTracking">Whether to disable change tracking (default: untracked).</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    /// <returns>The entities found.</returns>
+    Task<IReadOnlyList<TEntity>> GetByIdsAsync(IReadOnlyCollection<TKey> ids, bool disableTracking = true,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Gets the entity with the greatest <paramref name="selector"/> value (<c>OrderByDescending(selector).FirstOrDefault()</c>,
+    /// one row read), or <see langword="null"/> when no entity matches. Ties are resolved by the database. Rows whose
+    /// value is <see langword="null"/> are skipped, as by LINQ's <c>MaxBy</c>/<c>MinBy</c> (the same on every provider).
+    /// </summary>
+    /// <typeparam name="TValue">The type of the compared value.</typeparam>
+    /// <param name="selector">The compared value, for example <c>o =&gt; o.CreatedAt</c>.</param>
+    /// <param name="predicate">Optional filter.</param>
+    /// <param name="disableTracking">Whether to disable change tracking (default: untracked).</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    /// <returns>The entity, or <see langword="null"/>.</returns>
+    Task<TEntity?> MaxByAsync<TValue>(Expression<Func<TEntity, TValue>> selector,
+        Expression<Func<TEntity, bool>>? predicate = null, bool disableTracking = true, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Gets the entity with the least <paramref name="selector"/> value (<c>OrderBy(selector).FirstOrDefault()</c>,
+    /// one row read), or <see langword="null"/> when no entity matches. Ties are resolved by the database. Rows whose
+    /// value is <see langword="null"/> are skipped, as by LINQ's <c>MaxBy</c>/<c>MinBy</c> (the same on every provider).
+    /// </summary>
+    /// <typeparam name="TValue">The type of the compared value.</typeparam>
+    /// <param name="selector">The compared value, for example <c>o =&gt; o.CreatedAt</c>.</param>
+    /// <param name="predicate">Optional filter.</param>
+    /// <param name="disableTracking">Whether to disable change tracking (default: untracked).</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    /// <returns>The entity, or <see langword="null"/>.</returns>
+    Task<TEntity?> MinByAsync<TValue>(Expression<Func<TEntity, TValue>> selector,
+        Expression<Func<TEntity, bool>>? predicate = null, bool disableTracking = true, CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Deletes multiple entities matching the predicate in a single operation
     /// </summary>
@@ -240,9 +293,144 @@ public interface IRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)
     /// <returns>A read-only list of entities matching the specification</returns>
     Task<IReadOnlyList<TEntity>> GetAsync(BaseSpecification<TEntity> spec,
         CancellationToken cancellationToken = default);
-    
+
+    /// <summary>
+    /// Gets the entities of a domain specification (<see cref="Domain.DomainSpecification{T}"/>) exactly as
+    /// <c>IDomainRepository.FindAsync</c> reads them: query filter settings, tag, split query, criteria, additional
+    /// criteria, search, includes (also filtered and <c>ThenInclude</c> chains), distinct, grouping, ordering, paging
+    /// or limit, and tracking (untracked by default).
+    /// </summary>
+    /// <param name="specification">The specification.</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    /// <returns>The entities.</returns>
+    Task<IReadOnlyList<TEntity>> GetAsync(Domain.ISpecification<TEntity> specification, CancellationToken cancellationToken = default);
+
+    // Streaming
+
+    /// <summary>
+    /// Streams the matching entities, untracked, without loading them all: the query runs when the enumeration starts
+    /// and rows are read as they are consumed (<c>AsAsyncEnumerable()</c>). Measured as the <c>stream</c> operation,
+    /// from the start of the enumeration to its end (completed, abandoned or failed).
+    /// </summary>
+    /// <param name="predicate">Optional filter.</param>
+    /// <param name="orderBy">Optional ordering.</param>
+    /// <param name="cancellationToken">Cancels the enumeration (combined with a token passed to <c>WithCancellation</c>).</param>
+    /// <returns>A deferred asynchronous sequence; enumerate it once, and do not use the context while enumerating.</returns>
+    IAsyncEnumerable<TEntity> StreamAsync(Expression<Func<TEntity, bool>>? predicate = null,
+        Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Streams a projection of the matching entities (see <see cref="StreamAsync(Expression{Func{TEntity, bool}}?, Func{IQueryable{TEntity}, IOrderedQueryable{TEntity}}?, CancellationToken)"/>).</summary>
+    /// <typeparam name="TResult">The projected type.</typeparam>
+    /// <param name="predicate">Filter, or <see langword="null"/> for all entities.</param>
+    /// <param name="selector">The projection.</param>
+    /// <param name="orderBy">Optional ordering, applied before the projection.</param>
+    /// <param name="cancellationToken">Cancels the enumeration.</param>
+    /// <returns>A deferred asynchronous sequence.</returns>
+    IAsyncEnumerable<TResult> StreamAsync<TResult>(Expression<Func<TEntity, bool>>? predicate,
+        Expression<Func<TEntity, TResult>> selector,
+        Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Streams the entities of a specification, untracked (see <see cref="GetAsync(BaseSpecification{TEntity}, CancellationToken)"/>).</summary>
+    /// <param name="spec">The specification.</param>
+    /// <param name="cancellationToken">Cancels the enumeration.</param>
+    /// <returns>A deferred asynchronous sequence.</returns>
+    IAsyncEnumerable<TEntity> StreamAsync(BaseSpecification<TEntity> spec, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Streams the entities of a domain specification; tracking follows the specification (untracked by default). See
+    /// <see cref="GetAsync(Domain.ISpecification{TEntity}, CancellationToken)"/>.
+    /// </summary>
+    /// <param name="specification">The specification.</param>
+    /// <param name="cancellationToken">Cancels the enumeration.</param>
+    /// <returns>A deferred asynchronous sequence.</returns>
+    IAsyncEnumerable<TEntity> StreamAsync(Domain.ISpecification<TEntity> specification, CancellationToken cancellationToken = default);
+
     // Paging
-    
+
+    /// <summary>
+    /// Reads one keyset (seek) page, ordered by <paramref name="keys"/> with the primary key appended as a tie-breaker:
+    /// <c>GetKeysetPagedAsync(20, page.LastCursor, null, k =&gt; k.Descending(o =&gt; o.CreatedAt))</c>. Unlike
+    /// offset paging, a page costs the same at any depth and rows inserted or deleted elsewhere do not shift pages.
+    /// </summary>
+    /// <param name="pageSize">The number of entities per page (at least 1).</param>
+    /// <param name="afterCursor">The <c>LastCursor</c> of a page, for the page after it; <see langword="null"/> for the first page.</param>
+    /// <param name="beforeCursor">The <c>FirstCursor</c> of a page, for the page before it (in the same order).</param>
+    /// <param name="keys">The sort keys; mixed directions are allowed. See <see cref="KeysetBuilder{T}"/> for supported keys.</param>
+    /// <param name="predicate">Optional filter.</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    /// <returns>
+    /// The page (untracked) with opaque <c>FirstCursor</c>/<c>LastCursor</c> (<see langword="null"/> for an empty
+    /// page). <c>HasNext</c>/<c>HasPrevious</c> follow <c>GetCursorPagedAsync</c>: the side a cursor came from counts
+    /// as having a page.
+    /// </returns>
+    /// <remarks>
+    /// A cursor is Base64Url JSON of the key values with a checksum. The checksum detects a cursor issued for other keys
+    /// or another entity and corrupted cursors; it is not a signature, so a client can build a cursor. That only moves
+    /// where the page starts inside the same query (filters and query filters still apply), and cursor values are
+    /// always bound as query parameters. Cursors stay valid while the keys stay the same.
+    /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// A cursor is malformed, too long or was issued for other keys; both cursors are given; or a key is not supported.
+    /// </exception>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    Task<ICursorPaginate<TEntity, string>> GetKeysetPagedAsync(int pageSize, string? afterCursor, string? beforeCursor,
+        Action<KeysetBuilder<TEntity>> keys, Expression<Func<TEntity, bool>>? predicate = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads one keyset page of the entities of a specification (criteria and includes); see
+    /// <see cref="GetKeysetPagedAsync(int, string?, string?, Action{KeysetBuilder{TEntity}}, Expression{Func{TEntity, bool}}?, CancellationToken)"/>.
+    /// </summary>
+    /// <param name="spec">Criteria and includes; it must not order, group or page (the keys define that).</param>
+    /// <param name="pageSize">The number of entities per page (at least 1).</param>
+    /// <param name="afterCursor">The <c>LastCursor</c> of a page, for the page after it.</param>
+    /// <param name="beforeCursor">The <c>FirstCursor</c> of a page, for the page before it.</param>
+    /// <param name="keys">The sort keys.</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    /// <returns>The page with opaque cursors.</returns>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    Task<ICursorPaginate<TEntity, string>> GetKeysetPagedAsync(BaseSpecification<TEntity> spec, int pageSize,
+        string? afterCursor, string? beforeCursor, Action<KeysetBuilder<TEntity>> keys, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads one keyset page of the entities of a domain specification (criteria, search, includes, query filter
+    /// settings, tracking); see
+    /// <see cref="GetKeysetPagedAsync(int, string?, string?, Action{KeysetBuilder{TEntity}}, Expression{Func{TEntity, bool}}?, CancellationToken)"/>.
+    /// </summary>
+    /// <param name="specification">The specification; it must not order, group, page or limit (the keys define that).</param>
+    /// <param name="pageSize">The number of entities per page (at least 1).</param>
+    /// <param name="afterCursor">The <c>LastCursor</c> of a page, for the page after it.</param>
+    /// <param name="beforeCursor">The <c>FirstCursor</c> of a page, for the page before it.</param>
+    /// <param name="keys">The sort keys.</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    /// <returns>The page with opaque cursors.</returns>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    Task<ICursorPaginate<TEntity, string>> GetKeysetPagedAsync(Domain.ISpecification<TEntity> specification, int pageSize,
+        string? afterCursor, string? beforeCursor, Action<KeysetBuilder<TEntity>> keys, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads one keyset page for an (untrusted) <see cref="FilterModel"/>: its filters and search term select the rows
+    /// and its <see cref="FilterModel.Sorts"/> are the keys, under the registered <see cref="FilterOptions"/>
+    /// (<c>FilterableProperties</c>, <c>SortableProperties</c>, <c>MaxSortItems</c>, <c>MaxPageSize</c>,
+    /// <c>ExcludeFromFiltering()</c>). As with <c>ApplySort</c>, a sort field that is not allowed, unknown, nested or
+    /// cannot be a keyset key (nullable, unordered type, value converter) is skipped; the primary key is always appended.
+    /// </summary>
+    /// <param name="filter">The filter, search term and sorts.</param>
+    /// <param name="pageSize">The number of entities per page (at least 1, at most <c>FilterOptions.MaxPageSize</c>).</param>
+    /// <param name="afterCursor">The <c>LastCursor</c> of a page, for the page after it.</param>
+    /// <param name="beforeCursor">The <c>FirstCursor</c> of a page, for the page before it.</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    /// <returns>The page with opaque cursors.</returns>
+    /// <exception cref="ArgumentException">A cursor is invalid, or a request limit of <see cref="FilterOptions"/> is exceeded.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="pageSize"/> is not positive or exceeds <c>MaxPageSize</c>.</exception>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    Task<ICursorPaginate<TEntity, string>> GetKeysetPagedWithFilterAsync(FilterModel filter, int pageSize,
+        string? afterCursor, string? beforeCursor, CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Gets a paginated list of entities
     /// </summary>
@@ -311,7 +499,7 @@ public interface IRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)
     /// <param name="disableTracking">Whether to disable change tracking</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>An enumerable of matching entities</returns>
-    Task<IEnumerable<TEntity>> FindAsync(Expression<Func<TEntity, bool>> predicate,
+    Task<IReadOnlyList<TEntity>> FindAsync(Expression<Func<TEntity, bool>> predicate,
         Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
         List<Expression<Func<TEntity, object>>>? includes = null,
         bool disableTracking = true,
@@ -451,7 +639,7 @@ public interface IRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)
     /// <param name="orderBy">Optional ordering function applied before projection.</param>
     /// <param name="cancellationToken">A token to cancel the asynchronous operation.</param>
     /// <returns>A collection of projected results matching the predicate.</returns>
-    Task<IEnumerable<TResult>> FindAsync<TResult>(
+    Task<IReadOnlyList<TResult>> FindAsync<TResult>(
         Expression<Func<TEntity, bool>> predicate,
         Expression<Func<TEntity, TResult>> selector,
         Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,

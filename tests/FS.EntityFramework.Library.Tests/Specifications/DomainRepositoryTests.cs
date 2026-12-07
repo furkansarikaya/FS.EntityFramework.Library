@@ -52,6 +52,17 @@ public sealed class DomainRepositoryTests : IDisposable
     private static List<string> Numbers(IEnumerable<Order> orders) => orders.Select(o => o.Number).ToList();
 
     [Fact]
+    public async Task StreamAsync_consumes_domain_specification_without_tracking()
+    {
+        var found = new List<string>();
+        await foreach (var order in _orders.StreamAsync(new TestSpec<Order>(order => order.Tenant == 1).Asc(order => order.Number), Ct))
+            found.Add(order.Number);
+
+        Assert.Equal(["A-1", "A-3"], found);
+        Assert.Empty(_host.Db.ChangeTracker.Entries<Order>());
+    }
+
+    [Fact]
     public async Task FindAsync_applies_the_specification_expression_additional_criteria_and_ordering()
     {
         var spec = new TestSpec<Order>(o => o.Priority >= 1).Where(o => o.Number.StartsWith("A")).Desc(o => o.Priority);

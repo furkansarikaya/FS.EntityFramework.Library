@@ -193,6 +193,26 @@ public sealed class OutboxWriteTests
     }
 
     [Fact]
+    public async Task Integration_events_dispatched_in_a_later_pass_are_still_written()
+    {
+        // Regression: with MaxDispatchPasses > 1 the second pass dispatched and cleared the handler's integration event
+        // before the outbox wrote the events raised during the dispatch, so its row was lost
+        using var host = OutboxTestHost.Build(b => b.WithDomainEvents(o => o.MaxDispatchPasses = 2).UsingDefaultDispatcher()
+            .WithHandler<AccountNoted, AccountNotedHandler>()
+            .Complete());
+        var account = new Account { Name = "dave" };
+        account.Note("deposit one");
+        host.Db.Accounts.Add(account);
+
+        await host.Db.SaveChangesAsync(Ct);
+
+        Assert.Equal(["noted:deposit one"], host.Events.Entries);
+        var message = Assert.Single(await host.MessagesAsync());
+        Assert.Equal(OutboxTestHost.DepositedKey, message.Type);
+        Assert.Empty(account.DomainEvents); // dispatched in the second pass, written once
+    }
+
+    [Fact]
     public async Task Sync_save_with_domain_events_writes_unhandled_integration_events_and_refuses_handled_ones()
     {
         using var host = OutboxTestHost.Build(b => b.WithDomainEvents().UsingDefaultDispatcher()

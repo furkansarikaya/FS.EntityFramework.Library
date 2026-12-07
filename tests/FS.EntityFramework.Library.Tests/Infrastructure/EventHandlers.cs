@@ -1,5 +1,6 @@
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Events;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Time.Testing;
 
 namespace FS.EntityFramework.Library.Tests.Infrastructure;
@@ -40,6 +41,45 @@ public sealed class OrderPlacedHandler(EventLog log, GateHolder? holder = null) 
         }
 
         log.Add($"placed:{domainEvent.Number}");
+    }
+}
+
+public sealed class AOrderPlacedHandler(EventLog log) : IDomainEventHandler<OrderPlaced>
+{
+    public Task Handle(OrderPlaced domainEvent, CancellationToken cancellationToken = default)
+    {
+        log.Add("A");
+        return Task.CompletedTask;
+    }
+}
+
+public sealed class ZOrderPlacedHandler(EventLog log) : IDomainEventHandler<OrderPlaced>
+{
+    public Task Handle(OrderPlaced domainEvent, CancellationToken cancellationToken = default)
+    {
+        log.Add("Z");
+        return Task.CompletedTask;
+    }
+}
+
+public sealed class SequentialOrderPlacedHandler(EventLog log, GateHolder? holder = null) : IDomainEventHandler<OrderPlaced>
+{
+    public async Task Handle(OrderPlaced domainEvent, CancellationToken cancellationToken = default)
+    {
+        log.Add("first-started");
+        var gate = holder!.Gate!;
+        gate.Started.SetResult();
+        await gate.Release.Task;
+        log.Add("first-finished");
+    }
+}
+
+public sealed class FollowingOrderPlacedHandler(EventLog log) : IDomainEventHandler<OrderPlaced>
+{
+    public Task Handle(OrderPlaced domainEvent, CancellationToken cancellationToken = default)
+    {
+        log.Add("second");
+        return Task.CompletedTask;
     }
 }
 
@@ -121,4 +161,81 @@ public sealed class DispatchGate
 public sealed class GateHolder
 {
     public DispatchGate? Gate { get; set; }
+}
+
+/// <summary>Raises a follow-up event (OrderLineAdded) on the tracked order: a second dispatch pass handles it.</summary>
+public sealed class ChainingOrderPlacedHandler(EventLog log, TestDbContext? db = null) : IDomainEventHandler<OrderPlaced>
+{
+    public Task Handle(OrderPlaced domainEvent, CancellationToken cancellationToken = default)
+    {
+        log.Add($"placed:{domainEvent.Number}");
+        db!.Orders.Local.Single(o => o.Id == domainEvent.OrderId).AddLine(1, 7);
+        return Task.CompletedTask;
+    }
+}
+
+/// <summary>Raises the event it handles again: a handler cycle.</summary>
+public sealed class CyclingOrderPlacedHandler(EventLog log, TestDbContext? db = null) : IDomainEventHandler<OrderPlaced>
+{
+    public Task Handle(OrderPlaced domainEvent, CancellationToken cancellationToken = default)
+    {
+        log.Add("cycle");
+        db!.Orders.Local.Single(o => o.Id == domainEvent.OrderId).Place();
+        return Task.CompletedTask;
+    }
+}
+
+/// <summary>Records the event after the save, with the number of orders the context reads from the database then.</summary>
+public sealed class PostSaveOrderPlacedHandler(TestDbContext db, EventLog log) : IDomainEventPostSaveHandler<OrderPlaced>
+{
+    public async Task HandleAfterSave(OrderPlaced domainEvent, CancellationToken cancellationToken = default)
+    {
+        var stored = await db.Orders.AsNoTracking().CountAsync(o => o.Id == domainEvent.OrderId, cancellationToken);
+        log.Add($"after:{domainEvent.Number}:{stored}");
+    }
+}
+
+public sealed class PostSaveOrderLineAddedHandler(EventLog log) : IDomainEventPostSaveHandler<OrderLineAdded>
+{
+    public Task HandleAfterSave(OrderLineAdded domainEvent, CancellationToken cancellationToken = default)
+    {
+        log.Add($"after-line:{domainEvent.ProductId}x{domainEvent.Quantity}");
+        return Task.CompletedTask;
+    }
+}
+
+public sealed class FailingPostSaveOrderPlacedHandler(EventLog log) : IDomainEventPostSaveHandler<OrderPlaced>
+{
+    public async Task HandleAfterSave(OrderPlaced domainEvent, CancellationToken cancellationToken = default)
+    {
+        await Task.Yield();
+        log.Add("after-failing");
+        throw new InvalidOperationException("post-save failure");
+    }
+}
+
+/// <summary>A synchronous custom dispatcher that, like a handler, raises a follow-up event on the tracked order.</summary>
+public sealed class ChainingSyncDispatcher(TestDbContext db, EventLog log) : IDomainEventDispatcher
+{
+    public Task DispatchAsync(IDomainEvent domainEvent, CancellationToken cancellationToken = default)
+    {
+        Dispatch([domainEvent]);
+        return Task.CompletedTask;
+    }
+
+    public Task DispatchAsync(IEnumerable<IDomainEvent> domainEvents, CancellationToken cancellationToken = default)
+    {
+        Dispatch(domainEvents.ToList());
+        return Task.CompletedTask;
+    }
+
+    public void Dispatch(IReadOnlyList<IDomainEvent> domainEvents)
+    {
+        foreach (var domainEvent in domainEvents)
+        {
+            log.Add("sync:" + domainEvent.GetType().Name);
+            if (domainEvent is OrderPlaced placed)
+                db.Orders.Local.Single(o => o.Id == placed.OrderId).AddLine(2, 1);
+        }
+    }
 }

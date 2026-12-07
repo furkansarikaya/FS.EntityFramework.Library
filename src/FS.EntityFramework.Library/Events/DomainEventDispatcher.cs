@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 
 namespace FS.EntityFramework.Library.Events;
 
@@ -19,12 +20,16 @@ public class DomainEventDispatcher : IDomainEventDispatcher
     private readonly FSEntityFrameworkMetrics? _metrics;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<DomainEventDispatcher> _logger;
+    private readonly DomainEventDispatchOptions _options;
 
     /// <summary>
     /// Per event type: the handler service type and a typed call of its <c>Handle</c> method, built once (weak keys:
     /// a collectible assembly's event types can still unload).
     /// </summary>
     private static readonly ConditionalWeakTable<Type, Invoker> Invokers = new();
+
+    /// <summary>The same for <see cref="IDomainEventPostSaveHandler{TDomainEvent}"/>.</summary>
+    private static readonly ConditionalWeakTable<Type, Invoker> PostSaveInvokers = new();
     private readonly bool _tracingEnabled;
 
     /// <summary>
@@ -43,6 +48,7 @@ public class DomainEventDispatcher : IDomainEventDispatcher
         _metrics = serviceProvider.GetService<FSEntityFrameworkMetrics>();
         _timeProvider = serviceProvider.GetTimeProviderOrSystem();
         _logger = serviceProvider.GetService<ILogger<DomainEventDispatcher>>() ?? NullLogger<DomainEventDispatcher>.Instance;
+        _options = serviceProvider.GetService<DomainEventDispatchOptions>() ?? new DomainEventDispatchOptions();
         _tracingEnabled = serviceProvider.GetService<TracingEnabled>() != null;
     }
 
@@ -52,73 +58,145 @@ public class DomainEventDispatcher : IDomainEventDispatcher
     /// <param name="domainEvent">The domain event to dispatch</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>A task representing the asynchronous operation</returns>
+    /// <remarks>
+    /// Handlers run as <see cref="DomainEventDispatchOptions"/> configures them: by default in parallel, in
+    /// registration order, with failures isolated (logged and counted, never thrown).
+    /// </remarks>
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The event type is the run-time type of an event instance and the handlers are resolved from the container, which keeps their constructors. EF Core (DbContext) is itself not trim or AOT compatible, so applications using this library already accept run-time generic instantiation.")]
     public async Task DispatchAsync(IDomainEvent domainEvent, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(domainEvent);
         var domainEventType = domainEvent.GetType();
         var eventTypeName = FSEntityFrameworkTracing.TypeName(domainEventType);
         var startTimestamp = _metrics != null ? _timeProvider.GetTimestamp() : 0L;
-        using var activity = StartDispatchActivity(eventTypeName);
+        using var activity = StartDispatchActivity("fs.efcore.domain_event.dispatch", eventTypeName);
 
         // Handlers start their own repository operations: they are not part of an operation that saved the events
         RepositoryOperationScope.Active = false;
 
-        var invoker = Invokers.GetValue(domainEventType, static type => new Invoker(type));
-        object?[] handlers;
-        try
-        {
-            handlers = _serviceProvider.GetServices(invoker.HandlerType).ToArray();
-        }
-        catch (Exception ex)
-        {
-            // A handler that cannot be resolved (constructor throws, missing dependency) is a handler failure:
-            // isolated like one that throws, so the save goes on. The container resolves the handlers of an event
-            // together, so the event's handlers are skipped (logged, counted)
-            var handlerTypeName = FSEntityFrameworkTracing.TypeName(invoker.HandlerType);
-            _metrics?.RecordEventHandlerError(eventTypeName, handlerTypeName);
-            activity?.SetError(ex);
-            _logger.LogError(ex, "Error resolving handlers {HandlerType} for event {EventType}", handlerTypeName, eventTypeName);
-            handlers = [];
-        }
-
-        var tasks = new List<Task>();
-        var handlerCount = 0;
-        foreach (var handler in handlers)
-        {
-            if (handler == null) continue;
-            handlerCount++;
-
-            try
-            {
-                var task = invoker.Invoke(handler, domainEvent, cancellationToken);
-                if (task != null)
-                {
-                    tasks.Add(WrapHandlerTask(task, eventTypeName, FSEntityFrameworkTracing.TypeName(handler.GetType()), activity));
-                }
-            }
-            catch (Exception ex)
-            {
-                var handlerTypeName = FSEntityFrameworkTracing.TypeName(handler.GetType());
-                _metrics?.RecordEventHandlerError(eventTypeName, handlerTypeName);
-                activity?.SetError(ex);
-                _logger.LogError(ex, "Error invoking handler {HandlerType} for event {EventType}", handlerTypeName, eventTypeName);
-            }
-        }
+        var invoker = Invokers.GetValue(domainEventType, static type => new Invoker(type, postSave: false));
+        var handlerCount = await RunHandlersAsync(invoker, domainEvent, eventTypeName, activity,
+            isolate: _options.OnHandlerError == DomainEventHandlerErrorBehavior.Isolate, cancellationToken);
 
         activity?.SetTag(FSEntityFrameworkTracing.HandlerCountTag, handlerCount);
-
-        // WrapHandlerTask isolates every handler failure, so this never throws
-        await Task.WhenAll(tasks);
-
         _metrics?.RecordEventDispatched(eventTypeName);
         _metrics?.RecordEventDispatchDuration(eventTypeName, _timeProvider.GetElapsedTime(startTimestamp).TotalSeconds);
     }
 
     /// <summary>
-    /// Wraps a handler task to catch async exceptions individually,
-    /// preventing a single faulted handler from crashing the entire dispatch.
+    /// Runs the <see cref="IDomainEventPostSaveHandler{TDomainEvent}"/>s of committed events, event after event, with
+    /// the <see cref="DomainEventDispatchOptions"/> concurrency and order. Failures are always isolated (logged and
+    /// counted): the data is already committed.
     /// </summary>
-    private async Task WrapHandlerTask(Task handlerTask, string eventTypeName, string handlerTypeName, Activity? activity)
+    /// <param name="domainEvents">The events, in the order they were dispatched.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task representing the asynchronous operation.</returns>
+    public async Task DispatchAfterSaveAsync(IReadOnlyList<IDomainEvent> domainEvents, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(domainEvents);
+        foreach (var domainEvent in domainEvents)
+        {
+            var eventTypeName = FSEntityFrameworkTracing.TypeName(domainEvent.GetType());
+            var invoker = PostSaveInvokers.GetValue(domainEvent.GetType(), static type => new Invoker(type, postSave: true));
+            using var activity = StartDispatchActivity("fs.efcore.domain_event.dispatch_after_save", eventTypeName);
+            RepositoryOperationScope.Active = false;
+            var handlerCount = await RunHandlersAsync(invoker, domainEvent, eventTypeName, activity, isolate: true, cancellationToken);
+            activity?.SetTag(FSEntityFrameworkTracing.HandlerCountTag, handlerCount);
+        }
+    }
+
+    /// <summary>
+    /// Runs the handlers of <paramref name="domainEvent"/> (in parallel or one after the other, in registration or
+    /// type-name order). Isolated failures are logged and counted; otherwise the first failure is counted and thrown
+    /// after the handlers that already started have finished.
+    /// </summary>
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The handler type is built from the run-time type of an event instance and the handlers are resolved from the container, which keeps their constructors. EF Core (DbContext) is itself not trim or AOT compatible, so applications using this library already accept run-time generic instantiation.")]
+    private async Task<int> RunHandlersAsync(Invoker invoker, IDomainEvent domainEvent, string eventTypeName,
+        Activity? activity, bool isolate, CancellationToken cancellationToken)
+    {
+        var handlers = new List<object>();
+        try
+        {
+            foreach (var handler in _serviceProvider.GetServices(invoker.HandlerType))
+            {
+                if (handler != null)
+                    handlers.Add(handler);
+            }
+        }
+        catch (Exception ex)
+        {
+            // A handler that cannot be resolved (constructor throws, missing dependency) is a handler failure. The
+            // container resolves the handlers of an event together, so none of them runs: isolated, the event's
+            // handlers are skipped (logged, counted) and the save goes on; propagated, the save fails
+            RecordHandlerError(ex, eventTypeName, FSEntityFrameworkTracing.TypeName(invoker.HandlerType), activity,
+                isolate ? "Error resolving handlers {HandlerType} for event {EventType}" : null);
+            if (!isolate)
+                throw;
+            return 0;
+        }
+
+        if (_options.OrderHandlersByTypeName)
+            handlers.Sort(static (x, y) => string.CompareOrdinal(x.GetType().FullName, y.GetType().FullName));
+
+        List<Task>? running = null;
+        ExceptionDispatchInfo? failure = null;
+        foreach (var handler in handlers)
+        {
+            var handlerTypeName = FSEntityFrameworkTracing.TypeName(handler.GetType());
+            Task? task;
+            try
+            {
+                task = invoker.Invoke(handler, domainEvent, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                RecordHandlerError(ex, eventTypeName, handlerTypeName, activity,
+                    isolate ? "Error invoking handler {HandlerType} for event {EventType}" : null);
+                if (isolate)
+                    continue;
+                failure = ExceptionDispatchInfo.Capture(ex);
+                break;
+            }
+
+            if (task == null)
+                continue;
+
+            task = ObserveHandlerTask(task, eventTypeName, handlerTypeName, activity, isolate);
+            if (_options.RunHandlersInParallel)
+                (running ??= []).Add(task);
+            else
+                await task; // throws only when not isolated: the following handlers do not run
+        }
+
+        if (running != null)
+        {
+            if (failure == null)
+            {
+                await Task.WhenAll(running);
+            }
+            else
+            {
+                // A handler threw before returning its task: let the started ones finish, then throw that failure
+                try
+                {
+                    await Task.WhenAll(running);
+                }
+                catch
+                {
+                    // already counted; the first failure is the one that propagates
+                }
+            }
+        }
+
+        failure?.Throw();
+        return handlers.Count;
+    }
+
+    /// <summary>
+    /// Counts (and, when isolated, logs and swallows) the failure of a handler task; a single faulted handler never
+    /// stops the others.
+    /// </summary>
+    private async Task ObserveHandlerTask(Task handlerTask, string eventTypeName, string handlerTypeName, Activity? activity, bool isolate)
     {
         try
         {
@@ -126,23 +204,40 @@ public class DomainEventDispatcher : IDomainEventDispatcher
         }
         catch (Exception ex)
         {
-            _metrics?.RecordEventHandlerError(eventTypeName, handlerTypeName);
-            activity?.SetError(ex);
-            _logger.LogError(ex, "Async error in handler {HandlerType} for event {EventType}", handlerTypeName, eventTypeName);
+            RecordHandlerError(ex, eventTypeName, handlerTypeName, activity,
+                isolate ? "Async error in handler {HandlerType} for event {EventType}" : null);
+            if (!isolate)
+                throw;
         }
     }
 
-    private Activity? StartDispatchActivity(string eventTypeName)
+    /// <summary>
+    /// Counts a handler failure and marks the activity; logs it with <paramref name="isolatedMessage"/> when the
+    /// failure is isolated (<see langword="null"/>: propagated, the caller gets the exception, nothing is logged here).
+    /// </summary>
+    private void RecordHandlerError(Exception exception, string eventTypeName, string handlerTypeName, Activity? activity,
+        string? isolatedMessage)
     {
-        var activity = FSEntityFrameworkTracing.StartActivity(_tracingEnabled, "fs.efcore.domain_event.dispatch");
+        _metrics?.RecordEventHandlerError(eventTypeName, handlerTypeName);
+        activity?.SetError(exception);
+        if (isolatedMessage != null)
+#pragma warning disable CA2254 // one of three constant templates, chosen by the caller
+            _logger.LogError(exception, isolatedMessage, handlerTypeName, eventTypeName);
+#pragma warning restore CA2254
+    }
+
+    private Activity? StartDispatchActivity(string name, string eventTypeName)
+    {
+        var activity = FSEntityFrameworkTracing.StartActivity(_tracingEnabled, name);
         activity?.SetTag(FSEntityFrameworkMetrics.EventTypeTag, eventTypeName);
         return activity;
     }
 
     /// <summary>
-    /// Calls <see cref="IDomainEventHandler{TDomainEvent}.Handle"/> through a delegate bound to the event type instead
-    /// of <c>MethodInfo.Invoke</c>: no reflection call per handler, and an exception a handler throws synchronously
-    /// is logged as itself, not wrapped in a <see cref="System.Reflection.TargetInvocationException"/>.
+    /// Calls <see cref="IDomainEventHandler{TDomainEvent}.Handle"/> (or
+    /// <see cref="IDomainEventPostSaveHandler{TDomainEvent}.HandleAfterSave"/>) through a delegate bound to the event
+    /// type instead of <c>MethodInfo.Invoke</c>: no reflection call per handler, and an exception a handler throws
+    /// synchronously is logged as itself, not wrapped in a <see cref="System.Reflection.TargetInvocationException"/>.
     /// </summary>
     private sealed class Invoker
     {
@@ -150,21 +245,25 @@ public class DomainEventDispatcher : IDomainEventDispatcher
 
         [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The event type is the run-time type of an event instance and the handlers are resolved from the container, which keeps their constructors. EF Core (DbContext) is itself not trim or AOT compatible, so applications using this library already accept run-time generic instantiation; value-type events are not supported by AOT.")]
         [UnconditionalSuppressMessage("Trimming", "IL2060", Justification = "The event type is the run-time type of an event instance and the handlers are resolved from the container, which keeps their constructors. EF Core (DbContext) is itself not trim or AOT compatible, so applications using this library already accept run-time generic instantiation; value-type events are not supported by AOT.")]
-        public Invoker(Type eventType)
+        public Invoker(Type eventType, bool postSave)
         {
-            HandlerType = typeof(IDomainEventHandler<>).MakeGenericType(eventType);
-            var method = typeof(Invoker).GetMethod(nameof(InvokeTyped), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            HandlerType = (postSave ? typeof(IDomainEventPostSaveHandler<>) : typeof(IDomainEventHandler<>)).MakeGenericType(eventType);
+            var method = typeof(Invoker).GetMethod(postSave ? nameof(InvokePostSaveTyped) : nameof(InvokeTyped),
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
                 .MakeGenericMethod(eventType);
             _invoke = method.CreateDelegate<Func<object, IDomainEvent, CancellationToken, Task>>();
         }
 
-        /// <summary><c>IDomainEventHandler&lt;TEvent&gt;</c> for the event type.</summary>
+        /// <summary><c>IDomainEventHandler&lt;TEvent&gt;</c> or <c>IDomainEventPostSaveHandler&lt;TEvent&gt;</c> for the event type.</summary>
         public Type HandlerType { get; }
 
         public Task Invoke(object handler, IDomainEvent domainEvent, CancellationToken cancellationToken) => _invoke(handler, domainEvent, cancellationToken);
 
         private static Task InvokeTyped<TEvent>(object handler, IDomainEvent domainEvent, CancellationToken cancellationToken) where TEvent : IDomainEvent =>
             ((IDomainEventHandler<TEvent>)handler).Handle((TEvent)domainEvent, cancellationToken);
+
+        private static Task InvokePostSaveTyped<TEvent>(object handler, IDomainEvent domainEvent, CancellationToken cancellationToken) where TEvent : IDomainEvent =>
+            ((IDomainEventPostSaveHandler<TEvent>)handler).HandleAfterSave((TEvent)domainEvent, cancellationToken);
     }
 
     /// <summary>
@@ -175,8 +274,8 @@ public class DomainEventDispatcher : IDomainEventDispatcher
     /// <returns>A task representing the asynchronous operation</returns>
     public async Task DispatchAsync(IEnumerable<IDomainEvent> domainEvents, CancellationToken cancellationToken = default)
     {
-        // Dispatch events sequentially to preserve ordering (e.g., OrderCreated before OrderItemAdded)
-        // Handlers within each event are still dispatched in parallel
+        // Events one after the other to preserve their order (OrderCreated before OrderItemAdded); the handlers of
+        // one event as DomainEventDispatchOptions configures them
         foreach (var domainEvent in domainEvents)
         {
             await DispatchAsync(domainEvent, cancellationToken);
@@ -200,15 +299,17 @@ public class DomainEventDispatcher : IDomainEventDispatcher
         // Check every event before doing anything, so the operation is all-or-nothing
         foreach (var domainEvent in domainEvents)
         {
-            var handlerType = Invokers.GetValue(domainEvent.GetType(), static type => new Invoker(type)).HandlerType;
-            var handler = _serviceProvider.GetServices(handlerType).FirstOrDefault(h => h != null);
+            var handlerType = Invokers.GetValue(domainEvent.GetType(), static type => new Invoker(type, postSave: false)).HandlerType;
+            var postSaveType = PostSaveInvokers.GetValue(domainEvent.GetType(), static type => new Invoker(type, postSave: true)).HandlerType;
+            var handler = _serviceProvider.GetServices(handlerType).FirstOrDefault(h => h != null) ??
+                          _serviceProvider.GetServices(postSaveType).FirstOrDefault(h => h != null);
             if (handler != null)
             {
                 var exception = new InvalidOperationException(
                     $"Domain event '{domainEvent.GetType().Name}' has an asynchronous handler ('{handler.GetType().Name}') " +
                     "and cannot be dispatched by the synchronous SaveChanges(). Call SaveChangesAsync() instead. " +
                     "Nothing was saved and the domain events are still pending on their entities.");
-                using var activity = StartDispatchActivity(FSEntityFrameworkTracing.TypeName(domainEvent.GetType()));
+                using var activity = StartDispatchActivity("fs.efcore.domain_event.dispatch", FSEntityFrameworkTracing.TypeName(domainEvent.GetType()));
                 activity?.SetError(exception);
                 throw exception;
             }
@@ -218,7 +319,7 @@ public class DomainEventDispatcher : IDomainEventDispatcher
         foreach (var domainEvent in domainEvents)
         {
             var eventName = FSEntityFrameworkTracing.TypeName(domainEvent.GetType());
-            using var activity = StartDispatchActivity(eventName);
+            using var activity = StartDispatchActivity("fs.efcore.domain_event.dispatch", eventName);
             activity?.SetTag(FSEntityFrameworkTracing.HandlerCountTag, 0);
             _metrics?.RecordEventDispatched(eventName);
             _metrics?.RecordEventDispatchDuration(eventName, 0d);

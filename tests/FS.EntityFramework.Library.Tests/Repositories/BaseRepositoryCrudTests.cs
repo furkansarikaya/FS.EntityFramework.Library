@@ -165,9 +165,9 @@ public sealed class BaseRepositoryCrudTests : IDisposable
         foreach (var item in items)
             item.Stock += 100;
 
-        await _products.BulkUpdate(items, cancellationToken: Ct);
+        await _products.BulkUpdateAsync(items, cancellationToken: Ct);
         Assert.All(items, i => Assert.Equal(EntityState.Modified, _host.Db.Entry(i).State));
-        await _products.BulkUpdate(items, saveChanges: true, Ct);
+        await _products.BulkUpdateAsync(items, saveChanges: true, Ct);
 
         Assert.Equal([105, 100, 110], await _host.FreshContext().Products.OrderBy(p => p.Id).Select(p => p.Stock).ToListAsync(Ct));
     }

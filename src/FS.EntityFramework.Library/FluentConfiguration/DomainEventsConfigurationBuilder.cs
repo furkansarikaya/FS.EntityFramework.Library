@@ -1,5 +1,6 @@
 using FS.EntityFramework.Library.Infrastructure;
 using System.Diagnostics.CodeAnalysis;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using System.Runtime.CompilerServices;
 using FS.EntityFramework.Library.Common;
 using System.Reflection;
@@ -32,6 +33,18 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// Gets the parent FS.EntityFramework builder
     /// </summary>
     public IFSEntityFrameworkBuilder Builder { get; }
+
+    /// <inheritdoc />
+    public IDomainEventsConfigurationBuilder WithDispatchOptions(Action<DomainEventDispatchOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        var options = new DomainEventDispatchOptions();
+        configure(options);
+        // Container-wide; the last configuration wins
+        Builder.Services.RemoveAll<DomainEventDispatchOptions>();
+        Builder.Services.AddSingleton(options);
+        return this;
+    }
 
     /// <summary>
     /// Uses the default domain event dispatcher with clear user notification
@@ -173,6 +186,21 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     {
         EnsureDispatcherConfiguredWithWarning();
         Builder.Services.AddDomainEventHandler<TEvent, THandler>();
+        return this;
+    }
+
+    /// <summary>
+    /// Manually registers a post-save domain event handler (runs after the save is committed)
+    /// </summary>
+    /// <typeparam name="TEvent">The domain event type</typeparam>
+    /// <typeparam name="THandler">The handler implementation</typeparam>
+    /// <returns>The domain events configuration builder for further configuration</returns>
+    public IDomainEventsConfigurationBuilder WithPostSaveHandler<TEvent, [DynamicallyAccessedMembers(TrimAnnotations.Service)] THandler>()
+        where TEvent : class, FS.EntityFramework.Library.Common.IDomainEvent
+        where THandler : class, IDomainEventPostSaveHandler<TEvent>
+    {
+        EnsureDispatcherConfiguredWithWarning();
+        Builder.Services.AddDomainEventPostSaveHandler<TEvent, THandler>();
         return this;
     }
 

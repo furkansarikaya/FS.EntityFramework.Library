@@ -213,6 +213,8 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
             if (_currentTransaction != null)
                 throw new InvalidOperationException("A transaction is already in progress");
 
+            // Events held for a transaction that ended without a dispatch must not run on this one's commit
+            Events.PostSaveDomainEvents.DiscardStale(context);
             _currentTransaction = await context.Database.BeginTransactionAsync(cancellationToken);
             _metrics?.RecordTransaction("begin");
             return _currentTransaction;
@@ -246,6 +248,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
             throw exception;
         }
 
+        var committed = new Events.PostSaveDomainEvents.TransactionKey(_currentTransaction.TransactionId, null);
         try
         {
             await SaveChangesAsync(cancellationToken);
@@ -275,6 +278,9 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
                 _currentTransaction = null;
             }
         }
+
+        // Committed: the post-save domain event handlers of the saves in this transaction (only) can run now
+        await Events.PostSaveDomainEvents.DispatchAsync(context, committed, cancellationToken);
     }
 
     /// <summary>
@@ -297,6 +303,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
             throw exception;
         }
 
+        var rolledBack = new Events.PostSaveDomainEvents.TransactionKey(_currentTransaction.TransactionId, null);
         try
         {
             await _currentTransaction.RollbackAsync(cancellationToken);
@@ -311,6 +318,8 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
         {
             await _currentTransaction.DisposeAsync();
             _currentTransaction = null;
+            // Rolled back (or abandoned): the saves in this transaction never happened for post-save handlers
+            Events.PostSaveDomainEvents.Take(context, rolledBack);
         }
     }
 
@@ -756,6 +765,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
         _currentTransaction = null;
         if (transaction != null)
         {
+            Events.PostSaveDomainEvents.Take(context, new Events.PostSaveDomainEvents.TransactionKey(transaction.TransactionId, null));
             try
             {
                 transaction.Rollback();
@@ -823,6 +833,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILo
         _currentTransaction = null;
         if (transaction != null)
         {
+            Events.PostSaveDomainEvents.Take(context, new Events.PostSaveDomainEvents.TransactionKey(transaction.TransactionId, null));
             try
             {
                 await transaction.RollbackAsync().ConfigureAwait(false);

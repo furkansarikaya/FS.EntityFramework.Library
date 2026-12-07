@@ -1,15 +1,17 @@
-using FS.EntityFramework.Library.Infrastructure;
 using System.Linq.Expressions;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
 using FS.EntityFramework.Library.Extensions;
+using FS.EntityFramework.Library.Infrastructure;
 using FS.EntityFramework.Library.Interfaces;
 using FS.EntityFramework.Library.Models;
 using FS.EntityFramework.Library.Paging;
 using FS.EntityFramework.Library.Specifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace FS.EntityFramework.Library.Repositories;
 
@@ -75,6 +77,10 @@ public partial class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.
             {
                 var query = state.Repository.GetQueryable(state.DisableTracking);
 
+                // Always a query, never DbSet.Find: Find returns an entity the context already tracks without applying
+                // the query filters (tenant, soft delete, application filters), so a context whose tenant changed would
+                // return another tenant's row
+
                 if (state.Includes != null && state.Includes.Count != 0)
                 {
                     query = query.ApplyInclude(state.Includes);
@@ -106,6 +112,54 @@ public partial class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.
 
             return await query.ToListAsync(cancellationToken);
         });
+    }
+
+    /// <inheritdoc />
+    public virtual Task<IReadOnlyList<TEntity>> GetByIdsAsync(IReadOnlyCollection<TKey> ids, bool disableTracking = true,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        return Measure("get_by_ids", async () =>
+        {
+            if (ids.Count == 0)
+                return (IReadOnlyList<TEntity>)[];
+            // One query; the keys are bound as parameters (how: EF Core's parameterized collection translation)
+            var keys = ids as TKey[] ?? ids.ToArray();
+            return (IReadOnlyList<TEntity>)await GetQueryable(disableTracking).Where(e => keys.Contains(e.Id)).ToListAsync(cancellationToken);
+        });
+    }
+
+    /// <inheritdoc />
+    public virtual Task<TEntity?> MaxByAsync<TValue>(Expression<Func<TEntity, TValue>> selector,
+        Expression<Func<TEntity, bool>>? predicate = null, bool disableTracking = true, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return Measure("max_by", () =>
+            WithKey(GetQueryable(disableTracking).ApplySpecification(predicate), selector).OrderByDescending(selector).FirstOrDefaultAsync(cancellationToken));
+    }
+
+    /// <inheritdoc />
+    public virtual Task<TEntity?> MinByAsync<TValue>(Expression<Func<TEntity, TValue>> selector,
+        Expression<Func<TEntity, bool>>? predicate = null, bool disableTracking = true, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return Measure("min_by", () =>
+            WithKey(GetQueryable(disableTracking).ApplySpecification(predicate), selector).OrderBy(selector).FirstOrDefaultAsync(cancellationToken));
+    }
+
+    /// <summary>
+    /// Leaves out the rows whose <paramref name="selector"/> value is <see langword="null"/> (reference and nullable
+    /// value types), as LINQ's <c>MaxBy</c>/<c>MinBy</c> do: providers sort NULL first or last differently, so the row
+    /// with a NULL key would otherwise be returned on some providers only.
+    /// </summary>
+    private static IQueryable<TEntity> WithKey<TValue>(IQueryable<TEntity> query, Expression<Func<TEntity, TValue>> selector)
+    {
+        if (default(TValue) != null)
+            return query; // a non-nullable value type has no null keys
+
+        var hasKey = Expression.Lambda<Func<TEntity, bool>>(
+            Expression.NotEqual(selector.Body, Expression.Constant(null, typeof(TValue))), selector.Parameters);
+        return query.Where(hasKey);
     }
 
     /// <summary>
@@ -181,7 +235,7 @@ public partial class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.
     /// <param name="entity">The entity to delete</param>
     /// <param name="saveChanges">Whether to immediately save changes to the database</param>
     /// <param name="cancellationToken">Cancellation token</param>
-    public async Task HardDeleteAsync(TEntity entity, bool saveChanges = false, CancellationToken cancellationToken = default)
+    public virtual async Task HardDeleteAsync(TEntity entity, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
         await Measure("hard_delete", async () =>
         {
@@ -199,7 +253,7 @@ public partial class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.
     /// <param name="id">The primary key of the entity to delete</param>
     /// <param name="saveChanges">Whether to immediately save changes to the database</param>
     /// <param name="cancellationToken">Cancellation token</param>
-    public async Task HardDeleteAsync(TKey id, bool saveChanges = false, CancellationToken cancellationToken = default)
+    public virtual async Task HardDeleteAsync(TKey id, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
         await Measure("hard_delete", async () =>
         {
@@ -253,7 +307,7 @@ public partial class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.
     /// <param name="entities">The entities to add</param>
     /// <param name="saveChanges">Whether to immediately save changes to the database</param>
     /// <param name="cancellationToken">Cancellation token</param>
-    public async Task BulkInsertAsync(IEnumerable<TEntity> entities, bool saveChanges = false, CancellationToken cancellationToken = default)
+    public virtual async Task BulkInsertAsync(IEnumerable<TEntity> entities, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
         await Measure("bulk_insert", async () =>
         {
@@ -269,11 +323,21 @@ public partial class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.
     /// <param name="entities">The entities to update</param>
     /// <param name="saveChanges">Whether to immediately save changes to the database</param>
     /// <param name="cancellationToken">Cancellation token</param>
-    public async Task BulkUpdate(IEnumerable<TEntity> entities, bool saveChanges = false, CancellationToken cancellationToken = default)
+    [Obsolete("Use BulkUpdateAsync. BulkUpdate will be removed in the next major version.")]
+    public virtual Task BulkUpdate(IEnumerable<TEntity> entities, bool saveChanges = false, CancellationToken cancellationToken = default) =>
+        BulkUpdateAsync(entities, saveChanges, cancellationToken);
+
+    /// <summary>
+    /// Updates multiple entities: marks them modified and, with <paramref name="saveChanges"/>, saves them
+    /// </summary>
+    /// <param name="entities">The entities to update</param>
+    /// <param name="saveChanges">Whether to immediately save changes to the database</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    public virtual async Task BulkUpdateAsync(IEnumerable<TEntity> entities, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
         await Measure("bulk_update", async () =>
         {
-            DbSet.UpdateRange(entities);
+            Context.UpdateRange(entities);
             if (saveChanges)
                 await SaveChangesAsync(cancellationToken);
         });
@@ -285,7 +349,7 @@ public partial class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.
     /// <param name="predicate">The predicate to filter entities for deletion</param>
     /// <param name="saveChanges">Whether to immediately save changes to the database</param>
     /// <param name="cancellationToken">Cancellation token</param>
-    public async Task BulkDeleteAsync(Expression<Func<TEntity, bool>> predicate, bool saveChanges = false, CancellationToken cancellationToken = default)
+    public virtual async Task BulkDeleteAsync(Expression<Func<TEntity, bool>> predicate, bool saveChanges = false, CancellationToken cancellationToken = default)
     {
         await Measure("bulk_delete", async () =>
         {
@@ -390,6 +454,14 @@ public partial class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.
     public virtual async Task<IReadOnlyList<TEntity>> GetAsync(BaseSpecification<TEntity> spec, CancellationToken cancellationToken = default) =>
         await Measure("get", () => ApplySpecification(spec).ToListAsync(cancellationToken));
 
+    /// <inheritdoc />
+    public virtual async Task<IReadOnlyList<TEntity>> GetAsync(Domain.ISpecification<TEntity> specification,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(specification);
+        return await Measure("get", () => SpecificationQuery<TEntity>.Build(DbSet, specification).ToListAsync(cancellationToken));
+    }
+
     /// <summary>
     /// Gets a paginated list of entities
     /// </summary>
@@ -472,7 +544,7 @@ public partial class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.
     /// <param name="disableTracking">Whether to disable change tracking</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>The first matching entity or null</returns>
-    public Task<TEntity?> FirstOrDefaultAsync(Expression<Func<TEntity, bool>> predicate,
+    public virtual Task<TEntity?> FirstOrDefaultAsync(Expression<Func<TEntity, bool>> predicate,
         List<Expression<Func<TEntity, object>>>? includes = null,
         bool disableTracking = true,
         CancellationToken cancellationToken = default) =>
@@ -498,7 +570,7 @@ public partial class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.
     /// <param name="disableTracking">Whether to disable change tracking</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>An enumerable of matching entities</returns>
-    public async Task<IEnumerable<TEntity>> FindAsync(Expression<Func<TEntity, bool>> predicate, Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null, List<Expression<Func<TEntity, object>>>? includes = null, bool disableTracking = true, CancellationToken cancellationToken = default)
+    public virtual async Task<IReadOnlyList<TEntity>> FindAsync(Expression<Func<TEntity, bool>> predicate, Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null, List<Expression<Func<TEntity, object>>>? includes = null, bool disableTracking = true, CancellationToken cancellationToken = default)
     {
         return await Measure("find", async () =>
         {
@@ -545,6 +617,51 @@ public partial class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.
     /// <param name="disableTracking">Whether to disable change tracking</param>
     /// <returns>An IQueryable for the entity type</returns>
     public virtual IQueryable<TEntity> GetQueryable(bool disableTracking = true) => disableTracking ? DbSet.AsNoTracking() : DbSet;
+
+    /// <inheritdoc />
+    public virtual IAsyncEnumerable<TEntity> StreamAsync(Expression<Func<TEntity, bool>>? predicate = null,
+        Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
+        CancellationToken cancellationToken = default) =>
+        Stream(() => GetQueryable().ApplySpecification(predicate).ApplyOrder(orderBy), cancellationToken);
+
+    /// <inheritdoc />
+    public virtual IAsyncEnumerable<TResult> StreamAsync<TResult>(Expression<Func<TEntity, bool>>? predicate,
+        Expression<Func<TEntity, TResult>> selector,
+        Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return Stream(() => GetQueryable().ApplySpecification(predicate).ApplyOrder(orderBy).Select(selector), cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public virtual IAsyncEnumerable<TEntity> StreamAsync(BaseSpecification<TEntity> spec, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        return Stream(() => ApplySpecification(spec), cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public virtual IAsyncEnumerable<TEntity> StreamAsync(Domain.ISpecification<TEntity> specification,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(specification);
+        return Stream(() => SpecificationQuery<TEntity>.Build(DbSet, specification), cancellationToken);
+    }
+
+    /// <summary>
+    /// The deferred, measured stream of a query: the query is built when the enumeration starts, and the
+    /// <c>stream</c> operation is measured from then until the enumeration ends (completed, abandoned or failed).
+    /// </summary>
+    private IAsyncEnumerable<TResult> Stream<TResult>(Func<IQueryable<TResult>> query, CancellationToken cancellationToken) =>
+        _observer.MeasureStream("stream", Enumerate(query, cancellationToken), cancellationToken);
+
+    private static async IAsyncEnumerable<TResult> Enumerate<TResult>(Func<IQueryable<TResult>> query,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await foreach (var item in query().AsAsyncEnumerable().WithCancellation(cancellationToken).ConfigureAwait(false))
+            yield return item;
+    }
 
     /// <inheritdoc />
     public virtual async Task<TEntity?> SingleOrDefaultAsync(
@@ -645,7 +762,7 @@ public partial class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.
     }
 
     /// <inheritdoc />
-    public virtual async Task<IEnumerable<TResult>> FindAsync<TResult>(
+    public virtual async Task<IReadOnlyList<TResult>> FindAsync<TResult>(
         Expression<Func<TEntity, bool>> predicate,
         Expression<Func<TEntity, TResult>> selector,
         Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
@@ -735,6 +852,78 @@ public partial class BaseRepository<[DynamicallyAccessedMembers(TrimAnnotations.
     #endregion
 
     #region Cursor-Based Pagination Implementation
+
+    /// <inheritdoc />
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    public virtual Task<ICursorPaginate<TEntity, string>> GetKeysetPagedAsync(int pageSize, string? afterCursor,
+        string? beforeCursor, Action<KeysetBuilder<TEntity>> keys, Expression<Func<TEntity, bool>>? predicate = null,
+        CancellationToken cancellationToken = default)
+    {
+        var requested = KeysetArguments.Validate(pageSize, afterCursor, beforeCursor, keys);
+        return Measure("get_keyset_paged", () => KeysetPaging.PageAsync(GetQueryable().ApplySpecification(predicate),
+            EntityType, requested, pageSize, afterCursor, beforeCursor, cancellationToken));
+    }
+
+    /// <inheritdoc />
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    public virtual Task<ICursorPaginate<TEntity, string>> GetKeysetPagedAsync(BaseSpecification<TEntity> spec, int pageSize,
+        string? afterCursor, string? beforeCursor, Action<KeysetBuilder<TEntity>> keys, CancellationToken cancellationToken = default)
+    {
+        var requested = KeysetArguments.Validate(pageSize, afterCursor, beforeCursor, keys);
+        ArgumentNullException.ThrowIfNull(spec);
+        KeysetArguments.EnsureUnordered(spec);
+        return Measure("get_keyset_paged", () => KeysetPaging.PageAsync(ApplySpecification(spec), EntityType, requested,
+            pageSize, afterCursor, beforeCursor, cancellationToken));
+    }
+
+    /// <inheritdoc />
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    public virtual Task<ICursorPaginate<TEntity, string>> GetKeysetPagedAsync(Domain.ISpecification<TEntity> specification,
+        int pageSize, string? afterCursor, string? beforeCursor, Action<KeysetBuilder<TEntity>> keys,
+        CancellationToken cancellationToken = default)
+    {
+        var requested = KeysetArguments.Validate(pageSize, afterCursor, beforeCursor, keys);
+        ArgumentNullException.ThrowIfNull(specification);
+        KeysetArguments.EnsureUnordered(specification);
+        return Measure("get_keyset_paged", () => KeysetPaging.PageAsync(
+            SpecificationQuery<TEntity>.Build(DbSet, specification, ordering: false, paging: false), EntityType, requested,
+            pageSize, afterCursor, beforeCursor, cancellationToken));
+    }
+
+    /// <inheritdoc />
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    public virtual Task<ICursorPaginate<TEntity, string>> GetKeysetPagedWithFilterAsync(FilterModel filter, int pageSize,
+        string? afterCursor, string? beforeCursor, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(filter);
+        KeysetArguments.Validate(pageSize, afterCursor, beforeCursor);
+        ValidateFilterPageSize(pageSize);
+        var options = ResolveFilterOptions();
+        if (options.MaxSortItems is int maxSortItems && filter.Sorts.Count > maxSortItems)
+            throw new ArgumentException("The filter contains more sort items than the configured limit.", nameof(filter));
+
+        // The sorts of an untrusted filter are treated like ApplySort treats them: a field that is not allowed, not
+        // mapped, nested or cannot be a keyset key (nullable, unordered type, value converter) is skipped, never an error
+        var keys = new KeysetBuilder<TEntity>();
+        var parameter = Expression.Parameter(typeof(TEntity), "x");
+        foreach (var sort in filter.Sorts)
+        {
+            if (FilterPathResolver.Resolve(parameter, sort.Field, options, Context.Model, forSort: true) is { Expression: ParameterExpression } member &&
+                KeysetPaging.CanBeKey(EntityType, member.Member.Name))
+                keys.TryAdd(member.Member.Name, sort.Direction == SortDirection.Descending);
+        }
+
+        return Measure("get_keyset_paged_with_filter", () => KeysetPaging.PageAsync(
+            GetQueryable().ApplyFilter(filter, options), EntityType, keys.Keys, pageSize, afterCursor, beforeCursor,
+            cancellationToken));
+    }
+
+    /// <summary>The EF Core entity type of <typeparamref name="TEntity"/>.</summary>
+    private IEntityType EntityType => DbSet.EntityType;
 
     /// <inheritdoc />
     public virtual async Task<ICursorPaginate<TEntity, TCursor>> GetCursorPagedAsync<TCursor>(

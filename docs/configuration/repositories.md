@@ -66,11 +66,12 @@ yourself.
 
 | Area | Methods |
 |---|---|
-| Read | `GetByIdAsync(id, includes, disableTracking)`, `GetAllAsync(...)`, `FindAsync(predicate, ...)`, `FirstOrDefaultAsync(...)`, `SingleOrDefaultAsync(...)`, `ExistsAsync`, `AnyAsync`, `CountAsync`, `GetWithIncludesAsync`, `GetWithIncludeStringAsync`, `GetAsync(BaseSpecification<T>)`, `GetQueryable(disableTracking = true)` |
+| Read | `GetByIdAsync(id, includes, disableTracking)`, `GetAllAsync(...)`, `FindAsync(predicate, ...)`, `FirstOrDefaultAsync(...)`, `SingleOrDefaultAsync(...)`, `ExistsAsync`, `AnyAsync`, `CountAsync`, `GetWithIncludesAsync`, `GetWithIncludeStringAsync`, `GetAsync(BaseSpecification<T>)`, `GetAsync(ISpecification<T>)`, `GetByIdsAsync(ids)`, `MaxByAsync(selector)`, `MinByAsync(selector)`, `GetQueryable(disableTracking = true)` |
 | Projection | `GetByIdAsync<TResult>`, `GetAllAsync<TResult>`, `FindAsync<TResult>`, `FirstOrDefaultAsync<TResult>`, `SingleOrDefaultAsync<TResult>`, `GetPagedAsync<TResult>`, `GetPagedWithFilterAsync<TResult>`, `GetAsync<TResult>(spec, selector)` |
-| Paging | `GetPagedAsync`, `GetPagedWithFilterAsync`, `GetCursorPagedAsync` — see [Paging](paging.md) |
+| Paging | `GetPagedAsync`, `GetPagedWithFilterAsync`, `GetCursorPagedAsync`, `GetKeysetPagedAsync`, `GetKeysetPagedWithFilterAsync` — see [Paging](paging.md) |
+| Streaming | `StreamAsync(predicate, orderBy)`, `StreamAsync(predicate, selector, orderBy)`, `StreamAsync(spec)` — see [Paging](paging.md#streaming) |
 | Write | `AddAsync`, `UpdateAsync`, `DeleteAsync(entity or id)`, `HardDeleteAsync(entity or id)`, `RestoreAsync(entity or id)` |
-| Bulk | `BulkInsertAsync(entities)`, `BulkUpdate(entities)`, `BulkDeleteAsync(predicate)` |
+| Bulk | `BulkInsertAsync(entities)`, `BulkUpdateAsync(entities)`, `BulkDeleteAsync(predicate)` (`BulkUpdate` is obsolete) |
 | Save | `SaveChangesAsync()` |
 
 Write methods take `saveChanges = false`: by default they only change the change tracker, and you save once through
@@ -80,6 +81,10 @@ Notes:
 
 - Read methods are untracked by default (`disableTracking: true`), including `FirstOrDefaultAsync` and
   `SingleOrDefaultAsync`; only `GetByIdAsync` is tracked by default. Pass `disableTracking: false` to track.
+- `GetByIdAsync` always queries, with the query filters (tenant, soft delete, yours); it never uses `DbSet.Find`,
+  which would return an entity the context already tracks without the filters. A tracked result is the instance the
+  context already tracks (identity resolution).
+- `FindAsync` returns `IReadOnlyList<TEntity>` (`IReadOnlyList<TResult>` for projections).
 - `UpdateAsync(entity)` marks the whole entity `Modified` (every column is written).
 - `DeleteAsync` on an `ISoftDelete` entity is a soft delete when `WithSoftDelete()` or `WithAudit()` is configured; see
   [Soft delete](soft-delete.md). `BulkDeleteAsync` loads the matching rows and deletes them through the change tracker
@@ -114,3 +119,14 @@ services.AddScoped<IProductRepository, ProductRepository>();
 `IRepository<,>` in an assembly.
 
 For aggregate roots and specifications, see [Domain modeling](../domain-modeling.md#domain-repositories).
+
+## Batch reads
+
+- `GetByIdsAsync(ids)` reads the entities with the given keys in one query (`WHERE Id IN (...)`, the keys bound as
+  parameters, never SQL text; how they are bound is EF Core's and the provider's choice), untracked by default, in no
+  particular order; missing keys are left out.
+- `MaxByAsync(selector, predicate)` / `MinByAsync(selector, predicate)` return the entity with the greatest/smallest
+  selector value (one row), or `null` when nothing matches. Rows whose selector value is `null` are skipped, as by
+  LINQ's `MaxBy`/`MinBy` (providers sort NULL first or last differently).
+- `GetAsync(ISpecification<T>)` runs a `DomainSpecification<T>` with everything it configures (criteria, search,
+  includes, ordering, paging, tracking, filter bypasses), exactly as `IDomainRepository.FindAsync` does.

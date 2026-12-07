@@ -17,6 +17,45 @@ public interface IDomainRepository<[DynamicallyAccessedMembers(TrimAnnotations.E
     where TKey : IEquatable<TKey>
 {
     /// <summary>
+    /// Streams the aggregates of a specification (criteria, search, includes, ordering, paging and tracking as
+    /// configured, untracked by default) without loading them all: the query runs when the enumeration starts and
+    /// rows are read as they are consumed. Measured as the <c>stream</c> operation, from the start of the enumeration
+    /// to its end (completed, abandoned or failed).
+    /// </summary>
+    /// <param name="specification">The specification to apply.</param>
+    /// <param name="cancellationToken">Cancels the enumeration (combined with a token passed to <c>WithCancellation</c>).</param>
+    /// <returns>A deferred asynchronous sequence; enumerate it once, and do not use the context while enumerating.</returns>
+    IAsyncEnumerable<TAggregate> StreamAsync(ISpecification<TAggregate> specification, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads one keyset (seek) page of the aggregates of a specification, ordered by <paramref name="keys"/> with the
+    /// primary key appended as a tie-breaker. See <c>IRepository.GetKeysetPagedAsync</c> for cursors and limits.
+    /// </summary>
+    /// <param name="specification">
+    /// Criteria, search, includes, query filter settings and tracking; it must not configure ordering, grouping,
+    /// paging or a limit (the keys define them).
+    /// </param>
+    /// <param name="pageSize">The number of aggregates per page (at least 1).</param>
+    /// <param name="afterCursor">The <c>LastCursor</c> of a page, for the page after it; <see langword="null"/> for the first page.</param>
+    /// <param name="beforeCursor">The <c>FirstCursor</c> of a page, for the page before it.</param>
+    /// <param name="keys">The sort keys, for example <c>k =&gt; k.Descending(o =&gt; o.PlacedAt)</c>.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The page, with opaque <c>FirstCursor</c>/<c>LastCursor</c>.</returns>
+    /// <exception cref="ArgumentException">
+    /// A cursor is malformed or was issued for other keys, both cursors are given, a key is not supported, or the
+    /// specification orders or pages.
+    /// </exception>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
+    Task<FS.EntityFramework.Library.Paging.ICursorPaginate<TAggregate, string>> FindKeysetPagedAsync(
+        ISpecification<TAggregate> specification,
+        int pageSize,
+        string? afterCursor,
+        string? beforeCursor,
+        Action<FS.EntityFramework.Library.Paging.KeysetBuilder<TAggregate>> keys,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Gets an aggregate by its identifier
     /// </summary>
     /// <param name="id">The aggregate identifier</param>
@@ -78,7 +117,7 @@ public interface IDomainRepository<[DynamicallyAccessedMembers(TrimAnnotations.E
     /// provider, EF Core 11 throws <c>Microsoft.EntityFrameworkCore.DbQueryConcurrencyException</c> if the data changes
     /// between the split SQL queries. The exception is not caught by the library.
     /// </remarks>
-    Task<IEnumerable<TAggregate>> FindAsync(ISpecification<TAggregate> specification, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<TAggregate>> FindAsync(ISpecification<TAggregate> specification, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Checks if any aggregate satisfies the given specification
@@ -162,7 +201,7 @@ public interface IDomainRepository<[DynamicallyAccessedMembers(TrimAnnotations.E
     /// provider, EF Core 11 throws <c>Microsoft.EntityFrameworkCore.DbQueryConcurrencyException</c> if the data changes
     /// between the split SQL queries. The exception is not caught by the library.
     /// </remarks>
-    Task<IEnumerable<TResult>> FindAsync<TResult>(
+    Task<IReadOnlyList<TResult>> FindAsync<TResult>(
         ISpecification<TAggregate> specification,
         Expression<Func<TAggregate, TResult>> selector,
         CancellationToken cancellationToken = default);
@@ -183,7 +222,7 @@ public interface IDomainRepository<[DynamicallyAccessedMembers(TrimAnnotations.E
     /// provider, EF Core 11 throws <c>Microsoft.EntityFrameworkCore.DbQueryConcurrencyException</c> if the data changes
     /// between the split SQL queries. The exception is not caught by the library.
     /// </remarks>
-    Task<IEnumerable<TResult>> FindWithSelectorAsync<TResult>(
+    Task<IReadOnlyList<TResult>> FindWithSelectorAsync<TResult>(
         ISpecification<TAggregate> specification,
         CancellationToken cancellationToken = default);
 

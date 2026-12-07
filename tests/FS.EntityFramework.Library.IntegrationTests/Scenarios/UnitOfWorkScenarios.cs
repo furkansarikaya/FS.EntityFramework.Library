@@ -1,3 +1,5 @@
+using System.Transactions;
+using FS.EntityFramework.Library.Extensions;
 using FS.EntityFramework.Library.FluentConfiguration;
 using Microsoft.EntityFrameworkCore;
 
@@ -116,6 +118,59 @@ public abstract class UnitOfWorkScenarios(DatabaseServer server) : ProviderTest(
 
         Assert.Equal(["placed:F-1:row-visible=False"], host.Events.Entries);
         Assert.Equal("F-1", (await host.FreshContext().Orders.SingleAsync(Ct)).Number);
+    }
+
+    [Fact]
+    public async Task Post_save_handlers_run_after_the_commit_of_a_unit_of_work_transaction()
+    {
+        var host = Host(b => b.WithDomainEvents().UsingDefaultDispatcher()
+            .WithPostSaveHandler<OrderPlaced, PostSaveOrderPlacedHandler>()
+            .Complete());
+        await host.UnitOfWork.BeginTransactionAsync(Ct);
+        var order = new Order { Number = "P-1" };
+        order.Place();
+        host.Db.Orders.Add(order);
+        await host.Db.SaveChangesAsync(Ct);
+        Assert.Empty(host.Events.Entries);
+
+        await host.UnitOfWork.CommitTransactionAsync(Ct);
+
+        Assert.Equal(["after:P-1:row-visible=True"], host.Events.Entries); // another connection sees the row
+    }
+
+    [Fact]
+    public async Task In_a_TransactionScope_post_save_events_follow_its_outcome()
+    {
+        var host = Host(b => b.WithDomainEvents().UsingDefaultDispatcher()
+            .WithPostSaveHandler<OrderPlaced, PostSaveOrderPlacedHandler>()
+            .Complete());
+        var db = host.Db;
+
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            var aborted = new Order { Number = "P-ABORTED" };
+            aborted.Place();
+            db.Orders.Add(aborted);
+            await db.SaveChangesAsync(Ct);
+        } // not completed: rolled back, its events are dropped
+        db.ChangeTracker.Clear();
+        await db.DispatchPostSaveDomainEventsAsync(Ct);
+        Assert.Empty(host.Events.Entries);
+
+        using (var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            var committed = new Order { Number = "P-SCOPED" };
+            committed.Place();
+            db.Orders.Add(committed);
+            await db.SaveChangesAsync(Ct);
+            scope.Complete();
+        }
+        Assert.Empty(host.Events.Entries); // held until the application dispatches
+
+        await db.DispatchPostSaveDomainEventsAsync(Ct);
+        await db.DispatchPostSaveDomainEventsAsync(Ct); // once
+        Assert.Equal(["after:P-SCOPED:row-visible=True"], host.Events.Entries);
+        Assert.Equal(["P-SCOPED"], await host.FreshContext().Orders.Select(o => o.Number).ToListAsync(Ct));
     }
 }
 
