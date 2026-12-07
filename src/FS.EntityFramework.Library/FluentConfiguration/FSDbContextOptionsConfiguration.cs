@@ -84,6 +84,16 @@ internal sealed class FSDbContextOptionsConfiguration<TContext>(IReadOnlySet<Typ
         if (_concurrency != null)
             infrastructure.AddOrUpdateExtension(_concurrency);
 
+        // WithMultiTenancy(): tenant filter and tenant concurrency token by convention, and the model check before the
+        // first query (a model without the filter must not return every tenant's rows)
+        if (serviceProvider.GetService<TenantOptions>() != null)
+        {
+            infrastructure.AddOrUpdateExtension(MultiTenancyOptionsExtension.Instance);
+            var current = optionsBuilder.Options.FindExtension<CoreOptionsExtension>()?.Interceptors;
+            if (current == null || !current.Contains(TenantModelValidationInterceptor.Instance))
+                optionsBuilder.AddInterceptors(TenantModelValidationInterceptor.Instance);
+        }
+
         // WithDetailedLogging(): resolved directly unless a scoped/transient implementation was registered, which
         // then gets a short-lived scope (valid for singleton options under scope validation)
         switch (loggingLifetime)

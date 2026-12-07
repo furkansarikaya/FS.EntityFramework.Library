@@ -86,7 +86,9 @@ public static class FluentDependencyInjection
     /// <c>ValidateOnBuild</c> still checks its constructor dependencies.
     /// </para>
     /// </remarks>
-    /// <exception cref="InvalidOperationException">The context type is not registered.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The context type is not registered, or <c>WithMultiTenancy()</c> has no tenant source.
+    /// </exception>
     public static IServiceCollection Build(this IFSEntityFrameworkBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
@@ -111,6 +113,11 @@ public static class FluentDependencyInjection
     {
         var services = builder.Services;
         var dbContextType = builder.DbContextType;
+
+        if (services.Any(d => d.ServiceType == typeof(TenantOptions)) && !services.Any(d => d.ServiceType == typeof(Common.ITenantProvider)))
+            throw new InvalidOperationException(
+                "WithMultiTenancy() has no tenant source. Choose one: WithMultiTenancy().UsingTenantProvider<T>(), " +
+                "UsingTenantResolver(...), or UsingClaim()/UsingHeader() from FS.EntityFramework.Library.AspNetCore.");
 
         var existingRegistration = services.LastOrDefault(x => x.ServiceType == dbContextType && !x.IsKeyedService);
         if (existingRegistration == null)
@@ -311,6 +318,7 @@ public static class FluentDependencyInjection
                 // A new lease or instance starts without library state (also covers UseInternalServiceProvider, where
                 // the pool reset service of the library is not registered)
                 Extensions.DbContextSoftDeleteExtensions.ClearState(dbContext);
+                Extensions.DbContextTenantExtensions.Clear(dbContext);
 
                 // A singleton context is resolved from the root provider, which has no scope to record: it is served
                 // like a factory-created context (a short-lived scope per call)
@@ -366,7 +374,8 @@ public static class FluentDependencyInjection
         var contextType = context.GetType().Name;
         throw new InvalidOperationException(
             $"The {contextType} instance was created with options that did not come from the service container, so " +
-            "FS.EntityFramework.Library cannot apply audit, soft delete, domain events, ID generation or optimistic concurrency " +
+            "FS.EntityFramework.Library cannot apply audit, soft delete, domain events, ID generation, optimistic concurrency " +
+            "or the tenant write checks " +
             "to it (they would silently not run). In the registration factory, use the container's options, " +
             "for example " +
             $"sp => new {contextType}(sp.GetRequiredService<DbContextOptions<{contextType}>>()), or register the " +
@@ -387,8 +396,8 @@ public static class FluentDependencyInjection
         var contextType = context.GetType().Name;
         throw new InvalidOperationException(
             $"The options of {contextType} in the service container do not contain the FS.EntityFramework.Library " +
-            "configuration, so audit, soft delete (deletes would be physical), domain events, ID generation or optimistic " +
-            "concurrency would silently not run. " +
+            "configuration, so audit, soft delete (deletes would be physical), domain events, ID generation, optimistic " +
+            "concurrency or the tenant write checks would silently not run. " +
             "It was probably removed after Build(), for example by RemoveDbContext<" + contextType +
             ">(removeConfigurationOnly: true). Register the context again and call AddFSEntityFramework<" + contextType +
             ">()...Build() afterwards.");
@@ -405,7 +414,8 @@ public static class FluentDependencyInjection
                 isService.IsService(typeof(SoftDeleteInterceptor)) ||
                 isService.IsService(typeof(DomainEventInterceptor)) ||
                 isService.IsService(typeof(IdGenerationInterceptor)) ||
-                isService.IsService(typeof(ConcurrencyOptions)));
+                isService.IsService(typeof(ConcurrencyOptions)) ||
+                isService.IsService(typeof(TenantOptions)));
     }
 
     /// <summary>

@@ -27,6 +27,7 @@ API; if a sample and the library disagree, that is a documentation bug — pleas
 |---|---|
 | [Audit](configuration/audit.md) | `CreatedAt`/`CreatedBy`/`UpdatedAt`/`UpdatedBy`, user providers, `TimeProvider`, change history |
 | [Soft delete](configuration/soft-delete.md) | `ISoftDelete`, the named `"FS.SoftDelete"` filter, restore, hard delete, tenant filters |
+| [Multi-tenancy](configuration/multi-tenancy.md) | Tenant filters, write checks, and ASP.NET Core tenant resolution |
 | [ID generation](configuration/id-generation.md) | GUID v7, ULID, custom generators, keys assigned on `Add()`, compiled models |
 | [Domain events](configuration/domain-events.md) | Raising, handling and dispatching events, synchronous `SaveChanges()` |
 | [Metrics, tracing and logging](configuration/metrics.md) | OpenTelemetry-compatible metrics and tracing, EF Core logging through `ILoggerFactory` |
@@ -41,7 +42,7 @@ API; if a sample and the library disagree, that is a documentation bug — pleas
 
 | Page | What it covers |
 |---|---|
-| [ASP.NET Core](aspnetcore.md) | The `FS.EntityFramework.Library.AspNetCore` package and `UsingHttpContext()` |
+| [ASP.NET Core](aspnetcore.md) | The `FS.EntityFramework.Library.AspNetCore` package, `UsingHttpContext()`, tenant `UsingClaim()`/`UsingHeader()` |
 | [Database providers](providers.md) | Provider-agnostic design and the PostgreSQL / SQL Server differences the integration suite pins |
 | [Testing](testing.md) | Testing your application with `FakeTimeProvider`; how this repository's suites run |
 | [Troubleshooting](troubleshooting.md) | Exceptions the library throws and what they mean |

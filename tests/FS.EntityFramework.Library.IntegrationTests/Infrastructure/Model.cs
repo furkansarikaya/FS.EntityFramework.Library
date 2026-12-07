@@ -172,3 +172,13 @@ public sealed class OrderLineAdded(Guid orderId, int itemId, int quantity) : Dom
     public int ItemId { get; } = itemId;
     public int Quantity { get; } = quantity;
 }
+
+/// <summary>Library tenant entity (<c>WithMultiTenancy()</c>, named filter "FS.Tenant"), soft-deletable.</summary>
+public class Account : BaseEntity<int>, ITenantEntity, ISoftDelete
+{
+    public string Name { get; set; } = string.Empty;
+    public string TenantId { get; set; } = string.Empty;
+    public bool IsDeleted { get; set; }
+    public DateTime? DeletedAt { get; set; }
+    public string? DeletedBy { get; set; }
+}

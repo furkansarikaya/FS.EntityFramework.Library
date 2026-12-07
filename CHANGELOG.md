@@ -229,6 +229,23 @@ Packages:
 
 ### Added
 
+- Opt-in multi-tenancy: `WithMultiTenancy()` with `UsingTenantProvider<T>()`/`UsingTenantResolver(...)` (shortcuts
+  `WithMultiTenancy<TTenantProvider>()` and `WithMultiTenancy(sp => ...)`), and `UsingClaim()`/`UsingHeader()` in
+  `FS.EntityFramework.Library.AspNetCore`. `ITenantEntity` rows get the named query filter `"FS.Tenant"`
+  (`TenantQueryFilter.Name`; `FSDbContext` applies it, other contexts call `modelBuilder.ApplyTenantQueryFilters(this)`),
+  a query parameter read once per query from the executing context's scope (pooled leases included). The filter and a
+  `TenantId` concurrency token are added by model convention to every context configured through `Build()`, so a
+  disconnected `Update()`/`Remove()` claiming another tenant's row affects no row; a model without the filter
+  (`UseModel()`) is refused. Without a tenant a query throws (`TenantOptions.RequireTenant`, default) or matches
+  nothing; padded identifiers and control, format and separator characters are invalid, `NormalizeTenantId`/
+  `ValidateTenantId` are optional hooks. On SQL Server (case-insensitive default collation) `NormalizeTenantId` or a
+  binary `TenantId` collation is required, otherwise a case-variant tenant reads and, through a disconnected update,
+  writes another tenant's rows; a warning is logged once per model when neither is configured. The filter name
+  `"FS.Tenant"` is reserved: an application filter with it throws. On save, added entities without a tenant are
+  stamped and writes to another tenant's rows (add, modify, delete, `TenantId` change) throw;
+  `context.BypassTenantChecks()` and `query.IgnoreTenantFilter()` are the explicit escapes, and a written `TenantId`
+  must be a valid identifier under the bypass too. `AuditTrailEntry` is an `ITenantEntity` (new `TenantId` column): change history rows carry the
+  tenant and are filtered by it. See [multi-tenancy](docs/configuration/multi-tenancy.md).
 - Opt-in tracing: `WithTracing()` and `FSEntityFrameworkTracing.ActivitySource` (`FS.EntityFramework.Library`).
   Activities for repository operations, unit of work saves and transactions, and each domain event dispatch, with
   `Error` status and `error.type` on failures and the soft delete count on the save; none are created while nobody

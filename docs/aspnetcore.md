@@ -38,6 +38,21 @@ builder.Services.AddFSEntityFramework<AppDbContext>()
 
 (call `builder.Services.AddHttpContextAccessor()` yourself in that case).
 
+## Tenant from the request: `UsingClaim()` / `UsingHeader()`
+
+Sources for [multi-tenancy](configuration/multi-tenancy.md):
+
+```csharp
+builder.Services.AddFSEntityFramework<AppDbContext>()
+    .WithMultiTenancy().UsingClaim("tenant_id")     // a claim of the authenticated user
+    .Build();
+```
+
+`UsingHeader("X-Tenant")` reads a request header instead. **The client sends that header**: use it only behind a gateway
+that removes it from incoming requests and sets it after authenticating the caller, otherwise any caller can choose any
+tenant. Several different values (claims or header values) count as no tenant. See
+[multi-tenancy](configuration/multi-tenancy.md#aspnet-core).
+
 ## Upgrading from 10.x
 
 In 10.x `UsingHttpContext()` was part of the core package, which referenced `Microsoft.AspNetCore.Http` and

@@ -20,7 +20,7 @@ configured with one fluent call.
 | Package | Purpose | Install |
 |---|---|---|
 | [FS.EntityFramework.Library](https://www.nuget.org/packages/FS.EntityFramework.Library/) | Core: repositories, unit of work, specifications, filtering, paging, audit, soft delete, domain events, GUID v7 generation, metrics | `dotnet add package FS.EntityFramework.Library` |
-| [FS.EntityFramework.Library.AspNetCore](https://www.nuget.org/packages/FS.EntityFramework.Library.AspNetCore/) | `UsingHttpContext()`: audit user from the request's claims | `dotnet add package FS.EntityFramework.Library.AspNetCore` |
+| [FS.EntityFramework.Library.AspNetCore](https://www.nuget.org/packages/FS.EntityFramework.Library.AspNetCore/) | `UsingHttpContext()`: audit user from the request's claims; `UsingClaim()`/`UsingHeader()`: current tenant | `dotnet add package FS.EntityFramework.Library.AspNetCore` |
 | [FS.EntityFramework.Library.UlidGenerator](https://www.nuget.org/packages/FS.EntityFramework.Library.UlidGenerator/) | ULID keys (`WithUlid()`) | `dotnet add package FS.EntityFramework.Library.UlidGenerator` |
 
 ## Quick start
@@ -91,6 +91,7 @@ walks through this step by step.
 | Specifications with includes, ordering, paging, composition | [Specifications](https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/configuration/specifications.md) |
 | Audit columns from claims, a provider or a static user | [Audit](https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/configuration/audit.md) |
 | Soft delete with a named query filter, restore, hard delete | [Soft delete](https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/configuration/soft-delete.md) |
+| Opt-in tenant query isolation and write checks | [Multi-tenancy](https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/configuration/multi-tenancy.md) |
 | GUID v7, ULID and custom key generators | [ID generation](https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/configuration/id-generation.md) |
 | Domain events dispatched during the save | [Domain events](https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/configuration/domain-events.md) |
 | Aggregate roots, value objects, business rules, domain repositories | [Domain modeling](https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/docs/domain-modeling.md) |

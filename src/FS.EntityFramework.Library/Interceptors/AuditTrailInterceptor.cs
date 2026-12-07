@@ -7,6 +7,8 @@ using System.Text.Json;
 using FS.EntityFramework.Library.Attributes;
 using FS.EntityFramework.Library.Audit;
 using FS.EntityFramework.Library.Common;
+using FS.EntityFramework.Library.Extensions;
+using FS.EntityFramework.Library.Infrastructure;
 using FS.EntityFramework.Library.GuidV7.Generators;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
@@ -206,6 +208,10 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
         if (rows.Count == 0) return null;
 
         var user = _user?.CurrentUser;
+        // WithMultiTenancy(): rows of entities that are not tenant entities belong to the current tenant
+        string? currentTenant;
+        using (var services = DbContextServiceScopes.Acquire(context))
+            currentTenant = DbContextTenantExtensions.Read(services.Services, out _, out _);
         var at = _timeProvider.GetUtcNow().UtcDateTime;
         var correlationId = GetCorrelationId();
         var built = new List<TrailRow>(rows.Count);
@@ -223,6 +229,7 @@ internal sealed class AuditTrailInterceptor : SaveChangesInterceptor
                 EntityType = row.Root.Metadata.Name,
                 Action = action,
                 UserId = user,
+                TenantId = (row.Root.Entity as ITenantEntity)?.TenantId ?? currentTenant ?? string.Empty,
                 At = at,
                 CorrelationId = correlationId
             }, row.Root, changes, GetKey(row.Root));

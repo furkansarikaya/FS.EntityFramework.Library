@@ -11,7 +11,7 @@ metrics, configured through a fluent API (`AddFSEntityFramework<TContext>()…Bu
 | Package (`src/`) | Contents | Dependencies |
 |---|---|---|
 | `FS.EntityFramework.Library` | everything including GUID v7 generation, except the below | `Microsoft.EntityFrameworkCore` only |
-| `FS.EntityFramework.Library.AspNetCore` | `UsingHttpContext()` | core + `FrameworkReference Microsoft.AspNetCore.App` |
+| `FS.EntityFramework.Library.AspNetCore` | `UsingHttpContext()`, tenant `UsingClaim()`/`UsingHeader()` | core + `FrameworkReference Microsoft.AspNetCore.App` |
 | `FS.EntityFramework.Library.UlidGenerator` | `WithUlid()`, `ConfigureUlidEntities`, `ConfigureAsUlid` | core + `Ulid` |
 
 The package major version tracks the target framework: 11.x targets `net11.0` only (EF Core 11; this line), 10.x
@@ -86,9 +86,11 @@ Merge into `main` before tagging: README.md and the package release notes link t
 scoped audit, soft delete, domain-event, aggregate-version, ID-generation and audit-trail logic, then the
 scoped/transient `WithInterceptor<T>()` save interceptors. Order: interceptors from the options action → the bridge →
 singleton `WithInterceptor<T>()` interceptors → `ConcurrencyTranslationInterceptor` (`WithOptimisticConcurrency()`) →
-interceptors added in `OnConfiguring`. Inside the bridge, async is audit → soft delete → events → versions → ids →
-audit trail → app; sync is the events guard first (it throws for pending events with handlers before anything is
-modified) → audit → soft delete → versions → ids → audit trail → app.
+interceptors added in `OnConfiguring`. Inside the bridge, async is audit → tenant guard → soft delete → events →
+versions → ids → tenant guard → audit trail → app; sync is the events guard first (it throws for pending events with
+handlers before anything is modified) → audit → tenant guard → soft delete → versions → ids → tenant guard → audit
+trail → app. The tenant guard (`WithMultiTenancy()`) runs twice so entities added by event handlers are stamped and
+checked, and before the trail so a rejected save produces no trail rows.
 
 **Change history (`Interceptors/AuditTrailInterceptor.cs`, `Audit/`).** Opt-in (`WithAudit().WithChangeHistory()`).
 Captures in `SavingChanges` after the other bridge steps (it sees stamps, soft delete/restore, versions, generated
@@ -98,6 +100,25 @@ them from the result. Temporary values are `"<generated>"` until `SavedChanges` 
 with a second save during which the bridge runs only the trail interceptor (`IsFixing`). Rows it created are marked
 (`ConditionalWeakTable`) and dropped if still Added at the next capture. Values go through the value converter into
 System.Text.Json, never `ToString()`.
+
+**Multi-tenancy (`WithMultiTenancy()`).** `MultiTenancyOptionsExtension` adds `MultiTenancyConvention` (model
+finalizing, context from `ICurrentDbContext`) to every container-configured context: named filter `"FS.Tenant"`
+(`TenantQueryFilter.Name`) on `ITenantEntity` roots unless already declared (`ApplyTenantQueryFilters(this)` is
+optional), `e.TenantId == TenantFilterValue(ctx)` with the context as a constant that EF Core replaces with the
+executing one (one parameter per execution, read through `DbContextServiceScopes.Acquire`; no tenant → a control-char
+sentinel that matches nothing), and `TenantId` as concurrency token (disconnected writes to another tenant's row affect
+0 rows). The library's filter carries the `FS:TenantFilter` entity annotation and a fixed expression shape
+(`HasLibraryFilter`); another filter named `"FS.Tenant"` throws. `TenantModelValidation` (query-compilation interceptor
++ save) refuses models without the library's filter. On SQL Server (provider name) without `NormalizeTenantId` or a
+`Relational:Collation` on `TenantId`, the convention logs `TenantCollationWarning` (CI collation: case variants read
+and write other tenants' rows; pinned in the integration suite). Tenant ids (`IsValidTenantId`): no padding, no
+Cc/Cf/Zl/Zp, no unpaired surrogate, optional `NormalizeTenantId`/`ValidateTenantId`. `TenantWriteGuard` (bridge)
+stamps Added entities and rejects Added/Modified/Deleted rows whose original or current `TenantId` is not the current
+tenant (ordinal); written `TenantId`s must be valid even under `BypassTenantChecks()` (per-context
+`ConditionalWeakTable` state, cleared per lease by the wrapper and by `FSContextStateResetter`), which lifts only the
+tenant comparisons. `Build()` throws without a tenant source. `AuditTrailEntry` is an
+`ITenantEntity`: the trail sets its `TenantId` (entity's, else current) and the convention filters it. EF Core 11 compiled models
+reject query filters.
 
 **Soft delete.** The query filter is a named filter `"FS.SoftDelete"` (`SoftDeleteQueryFilter.Name`), applied by
 `modelBuilder.ApplySoftDeleteQueryFilters()` or `FSDbContext` + `WithSoftDelete()`. Bypasses (`IncludeDeleted`,

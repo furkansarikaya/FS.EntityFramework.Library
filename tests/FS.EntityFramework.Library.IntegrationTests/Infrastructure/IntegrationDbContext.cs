@@ -34,6 +34,7 @@ public class IntegrationDbContext(DbContextOptions<IntegrationDbContext> options
     public DbSet<SheetComment> SheetComments => Set<SheetComment>();
     public DbSet<Bookmark> Bookmarks => Set<Bookmark>();
     public DbSet<Shift> Shifts => Set<Shift>();
+    public DbSet<Account> Accounts => Set<Account>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -93,8 +94,15 @@ public class IntegrationDbContext(DbContextOptions<IntegrationDbContext> options
                 b.Property<byte[]>(RowVersion).IsRowVersion(); // SQL Server rowversion
         });
 
+        modelBuilder.Entity<Account>(b =>
+        {
+            b.Property(a => a.Id).ValueGeneratedNever();
+            b.Property(a => a.TenantId).HasMaxLength(64);
+        });
+
         // Library model conventions under test
         modelBuilder.ConfigureUlidEntities();
+        modelBuilder.ApplyTenantQueryFilters(this);
         modelBuilder.ApplySoftDeleteQueryFilters();
         modelBuilder.ApplyAuditTrail();
     }

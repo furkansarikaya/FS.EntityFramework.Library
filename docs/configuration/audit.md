@@ -117,6 +117,7 @@ Each added, modified, deleted, soft-deleted or restored entity of a save produce
 | `UserId` | `IAuditUserAccessor.CurrentUser` (max 256) |
 | `At` | `TimeProvider.GetUtcNow().UtcDateTime` |
 | `CorrelationId` | the trace id of `Activity.Current`, if there is one |
+| `TenantId` | with [multi-tenancy](multi-tenancy.md): the recorded entity's `TenantId` if it is an `ITenantEntity`, else the current tenant; empty otherwise (max 256) |
 
 Indexes: (`EntityType`, `EntityKey`) and `At`.
 

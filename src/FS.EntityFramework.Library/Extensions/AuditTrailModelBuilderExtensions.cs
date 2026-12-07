@@ -24,6 +24,7 @@ public static class AuditTrailModelBuilderExtensions
             entity.Property(x => x.EntityKey).HasMaxLength(2048).IsRequired();
             entity.Property(x => x.Action).HasMaxLength(32).IsRequired();
             entity.Property(x => x.UserId).HasMaxLength(256);
+            entity.Property(x => x.TenantId).HasMaxLength(256).IsRequired();
             entity.Property(x => x.Changes);
             entity.HasIndex(x => new { x.EntityType, x.EntityKey });
             entity.HasIndex(x => x.At);

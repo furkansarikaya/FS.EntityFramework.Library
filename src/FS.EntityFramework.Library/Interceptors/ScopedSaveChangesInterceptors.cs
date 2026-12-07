@@ -1,3 +1,4 @@
+using FS.EntityFramework.Library.FluentConfiguration;
 using FS.EntityFramework.Library.Infrastructure;
 using FS.EntityFramework.Library.ValueGeneration;
 using Microsoft.EntityFrameworkCore;
@@ -26,7 +27,10 @@ namespace FS.EntityFramework.Library.Interceptors;
 /// Order: the synchronous <c>SaveChanges()</c> runs the domain event interceptor first, so when synchronous dispatch
 /// is refused the library has changed nothing (no audit values, no soft delete conversion); then audit, soft delete,
 /// aggregate versions (<c>WithOptimisticConcurrency()</c>), ID generation. The asynchronous save runs audit, soft
-/// delete, domain events, aggregate versions, ID generation. Versions come after soft delete (a soft delete is a write)
+/// delete, domain events, aggregate versions, ID generation. With <c>WithMultiTenancy()</c> the tenant write guard
+/// (<see cref="TenantWriteGuard"/>) runs right after audit and once more after ID generation (before the change history,
+/// so a rejected save records no trail rows), so entities that domain
+/// event handlers add or change are stamped and checked too. Versions come after soft delete (a soft delete is a write)
 /// and after event handlers (aggregates they change are written too). The other members are forwarded in the
 /// asynchronous order. The <c>WithOptimisticConcurrency()</c> conflict translation is not part of the bridge: it is
 /// <see cref="ConcurrencyTranslationInterceptor"/>, added after the singleton <c>WithInterceptor&lt;T&gt;()</c>
@@ -64,13 +68,19 @@ internal sealed class ScopedSaveChangesInterceptor : ISaveChangesInterceptor
         var events = services.Get<DomainEventInterceptor>();
         var ids = services.Get<IdGenerationInterceptor>();
         var versions = FindConcurrency(context) is { IncrementVersionOnModify: true } ? AggregateVersionInterceptor.Instance : null;
+        var tenant = services.Get<TenantOptions>() != null ? new TenantWriteGuard(services.Services) : null;
 
         if (synchronousSaving && events != null) list.Add(events);
         if (audit != null) list.Add(audit);
+        if (tenant != null) list.Add(tenant);
         if (softDelete != null) list.Add(softDelete);
         if (!synchronousSaving && events != null) list.Add(events);
         if (versions != null) list.Add(versions);
         if (ids != null) list.Add(ids);
+
+        // Again, for the entities added or changed by the steps after the first check (domain event handlers), and
+        // before the change history, so a rejected save records nothing
+        if (tenant != null) list.Add(tenant);
         if (trail != null) list.Add(trail);
 
         AddApplicationInterceptors(services.Services, context, list);

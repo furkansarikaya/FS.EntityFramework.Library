@@ -70,6 +70,17 @@ that still does not make `ORDER BY` follow creation time).
 
 - **Named query filters** (`"FS.SoftDelete"` plus an application `"Tenant"` filter) combine on both servers;
   `IncludeDeleted()` keeps the tenant filter.
+- **Multi-tenancy** (`WithMultiTenancy()`): the `"FS.Tenant"` filter sends the tenant as a parameter (the same SQL
+  text for every tenant) and combines with `"FS.SoftDelete"` on both servers. The filter and the `TenantId`
+  concurrency token are SQL equality, so they follow the column collation. With SQL Server's default collation
+  (case-insensitive, trailing blanks ignored) a request whose tenant is `TENANT-ALPHA` **reads** `tenant-alpha`'s rows
+  and **writes** them through a disconnected `Update()` that claims `TenantId = "TENANT-ALPHA"` (the ordinal write
+  check passes for the request's own spelling, and `WHERE TenantId = 'TENANT-ALPHA'` matches); on PostgreSQL it reads
+  none and the write affects no row (`DbUpdateConcurrencyException`). Both are pinned. On SQL Server
+  `TenantOptions.NormalizeTenantId` or a binary collation on `TenantId` is therefore required; with normalization the
+  forged spelling is rejected by the write check on both servers, and the library logs a warning when neither is
+  configured. Tenant identifiers with leading/trailing blanks are invalid. A disconnected update of another tenant's
+  row under a different identifier affects no row on both servers.
 - **Filter values are parameters** on both servers: `in`/`notin` use a collection parameter; `%` and `_` in `LIKE`
   values are matched literally; `notin` keeps `NULL` rows like LINQ.
 - **Nested paths** (with the opt-in) translate to `LEFT JOIN`s.
