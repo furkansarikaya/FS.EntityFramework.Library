@@ -2,36 +2,59 @@
 
 [![NuGet](https://img.shields.io/nuget/v/FS.EntityFramework.Library.svg)](https://www.nuget.org/packages/FS.EntityFramework.Library/)
 [![Downloads](https://img.shields.io/nuget/dt/FS.EntityFramework.Library.svg)](https://www.nuget.org/packages/FS.EntityFramework.Library/)
-[![Build](https://github.com/furkansarikaya/FS.EntityFramework.Library/actions/workflows/build.yml/badge.svg)](https://github.com/furkansarikaya/FS.EntityFramework.Library/actions/workflows/build.yml)
+[![Build](https://github.com/furkansarikaya/FS.EntityFramework.Library/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/furkansarikaya/FS.EntityFramework.Library/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/furkansarikaya/FS.EntityFramework.Library/blob/main/LICENSE)
 [![.NET 11](https://img.shields.io/badge/.NET-11-512BD4.svg)](https://dotnet.microsoft.com/)
 
 The data layer you write for every EF Core project, written once: repositories, specifications, dynamic filtering,
 keyset paging, audit history, soft delete, multi-tenancy, domain events and a transactional outbox. Each feature is
-one line in a fluent call, and none of them is on until you ask for it.
+switched on in the fluent call and is off until you ask for it.
 
 ```bash
 dotnet add package FS.EntityFramework.Library
 ```
 
-## Why FS.EntityFramework.Library
+## Before and after
 
-- **Your context stays yours.** No base class to inherit, no wrapper `DbContext`. The library plugs into the
-  registration you already have (`AddDbContext`, `AddDbContextPool` or `AddDbContextFactory`) through EF Core
-  interceptors and conventions.
-- **Any database EF Core supports.** The core package depends on `Microsoft.EntityFrameworkCore` and nothing else.
-  An integration suite runs against real PostgreSQL and SQL Server containers in CI, and provider differences are
-  documented instead of papered over.
-- **Safe with untrusted input.** Filter and sort fields from a request are checked against the EF model, values are
-  bound as SQL parameters, and keyset cursors are validated. The tenant filter is added by a model convention, so a
-  forgotten `HasQueryFilter` cannot leak another tenant's rows.
-- **Features that know about each other.** Rows written by a domain event handler are audited, soft-deleted and
-  tenant-checked like your own. Change history sees the final state of the save. Outbox messages commit in the same
-  transaction as the data.
-- **Testable time.** Every timestamp, from `CreatedAt` to outbox retry delays, comes from the `TimeProvider` in your
-  container. Swap in `FakeTimeProvider` and your tests stop depending on the clock.
-- **Observable.** A `Meter` and an `ActivitySource` named `FS.EntityFramework.Library`, picked up by OpenTelemetry
-  with no extra package.
+Audit columns and soft delete by hand usually end up as an override like this, copied from project to project:
+
+```csharp
+public override Task<int> SaveChangesAsync(CancellationToken ct = default)
+{
+    foreach (var entry in ChangeTracker.Entries<IAuditable>())
+    {
+        if (entry.State == EntityState.Added) entry.Entity.CreatedAt = DateTime.UtcNow;
+        if (entry.State == EntityState.Modified) entry.Entity.UpdatedAt = DateTime.UtcNow;
+    }
+    foreach (var entry in ChangeTracker.Entries<ISoftDelete>().Where(e => e.State == EntityState.Deleted))
+    {
+        entry.State = EntityState.Modified;
+        entry.Entity.IsDeleted = true;
+    }
+    return base.SaveChangesAsync(ct);   // plus a HasQueryFilter per entity, the user, cascades, tests for each
+}
+```
+
+With the library it is a registration, and the context keeps no library code:
+
+```csharp
+services.AddFSEntityFramework<ShopContext>()
+    .WithAudit().UsingHttpContext()
+    .WithSoftDelete()
+    .Build();
+```
+
+What you get beyond the hand-written version:
+
+- **The features know about each other.** Rows written by a domain event handler are audited, soft-deleted and
+  tenant-checked like your own; change history records the final state of the save; outbox messages commit in the
+  same transaction as the data.
+- **Safe with untrusted input.** Filter and sort fields from a request are checked against the EF model and their
+  values bound as SQL parameters; the tenant filter is added by a model convention, so a forgotten `HasQueryFilter`
+  cannot return another tenant's rows.
+- **Verified on real databases, any provider.** The core package depends on `Microsoft.EntityFrameworkCore` only. An
+  integration suite runs on PostgreSQL and SQL Server containers in CI, and every timestamp comes from the
+  `TimeProvider` in your container, so tests can use `FakeTimeProvider`.
 
 ## Quick start
 
@@ -58,9 +81,13 @@ builder.Services.AddFSEntityFramework<ShopContext>()
 
 var app = builder.Build();
 
-app.MapPost("/products", async (Product product, IUnitOfWork uow, CancellationToken ct) =>
+using (var scope = app.Services.CreateScope())
+    scope.ServiceProvider.GetRequiredService<ShopContext>().Database.EnsureCreated();   // demo only; use migrations
+
+app.MapPost("/products", async (CreateProduct input, IUnitOfWork uow, CancellationToken ct) =>
 {
-    await uow.GetRepository<Product, Guid>().AddAsync(product, saveChanges: true, ct);
+    var product = new Product { Name = input.Name, Price = input.Price };
+    await uow.GetRepository<Product, Guid>().AddAsync(product, saveChanges: true, ct);   // Id, CreatedAt, CreatedBy set
     return Results.Created($"/products/{product.Id}", product);
 });
 
@@ -76,6 +103,8 @@ app.MapDelete("/products/{id:guid}", async (Guid id, IUnitOfWork uow, Cancellati
 });
 
 app.Run();
+
+public record CreateProduct(string Name, decimal Price);
 
 public class Product : BaseAuditableEntity<Guid>, ISoftDelete
 {
@@ -102,16 +131,23 @@ Next: the [getting started guide](https://github.com/furkansarikaya/FS.EntityFra
 ### Repositories and unit of work
 
 ```csharp
-var orders = uow.GetRepository<Order, Guid>();
+public sealed class ProductService(IUnitOfWork uow)
+{
+    public Task<IPaginate<ProductRow>> ListAsync(FilterModel filter, int page, CancellationToken ct) =>
+        uow.GetRepository<Product, Guid>().GetPagedWithFilterAsync(
+            p => new ProductRow(p.Id, p.Name, p.Price),      // projection: only these columns are read
+            filter, pageIndex: page, pageSize: 20, cancellationToken: ct);
 
-var order  = await orders.GetByIdAsync(id, cancellationToken: ct);
-var recent = await orders.FindAsync(o => o.PlacedAt > since, cancellationToken: ct);
-var totals = await orders.FindAsync(o => o.IsOpen, o => new { o.Id, o.Total }, cancellationToken: ct);  // projection
+    public async Task ReplaceAsync(Guid oldId, string name, decimal price, CancellationToken ct)
+    {
+        var products = uow.GetRepository<Product, Guid>();
+        await products.AddAsync(new Product { Name = name, Price = price }, cancellationToken: ct);
+        await products.DeleteAsync(oldId, cancellationToken: ct);
+        await uow.SaveChangesAsync(ct);   // one save: the new row is stamped, the old one is soft-deleted
+    }
+}
 
-await uow.BeginTransactionAsync(cancellationToken: ct);
-await orders.AddAsync(new Order(), cancellationToken: ct);
-await uow.SaveChangesAsync(ct);
-await uow.CommitTransactionAsync(ct);
+public record ProductRow(Guid Id, string Name, decimal Price);
 ```
 
 ### Specifications
@@ -159,7 +195,8 @@ services.AddFSEntityFramework<ShopContext>()
 ### Paging: offset, cursor, keyset, streaming
 
 ```csharp
-// Composite keyset paging with an opaque cursor: stable under inserts, no OFFSET scans
+// Composite keyset paging: stable under inserts, no OFFSET scans. The cursor carries a checksum that catches
+// edited or mismatched cursors; it is not signed, and its values are bound as query parameters.
 var first = await products.GetKeysetPagedAsync(20, afterCursor: null, beforeCursor: null,
     keys => keys.Descending(p => p.CreatedAt).Ascending(p => p.Name));
 var next  = await products.GetKeysetPagedAsync(20, first.LastCursor, null,
@@ -240,9 +277,12 @@ public sealed class OrderShipped(Guid orderId) : DomainEvent, IIntegrationEvent
     public Guid OrderId { get; } = orderId;
 }
 
+services.AddSingleton<IOutboxPublisher, BrokerPublisher>();          // yours: sends to your broker
 services.AddFSEntityFramework<ShopContext>()
     .WithOutbox(o => o.RegisterType<OrderShipped>("orders.shipped.v1"))
     .Build();
+
+modelBuilder.ApplyOutbox();                                           // the OutboxMessages table
 
 // in a hosted service: claims, publishes through your IOutboxPublisher, retries with backoff, dead-letters
 await outboxProcessor.ProcessPendingAsync(batchSize: 100, ct);
@@ -289,6 +329,15 @@ Repository operations, saves, domain event dispatch, ID generation and outbox pu
 The trimming and AOT analyzers run on every package. APIs that scan assemblies or build expressions over runtime
 types carry `[RequiresUnreferencedCode]`/`[RequiresDynamicCode]`, so your build warns at the call site instead of
 failing at run time. The packages are not declared trimmable, because EF Core itself is not.
+
+## Limits
+
+- The outbox delivers **at least once**: consumers deduplicate on the message id.
+- Set-based operations (`SoftDeleteWhereAsync`, `ExecuteUpdateWhereAsync`, …) are single SQL statements: they skip the
+  save interceptors, so no domain events, change history or tenant write checks run for them.
+- The packages are not declared trimmable or AOT compatible, because EF Core is not.
+- EF Core 11 cannot build a compiled model (`dotnet ef dbcontext optimize`) for a model with query filters, so soft
+  delete and multi-tenancy rule compiled models out.
 
 ## Packages
 
