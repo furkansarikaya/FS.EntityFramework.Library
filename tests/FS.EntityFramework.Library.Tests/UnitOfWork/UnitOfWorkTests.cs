@@ -45,6 +45,26 @@ public sealed class UnitOfWorkTests
     }
 
     [Fact]
+    public void Two_specific_repository_types_get_separate_cache_entries()
+    {
+        // Transient registrations: a re-resolve yields a new instance, so a shared cache entry (one evicting the other)
+        // shows up as a different instance on the third call. The second repository is for another entity so that
+        // assembly scanning tests still find one IRepository<Product, int> implementation
+        using var host = TestHost.Build(services: s => s
+            .AddTransient<IProductRepository, ProductRepository>()
+            .AddTransient<ICategoryReadRepository, CategoryReadRepository>());
+        var uow = host.UnitOfWork;
+
+        var products = uow.GetRepository<IProductRepository>();
+        var reads = uow.GetRepository<ICategoryReadRepository>();
+
+        Assert.IsType<ProductRepository>(products);
+        Assert.IsType<CategoryReadRepository>(reads);
+        Assert.Same(products, uow.GetRepository<IProductRepository>());
+        Assert.Same(reads, uow.GetRepository<ICategoryReadRepository>());
+    }
+
+    [Fact]
     public void GetRepository_prefers_a_registered_custom_repository()
     {
         using var host = TestHost.Build(b => b.WithCustomRepository<Product, int, ProductRepository>());
@@ -569,6 +589,10 @@ public sealed class UnitOfWorkTests
     public interface IProductRepository : IRepository<Product, int>;
 
     public interface IUnusedRepository;
+
+    public interface ICategoryReadRepository : IRepository<Category, int>;
+
+    public sealed class CategoryReadRepository(TestDbContext context) : BaseRepository<Category, int>(context), ICategoryReadRepository;
 
     public sealed class ProductRepository(TestDbContext context) : BaseRepository<Product, int>(context), IProductRepository;
 
