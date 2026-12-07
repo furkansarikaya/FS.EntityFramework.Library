@@ -345,7 +345,7 @@ TestFeed/
 local-packages/
 
 # NuGet API keys and secrets - CRITICAL: these contain sensitive authentication info
-nuget.config
+# nuget.config itself is not ignored: a repository may need one (package sources, source mapping)
 nuget-local.config
 *.nuget.config
 apikeys.txt

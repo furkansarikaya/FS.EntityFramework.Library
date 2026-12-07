@@ -17,6 +17,10 @@ updates:
       interval: weekly
     ignore:
       - dependency-name: "Ulid"
+      # src references the range [11.0.0, 12.0.0); its lower bound stays 11.0.0 on purpose. Test projects pin
+      # Microsoft.EntityFrameworkCore.* provider packages, which are updated as usual.
+      - dependency-name: "Microsoft.EntityFrameworkCore"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       microsoft:
         patterns: ["Microsoft.*", "Npgsql*", "Testcontainers*"]
