@@ -18,10 +18,22 @@ public abstract class FilterScenarios(DatabaseServer server) : ProviderTest(serv
 {
     private async Task<int[]> Ids(params FilterItem[] filters) => await Ids(new FilterModel { Filters = [.. filters] });
 
-    private async Task<int[]> Ids(FilterModel filter)
+    private async Task<int[]> Ids(FilterModel filter, FilterOptions? options = null)
     {
         var host = Host();
-        return await host.Db.Items.ApplyFilter(filter).OrderBy(i => i.Id).Select(i => i.Id).ToArrayAsync(Ct);
+        return await host.Db.Items.ApplyFilter(filter, options).OrderBy(i => i.Id).Select(i => i.Id).ToArrayAsync(Ct);
+    }
+
+    private static readonly FilterOptions Nested = new() { AllowNestedPaths = true };
+
+    private Task<int[]> NestedIds(FilterItem filter) => Ids(new FilterModel { Filters = [filter] }, Nested);
+
+    /// <summary>Items with a category (1, 2, 3) sorted by the model's sorts only, so a skipped key is visible.</summary>
+    private async Task<int[]> Sorted(FilterOptions? options, params SortItem[] sorts)
+    {
+        var host = Host();
+        return await host.Db.Items.Where(i => i.Category != null)
+            .ApplySort(new FilterModel { Sorts = [.. sorts] }, options).Select(i => i.Id).ToArrayAsync(Ct);
     }
 
     private int[] CaseInsensitiveOnly(params int[] ids) => Server.CaseInsensitiveStringComparison ? ids : [];
@@ -142,12 +154,36 @@ public abstract class FilterScenarios(DatabaseServer server) : ProviderTest(serv
     [Fact]
     public async Task Nested_navigation_paths_translate_to_joins()
     {
-        AssertIds([1, 3], await Ids(new FilterItem("Category.Name", FilterOperator.Equals, "Tools")));
-        AssertIds([2], await Ids(new FilterItem("Category.Department.Name", FilterOperator.Equals, "Toys")));
-        AssertIds([2], await Ids(new FilterItem("category.department.name", FilterOperator.StartsWith, "To")));
-        AssertIds([1, 3], await Ids(new FilterItem("Category.Department.Id", FilterOperator.In, "1")));
+        // Nested paths are opt-in (FilterOptions.AllowNestedPaths / WithNestedFilterPaths)
+        AssertIds([1, 3], await NestedIds(new FilterItem("Category.Name", FilterOperator.Equals, "Tools")));
+        AssertIds([2], await NestedIds(new FilterItem("Category.Department.Name", FilterOperator.Equals, "Toys")));
+        AssertIds([2], await NestedIds(new FilterItem("category.department.name", FilterOperator.StartsWith, "To")));
+        AssertIds([1, 3], await NestedIds(new FilterItem("Category.Department.Id", FilterOperator.In, "1")));
         // Rows without a category: the LEFT JOIN yields NULL, and NULL <> 'Tools' is true under EF Core's C# null semantics
-        AssertIds([2, 6, 7], await Ids(new FilterItem("Category.Name", FilterOperator.NotEquals, "Tools")));
+        AssertIds([2, 6, 7], await NestedIds(new FilterItem("Category.Name", FilterOperator.NotEquals, "Tools")));
+
+        // Sort through a navigation, then by id: Tools(3, 1), Games(2)
+        var sorted = await Sorted(Nested, new SortItem("Category.Name", SortDirection.Descending), new SortItem("Id", SortDirection.Descending));
+        Assert.Equal([3, 1, 2], sorted);
+    }
+
+    [Fact]
+    public async Task Nested_paths_are_rejected_by_default()
+    {
+        // Without the opt-in a nested filter item is false (no rows, no error) and a nested sort key is skipped
+        AssertIds([], await Ids(new FilterItem("Category.Name", FilterOperator.Equals, "Tools")));
+        AssertIds([], await Ids(new FilterItem("Category.Name", FilterOperator.NotEquals, "Tools")));
+        AssertIds([], await Ids(new FilterItem("Category.Department.Id", FilterOperator.In, "1")));
+        AssertIds([1, 3], await Ids(new FilterModel
+        {
+            Filters = [new FilterItem("Stock", FilterOperator.GreaterThanOrEqual, "5")],
+            FilterGroups = [new FilterGroup { Logic = FilterLogic.Or, Filters = [new FilterItem("Category.Name", FilterOperator.Equals, "Games"), new FilterItem("IsActive", FilterOperator.Equals, "true")] }]
+        }));
+
+        var sorted = await Sorted(null, new SortItem("Category.Name", SortDirection.Descending), new SortItem("Id", SortDirection.Descending));
+        Assert.Equal([3, 2, 1], sorted);
+        // Even when enabled, collection navigations and unmapped members are rejected
+        AssertIds([], await Ids(new FilterModel { Filters = [new FilterItem("Category.Items.Count", FilterOperator.GreaterThan, "0")] }, Nested));
     }
 
     [Fact]

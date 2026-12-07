@@ -23,13 +23,38 @@ public sealed class FilterTimeZoneTests
     [InlineData("2030-01-02T03:04:05Z")]
     [InlineData("2030-01-02T08:49:05+05:45")]
     [InlineData("2030-01-01T21:04:05-06:00")]
-    public void DateTimeOffset_values_without_an_offset_are_UTC(string value)
+    public void DateTimeOffset_values_are_UTC_instants_with_offset_zero(string value)
     {
         using var zone = LocalTimeZone.Kathmandu();
 
         Assert.Equal(new DateTimeOffset(2030, 1, 2, 3, 4, 5, TimeSpan.Zero), ParsedValue<DateTimeOffset>(value));
-        if (value.Length == 19) // no designator: UTC, not the local +05:45
-            Assert.Equal(TimeSpan.Zero, ParsedValue<DateTimeOffset>(value).Offset);
+        // The parameter is always sent with offset 0 (same instant): Npgsql refuses any other offset for timestamptz
+        Assert.Equal(TimeSpan.Zero, ParsedValue<DateTimeOffset>(value).Offset);
+        Assert.Equal(TimeSpan.Zero, ParsedValue<DateTimeOffset?>(value)!.Value.Offset);
+    }
+
+    [Fact]
+    public void DateTimeOffset_set_members_are_UTC_too()
+    {
+        using var zone = LocalTimeZone.Kathmandu();
+        var filter = new FilterModel { Filters = [new FilterItem { Field = "Value", Operator = "in", Value = "2030-01-02T08:49:05+05:45,2030-01-02T03:04:05" }] };
+        var call = (System.Linq.Expressions.MethodCallExpression)FilterExpressionBuilder.BuildFilterExpression<Holder<DateTimeOffset>>(filter).Body;
+        var set = System.Linq.Expressions.Expression.Lambda<Func<object>>(System.Linq.Expressions.Expression.Convert(call.Object!, typeof(object))).Compile()();
+
+        var members = Assert.IsAssignableFrom<IEnumerable<DateTimeOffset>>(set).ToList();
+        Assert.All(members, m => Assert.Equal(TimeSpan.Zero, m.Offset));
+        Assert.All(members, m => Assert.Equal(new DateTimeOffset(2030, 1, 2, 3, 4, 5, TimeSpan.Zero), m));
+    }
+
+    [Theory]
+    [InlineData("13:45:10", 13, 45, 10)]
+    [InlineData("07:05", 7, 5, 0)]
+    [InlineData("not a time", 0, 0, 0)]
+    public void TimeOnly_values_are_parsed_invariantly(string value, int hour, int minute, int second)
+    {
+        // Regression: TimeOnly went to Convert.ChangeType (it is not IConvertible), so every value became the default (midnight, or null)
+        Assert.Equal(new TimeOnly(hour, minute, second), ParsedValue<TimeOnly>(value));
+        Assert.Equal(new TimeOnly(hour, minute, second), ParsedValue<TimeOnly?>(value));
     }
 
     [Theory]

@@ -223,7 +223,13 @@ public sealed class SqlServerServer : DatabaseServer
     public override (string Type, int? Length) ExpectedUlidColumn => ("nvarchar", 26);
     public override string ExpectedDateTimeColumnType => "datetime2";
 
-    private static bool OnCi => string.Equals(Environment.GetEnvironmentVariable("GITHUB_ACTIONS"), "true", StringComparison.OrdinalIgnoreCase);
+    // GitHub Actions, or any CI that follows the common CI=true / CI=1 convention: the skip switch is ignored there
+    private static bool OnCi =>
+        IsSet("GITHUB_ACTIONS") || IsSet("CI");
+
+    private static bool IsSet(string variable) =>
+        Environment.GetEnvironmentVariable(variable)?.Trim() is { } value
+        && (string.Equals(value, "true", StringComparison.OrdinalIgnoreCase) || value == "1");
 
     public override string ConnectionString(string database) =>
         new SqlConnectionStringBuilder(_container!.GetConnectionString()) { InitialCatalog = database }.ConnectionString;

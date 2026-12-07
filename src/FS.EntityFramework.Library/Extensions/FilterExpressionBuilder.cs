@@ -459,14 +459,22 @@ public static partial class FilterExpressionBuilder
             {
                 // ISO 8601 and other invariant formats; a value without an offset is taken as UTC. Before, the value went
                 // to Convert.ChangeType, which cannot produce a DateTimeOffset, so every filter compared with MinValue.
+                // The value is a query parameter: it is normalized to offset 0 (same instant), because Npgsql only
+                // writes UTC DateTimeOffset values to timestamptz and throws for any other offset.
                 return DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var offsetResult)
-                    ? offsetResult
+                    ? offsetResult.ToUniversalTime()
                     : DateTimeOffset.MinValue;
             }
 
             if (underlyingType == typeof(DateOnly))
             {
                 return DateOnly.TryParse(value, CultureInfo.InvariantCulture, out var dateOnlyResult) ? dateOnlyResult : DateOnly.MinValue;
+            }
+
+            if (underlyingType == typeof(TimeOnly))
+            {
+                // Convert.ChangeType cannot produce a TimeOnly (not IConvertible), so it always fell back to the default
+                return TimeOnly.TryParse(value, CultureInfo.InvariantCulture, out var timeOnlyResult) ? timeOnlyResult : TimeOnly.MinValue;
             }
 
             if (underlyingType.IsEnum)
