@@ -67,8 +67,8 @@ the unit of work. Pass `saveChanges: true` to save immediately.
 
 Notes:
 
-- Read methods that return lists are untracked by default (`disableTracking: true`); `GetByIdAsync` is tracked by
-  default. Pass `disableTracking: false` to track the results.
+- Read methods are untracked by default (`disableTracking: true`), including `FirstOrDefaultAsync` and
+  `SingleOrDefaultAsync`; only `GetByIdAsync` is tracked by default. Pass `disableTracking: false` to track.
 - `UpdateAsync(entity)` marks the whole entity `Modified` (every column is written).
 - `DeleteAsync` on an `ISoftDelete` entity is a soft delete when `WithSoftDelete()` or `WithAudit()` is configured; see
   [Soft delete](soft-delete.md). `BulkDeleteAsync` loads the matching rows and deletes them through the change tracker

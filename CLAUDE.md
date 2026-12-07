@@ -16,7 +16,7 @@ metrics, configured through a fluent API (`AddFSEntityFramework<TContext>()…Bu
 | `FS.EntityFramework.Library.UlidGenerator` | `WithUlid()`, `ConfigureUlidEntities`, `ConfigureAsUlid` | core + `Ulid` |
 
 The package major version tracks the target framework: 11.x targets `net11.0` only (EF Core 11; this line), 10.x
-(`net10.0`) lives on `release/10.x`, 9.x targeted `net9.0`. Do not add other target frameworks. The version is set
+(`net10.0`) lives on `release/10.x` (security fixes only), 9.x targeted `net9.0`. Do not add other target frameworks. The version is set
 once in `Directory.Build.props`.
 
 **Provider-agnostic.** `src/` never references `Microsoft.EntityFrameworkCore.Relational` or a provider package; work
@@ -43,8 +43,9 @@ dotnet test --project tests/FS.EntityFramework.Library.Tests -- --filter-method 
 rm -rf TestResults && TZ=Asia/Kathmandu dotnet test --project tests/FS.EntityFramework.Library.Tests -c Release \
   --results-directory $PWD/TestResults -- --coverage --coverage-output-format cobertura \
   --coverage-output coverage.cobertura.xml --coverage-settings $PWD/tests/coverage.runsettings
+git fetch origin main   # the diff gate compares with origin/main, as CI does
 python3 tests/coverage_report.py TestResults/coverage.cobertura.xml --files --min-line 90 --min-branch 85 \
-  --diff-base main --min-diff-line 90
+  --diff-base origin/main --min-diff-line 90
 
 # integration suite: PostgreSQL + SQL Server in Docker (Testcontainers)
 dotnet test --project tests/FS.EntityFramework.Library.IntegrationTests -c Release
@@ -60,6 +61,7 @@ The SQL Server image is linux/amd64 only. On Apple Silicon it runs under Rosetta
 CI (`.github/workflows/build.yml`): restore → build → main suite with coverage (`TZ=Asia/Kathmandu`) → coverage gates
 (line ≥ 90%, branch ≥ 85%, on PRs ≥ 90% of changed lines) → vulnerable-package check → pack; the integration suite is
 a separate job. `release.yml` publishes on a GitHub release (tag must equal `Version`) via NuGet Trusted Publishing.
+Merge into `main` before tagging: README.md and the package release notes link to `blob/main/...`.
 
 ## Architecture
 
@@ -88,7 +90,12 @@ the events guard first (it throws for pending events with handlers before anythi
 `modelBuilder.ApplySoftDeleteQueryFilters()` or `FSDbContext` + `WithSoftDelete()`. Bypasses (`IncludeDeleted`,
 `OnlyDeleted`, `RestoreAsync`, `ApplyIgnoreSoftDeleteFilter`) ignore only that filter; `ApplyIgnoreQueryFilters`
 ignores all. The Delete → update conversion (`Interceptors/SoftDeleteConversion.cs`) runs from `AuditInterceptor` and
-from `SoftDeleteInterceptor` (`WithSoftDelete()`), so it works with either; `DeletedBy` needs audit.
+from `SoftDeleteInterceptor` (`WithSoftDelete()`), so it works with either; `DeletedBy` needs audit. When either is
+configured, `FSContextOptionsExtension` replaces EF Core's `IChangeTrackerFactory` (EF1001) so every context instance
+starts with `CascadeDeleteTiming`/`DeleteOrphansTiming = OnSaveChanges`: the conversion runs in `SavingChanges`
+before EF Core cascades, then calls `CascadeChanges()` for real deletes. Nothing below a soft-deleted entity changes.
+With `Immediate` timing (set by the app) a fallback restores cascaded dependents. `WithInterceptor<T>()` rejects
+library types.
 
 **Key generation (`ValueGeneration/`).** `IdGenerationConvention` marks single-column, non-integer `BaseEntity<TKey>`
 root keys `ValueGeneratedOnAdd` with `IdGeneratorValueGeneratorFactory` (public, for compiled models) when an
@@ -96,10 +103,12 @@ root keys `ValueGeneratedOnAdd` with `IdGeneratorValueGeneratorFactory` (public,
 The save interceptor fills the remaining keys (`ValueGeneratedNever`, `UseInternalServiceProvider`).
 
 **Filtering (`Extensions/FilterExpressionBuilder.cs`, `FilterPathResolver.cs`).** `FilterModel` → expression:
-search term OR across string properties, AND filters, AND groups, then sorts. Field paths are validated identifiers
+search term OR across mapped string properties (or `FilterOptions.SearchableProperties`), AND filters, AND groups,
+then sorts. Comparisons a type cannot order are `false`. Field paths are validated identifiers
 resolved against the EF model (mapped members only); invalid fields become `false`/are skipped, never throw. Nested
 paths are opt-in (`FilterOptions`, `WithNestedFilterPaths`), limited to reference navigations and `MaxNavigationDepth`.
-Values are converted (UTC dates, invariant culture) and bound as **parameters**, never constants.
+Values are converted (UTC dates, kind per `FilterOptions.DateTimeKind`, invariant culture) and bound as
+**parameters**, never constants. `FilterOptions` registered in DI is a container-wide singleton.
 
 **Specifications.** `DomainSpecification<T>` (criteria, includes incl. filtered/`ThenInclude`, ordering, paging,
 tracking, split query, named-filter bypass, `And`/`Or`/`Not`) executed by `DomainRepository`; `BaseSpecification<T>`
@@ -123,7 +132,9 @@ DI-resolved repositories; an open transaction is rolled back.
   lists (collectible assemblies must unload; contexts must be collectable).
 - **Locks are `System.Threading.Lock`**, not `object`.
 - **New constructor parameters are optional and trailing**, so existing registrations and subclasses keep compiling.
-- **Every public/protected member has XML docs**; CS1591 is not suppressed, so a missing doc fails the build.
+- **Every public/protected member has XML docs**; CS1591 is not suppressed. Locally a missing doc is a warning; CI
+  (`TreatWarningsAsErrors` when `GITHUB_ACTIONS=true`) fails on it. Reproduce with
+  `GITHUB_ACTIONS=true dotnet build -c Release --no-incremental`.
 - **Record behavior or public API changes in `CHANGELOG.md` and `docs/`**; breaking changes also go into
   `docs/migration/upgrading.md`, which holds the version/framework table.
 

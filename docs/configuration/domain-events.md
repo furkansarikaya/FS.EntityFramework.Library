@@ -85,7 +85,8 @@ Without the fluent API: `services.AddDomainEvents()` / `AddDomainEvents<TDispatc
 
 1. collects the events of every tracked entity and clears them from the entities;
 2. dispatches them **before** the rows are written, inside the current transaction (another connection does not see
-   the new rows yet, and a handler that writes through the same context takes part in the same save);
+   the new rows yet, and a handler that writes through the same context takes part in the same save; for contexts
+   resolved from a DI scope, see below for the others);
 3. EF Core then writes the changes.
 
 The default `DomainEventDispatcher` dispatches events one after another in the order they were raised; the handlers of
@@ -93,6 +94,12 @@ one event run concurrently. It resolves handlers from the scope that resolved th
 failures**: an exception from one handler is counted in `events.handler.errors` (with [metrics](metrics.md) on) and
 does not stop the other handlers or the save. If you need a failing handler to abort the save, write a custom
 dispatcher that rethrows (`UsingCustomDispatcher<T>()`).
+
+Contexts that no DI scope resolved (created by `IDbContextFactory<TContext>`, with `new` from container options, or
+registered as singletons) dispatch in a short-lived scope created for the save. A handler there gets its own
+instances of scoped services, including a different `DbContext`: entities it adds through an injected context are
+**not** part of the save and are discarded. In such handlers use the event's data and your own context or factory, and
+save explicitly. (10.x dispatched no events at all for these contexts.)
 
 Because dispatch happens before the database write, a handler must not assume the save succeeded. For work that must
 only happen after a commit (sending e-mail, publishing to a broker), record an outbox entry in the handler, or publish

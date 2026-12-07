@@ -1,7 +1,13 @@
+// FSChangeTrackerFactory replaces EF Core's IChangeTrackerFactory (an internal EF Core API, EF1001): it is the only
+// way to configure every context instance's ChangeTracker before application code can use it.
+#pragma warning disable EF1001
 using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.ChangeTracking.Internal;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace FS.EntityFramework.Library.Infrastructure;
 
@@ -191,17 +197,33 @@ internal sealed class FSContextStateResetter(ICurrentDbContext currentContext) :
 /// Provider-agnostic options extension that <c>Build()</c> adds to every configured context: registers
 /// <see cref="FSContextStateResetter"/> in the context's internal service provider.
 /// </summary>
-internal sealed class FSContextOptionsExtension : IDbContextOptionsExtension
+/// <param name="deferCascades">
+/// When the library converts deletes into soft deletes (<c>WithSoftDelete()</c> or <c>WithAudit()</c>): replaces EF
+/// Core's change tracker factory with <see cref="FSChangeTrackerFactory"/>, which defers cascade and orphan deletion
+/// to <c>SaveChanges</c>.
+/// </param>
+internal sealed class FSContextOptionsExtension(bool deferCascades) : IDbContextOptionsExtension
 {
     private DbContextOptionsExtensionInfo? _info;
+
+    /// <summary>
+    /// Gets whether cascade and orphan deletion are deferred to <c>SaveChanges</c> for every context of these options.
+    /// </summary>
+    internal bool DeferCascades { get; } = deferCascades;
 
     /// <inheritdoc />
     public DbContextOptionsExtensionInfo Info => _info ??= new ExtensionInfo(this);
 
     /// <inheritdoc />
-    public void ApplyServices(IServiceCollection services) =>
+    public void ApplyServices(IServiceCollection services)
+    {
         new EntityFrameworkServicesBuilder(services)
             .TryAdd<IResettableService, FSContextStateResetter>();
+
+        // The provider's ApplyServices usually ran first and registered EF Core's factory: replace it
+        if (DeferCascades)
+            services.Replace(ServiceDescriptor.Scoped<IChangeTrackerFactory, FSChangeTrackerFactory>());
+    }
 
     /// <inheritdoc />
     public void Validate(IDbContextOptions options)
@@ -214,11 +236,42 @@ internal sealed class FSContextOptionsExtension : IDbContextOptionsExtension
 
         public override string LogFragment => "FSContextState ";
 
-        public override int GetServiceProviderHashCode() => 0;
+        private new FSContextOptionsExtension Extension => (FSContextOptionsExtension)base.Extension;
 
-        public override bool ShouldUseSameServiceProvider(DbContextOptionsExtensionInfo other) => other is ExtensionInfo;
+        public override int GetServiceProviderHashCode() => Extension.DeferCascades ? 1 : 0;
 
-        public override void PopulateDebugInfo(IDictionary<string, string> debugInfo) =>
+        public override bool ShouldUseSameServiceProvider(DbContextOptionsExtensionInfo other) =>
+            other is ExtensionInfo info && info.Extension.DeferCascades == Extension.DeferCascades;
+
+        public override void PopulateDebugInfo(IDictionary<string, string> debugInfo)
+        {
             debugInfo["FS:ContextState"] = "1";
+            debugInfo["FS:DeferCascades"] = Extension.DeferCascades ? "1" : "0";
+        }
     }
+}
+
+/// <summary>
+/// EF Core change tracker factory that sets <see cref="ChangeTracker.CascadeDeleteTiming"/> and
+/// <see cref="ChangeTracker.DeleteOrphansTiming"/> to <see cref="CascadeTiming.OnSaveChanges"/> on every context it
+/// creates (registered by <see cref="FSContextOptionsExtension"/> when the library converts deletes into soft
+/// deletes). <c>Remove()</c> then changes only the removed entity, and the save interceptor turns a removed
+/// <c>ISoftDelete</c> entity into an update before EF Core cascades at save time: nothing below a soft-deleted entity
+/// is cascaded, while explicit deletes and foreign key changes of other entities are saved as made. A pooled context
+/// keeps these values (EF Core restores the configuration of the first lease when the context returns to the pool).
+/// </summary>
+internal sealed class FSChangeTrackerFactory(
+    ICurrentDbContext currentContext,
+    IStateManager stateManager,
+    IChangeDetector changeDetector,
+    Microsoft.EntityFrameworkCore.Metadata.IModel model,
+    IEntityEntryGraphIterator graphIterator) : IChangeTrackerFactory
+{
+    /// <inheritdoc />
+    public ChangeTracker Create() =>
+        new(currentContext.Context, stateManager, changeDetector, model, graphIterator)
+        {
+            CascadeDeleteTiming = CascadeTiming.OnSaveChanges,
+            DeleteOrphansTiming = CascadeTiming.OnSaveChanges
+        };
 }

@@ -15,6 +15,10 @@ namespace FS.EntityFramework.Library.FluentConfiguration;
 /// </summary>
 /// <typeparam name="TContext">The context type.</typeparam>
 /// <param name="generatedKeyTypes">Key types with a registered <c>IIdGenerator&lt;TKey&gt;</c>.</param>
+/// <param name="deferCascades">
+/// Whether deletes are converted into soft deletes (<c>WithSoftDelete()</c> or <c>WithAudit()</c>), so cascade and
+/// orphan deletion are deferred to <c>SaveChanges</c> (see <see cref="FSChangeTrackerFactory"/>).
+/// </param>
 /// <param name="loggingLifetime">
 /// Lifetime of the registered <see cref="IDbContextLoggingConfiguration"/> (<c>WithDetailedLogging()</c>), or
 /// <see langword="null"/> when none is registered.
@@ -23,7 +27,7 @@ namespace FS.EntityFramework.Library.FluentConfiguration;
 /// Everything it adds is stateless and safe to share across scopes (options may be singletons). It only adds to the
 /// options and never rebuilds the interceptor list, so the application's interceptors stay exactly as configured.
 /// </remarks>
-internal sealed class FSDbContextOptionsConfiguration<TContext>(IReadOnlySet<Type> generatedKeyTypes, ServiceLifetime? loggingLifetime)
+internal sealed class FSDbContextOptionsConfiguration<TContext>(IReadOnlySet<Type> generatedKeyTypes, ServiceLifetime? loggingLifetime, bool deferCascades)
     : IDbContextOptionsConfiguration<TContext>
     where TContext : DbContext
 {
@@ -48,7 +52,8 @@ internal sealed class FSDbContextOptionsConfiguration<TContext>(IReadOnlySet<Typ
         // the same type itself (scoped and transient ones are run by the bridge)
         foreach (var registration in serviceProvider.GetServices<FSInterceptorRegistration>())
         {
-            if (registration.Lifetime != ServiceLifetime.Singleton || registration.ContextType != typeof(TContext))
+            // Same matching as the bridge for scoped ones: a registration for a base context type applies to derived ones
+            if (registration.Lifetime != ServiceLifetime.Singleton || !registration.ContextType.IsAssignableFrom(typeof(TContext)))
                 continue;
 
             var current = optionsBuilder.Options.FindExtension<CoreOptionsExtension>()?.Interceptors;
@@ -57,8 +62,9 @@ internal sealed class FSDbContextOptionsConfiguration<TContext>(IReadOnlySet<Typ
         }
 
         // Per-context state reset for pooled contexts
+        // (and, with soft delete conversion, cascade/orphan deletion deferred to SaveChanges)
         if (optionsBuilder.Options.FindExtension<FSContextOptionsExtension>() == null)
-            infrastructure.AddOrUpdateExtension(new FSContextOptionsExtension());
+            infrastructure.AddOrUpdateExtension(new FSContextOptionsExtension(deferCascades));
 
         // Keys generated on Add() by the registered IIdGenerator<TKey> (provider-agnostic model convention)
         if (GeneratedKeyTypes.Count > 0)

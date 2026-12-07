@@ -39,19 +39,23 @@ All four packages are released together as 11.0.0:
   the new `ApplyIgnoreSoftDeleteFilter()`.
 - **Synchronous `SaveChanges()` with pending domain events.** Before: the default dispatcher blocked on the async
   handlers (`GetAwaiter().GetResult()`, a deadlock risk). Now: if any pending event has a registered handler,
-  `SaveChanges()` throws `InvalidOperationException` before anything else runs; nothing is saved and the events stay
-  on their entities. A save whose events have no handler still succeeds. Custom dispatchers that do not implement the
+  `SaveChanges()` throws `InvalidOperationException` before the library's audit, soft delete conversion and ID
+  generation (interceptors added in your `AddDbContext` options action have already run); nothing is saved and the
+  events stay on their entities. A save whose events have no handler still succeeds. Custom dispatchers that do not implement the
   new `IDomainEventDispatcher.Dispatch` throw for every synchronous save with pending events. Migration: use
   `SaveChangesAsync()`.
-- **Nested filter and sort paths are opt-in.** Before: a dotted field such as `"Category.Name"` walked any public CLR
-  property path. Now: it matches nothing (filter item `false`) and is skipped as a sort key unless enabled with
-  `.WithNestedFilterPaths(maxDepth)` or `new FilterOptions { AllowNestedPaths = true }`; even then only EF-mapped
-  reference navigations, owned and complex types are walked, up to `MaxNavigationDepth` (default 2). `FilterBuilder<T>`
-  lambdas through a navigation (`p => p.Category.Name`) produce nested paths and need the opt-in too. Migration: call
-  `WithNestedFilterPaths()` if you filter or sort through navigations.
 - **Unmapped top-level fields are rejected in EF Core queries.** A filter or sort on a property that is not mapped in
   the model (a computed getter, `[NotMapped]`) is `false` / skipped. Before: EF Core threw a translation exception.
   In-memory `IQueryable` without a model still uses public CLR properties.
+- **`SearchTerm` searches mapped string properties only.** Before: `Contains` on every public `string` CLR property,
+  so one computed or `[NotMapped]` string getter made every search on that entity throw a translation exception, and a
+  search reached every string column (password hashes, tokens). Now, for EF Core queries, only string properties
+  mapped in the model are searched (no `[NotMapped]`, shadow or navigation members), or exactly the properties listed
+  in the new `FilterOptions.SearchableProperties`. Migration: set `SearchableProperties` to keep sensitive columns out
+  of searches that untrusted input drives.
+- **Ordering comparisons on types without ordering match nothing.** `gt`/`gte`/`lt`/`lte` (and `between`) on a
+  `string`, `bool` or a struct without comparison operators returned an exception naming the types; now the item is
+  `false`, like an unknown field. Enums are now compared by their underlying value (before: exception).
 - **Generated keys are assigned on `Add()`.** Before: `WithGuidV7()`, `WithUlid()` and `WithGenerator<TKey, ...>()`
   filled keys in the save interceptor, and EF Core had already given `Guid` keys a random v4 value on `Add()`, so
   `WithGuidV7()` did nothing unless the key was `ValueGeneratedNever()`. Now a model convention marks the `Id` key of
@@ -69,15 +73,28 @@ All four packages are released together as 11.0.0:
 - **`WithDetailedLogging()` no longer writes to the console.** Before: `LogTo(Console.WriteLine, MinimumLevel)`
   always. Now: EF Core logs go to the application's `ILoggerFactory`; console output only with
   `DbContextLoggerOptions.LogToConsole = true`. Migration: set `LogToConsole = true` if you relied on console output.
-- **Soft-deleting a principal keeps its loaded dependents.** Before: EF Core's cascade on `Remove()` still deleted
-  loaded required dependents and set optional foreign keys to `NULL`, although the principal row was only flagged.
-  Now: loaded required dependents that are not `ISoftDelete` are kept, optional foreign keys are restored, and loaded
-  `ISoftDelete` dependents are soft-deleted with the principal (same user and time). Dependents that are not loaded
-  are untouched. Hard delete still cascades.
+- **Soft delete defers EF Core cascades to `SaveChanges`; nothing below a soft-deleted entity changes.** Before:
+  EF Core's cascade on `Remove()` deleted loaded required dependents and set optional foreign keys to `NULL`, although
+  the principal row was only flagged. Now, when soft delete conversion is configured (`WithSoftDelete()` or
+  `WithAudit()`), every context instance (pooled leases included) starts with
+  `ChangeTracker.CascadeDeleteTiming` and `DeleteOrphansTiming` set to `CascadeTiming.OnSaveChanges` (EF Core's
+  default is `Immediate`). `Remove()` of an `ISoftDelete` entity then changes only that entity: its loaded dependents
+  keep their state and keys until `SaveChanges`, where the entity is turned into an update before EF Core cascades.
+  Consequences: loaded dependents, `ISoftDelete` ones included, stay as they are (10.x soft-deleted loaded
+  `ISoftDelete` dependents with the principal, through the cascade); explicit changes made in the same save (another `Remove()`, a
+  foreign key set to `null`, an edited property) are saved as made; real deletes and orphan removals still cascade at
+  save time, and orphaned `ISoftDelete` entities are soft-deleted. Code that read `EntityState.Deleted` on dependents
+  right after `Remove()` sees `Unchanged`/`Modified` now. Hard delete still cascades. A context whose application sets
+  `Immediate` timing again gets a fallback: cascaded dependents are restored after the fact (explicit changes to
+  them too, since they cannot be told apart from the cascade).
+  Migration: delete dependents explicitly where they must go with a soft-deleted principal; call
+  `ChangeTracker.CascadeChanges()` if you need EF Core's cascade states before saving.
 - **`DateTime` filter values are UTC.** Before: `"...Z"` became a local `DateTime` in the server's time zone and a value
   without a designator was `Unspecified`, so results shifted by the machine offset (PostgreSQL `timestamptz` rejected
-  them). Now values are parsed invariantly as UTC (`Kind = Utc`). Migration: send UTC instants, or values with an
-  offset.
+  them). Now values are parsed invariantly as UTC (`Kind = Utc`). Npgsql refuses UTC `DateTime` parameters for
+  `timestamp without time zone` columns (legacy schemas, `Npgsql.EnableLegacyTimestampBehavior`), which accepted
+  10.x's `Unspecified` values without designator. Migration: send UTC instants, or values with an offset; for
+  `timestamp without time zone` columns set `FilterOptions.DateTimeKind = DateTimeKind.Unspecified` (new).
 - **Transient entities are equal only by reference.** Before: two new entities with the default key were equal (a
   `HashSet` kept one of them) and `null` string keys threw `NullReferenceException` in `Equals`. Now `BaseEntity<TKey>`
   equality returns `false` when either key is `null`/default, unless both are the same instance.
@@ -108,8 +125,26 @@ All four packages are released together as 11.0.0:
 - **`WithInterceptor<T>()` attaches the interceptor, and `T` must be an `IInterceptor`.** Before: it only registered
   `T` in DI and the interceptor never ran. Now scoped/transient save changes interceptors run through the library's
   bridge after the library's interceptors, and singletons of any kind are added to the options; a scoped or transient
-  `T` that is not only an `ISaveChangesInterceptor` throws `ArgumentException`. Migration: register command,
-  connection and transaction interceptors with `ServiceLifetime.Singleton`.
+  `T` that is not only an `ISaveChangesInterceptor` throws `ArgumentException`. A library type (`AuditInterceptor`,
+  `SoftDeleteInterceptor`, `DomainEventInterceptor`, `IdGenerationInterceptor` or an internal type) throws
+  `ArgumentException` naming `WithAudit()`/`WithSoftDelete()`/`WithDomainEvents()`/`WithIdGeneration()`; earlier
+  registrations of `T` are kept (10.x only appended). Migration: register command, connection and transaction
+  interceptors with `ServiceLifetime.Singleton`; replace `WithInterceptor<AuditInterceptor>()` and the like with the
+  library's methods.
+- **Domain event handlers of contexts without a DI scope run, in a separate scope.** Contexts created by
+  `IDbContextFactory<T>`, with `new` from container options, or registered as singletons dispatched no events in
+  10.x; in 11.0 their handlers run, in a short-lived scope created for the save. A handler there gets its own scoped
+  services, including a different `DbContext`: what it adds through an injected context is not saved. Migration:
+  review handlers that can run for such contexts (e-mails, outbox rows).
+- **`AddDbContextPool` pools.** 10.x's `Build()` replaced the registration with a factory, so every request got a new
+  instance. Now instances are reused: state you keep on the context (a tenant id set per request) carries over into
+  the next lease. Migration: reset such state on every resolve, or use `AddDbContext`.
+- **`Build()` wraps the last registration of `TContext`** (10.x the first) when it is registered more than once.
+- **`AuditInterceptor` overrides `SavedChanges`/`SavedChangesAsync`.** A subclass that overrides them must call `base`,
+  or a hard delete request stays pending and the next `Remove()` on that context becomes a hard delete.
+- **`IRepository<TEntity, TKey>` has two more members** (the nullable value-type cursor overloads of
+  `GetCursorPagedAsync`). Classes deriving from `BaseRepository` are unaffected; direct implementations of the
+  interface must add them.
 - **`WithAutoTransactions()`, `WithTransactionTimeout()` and `TransactionOptions` are removed.** They only filled
   `IOptions<TransactionOptions>`, which nothing read. Migration: delete the calls; use `ExecuteInTransactionAsync` /
   `BeginTransactionAsync` (or `Database.BeginTransactionAsync(isolationLevel)`) and the provider's command timeout
@@ -135,9 +170,19 @@ All four packages are released together as 11.0.0:
   path; `DomainEventDispatcher` implements it.
 - `IAuditConfigurationBuilder.UsingUserProvider(Func<IServiceProvider, string?>)` and
   `AddGenericUnitOfWorkWithAudit<TContext>(services, Func<IServiceProvider, string?>)` overloads without a time function.
-- `FilterOptions` (`Default`, `AllowNestedPaths`, `MaxNavigationDepth`), `WithNestedFilterPaths(int maxDepth = 2)`, and
-  overloads `ApplyFilter(query, filter, FilterOptions?)`, `ApplySort(query, filter, FilterOptions?)`,
+- **Nested filter and sort paths** (`"Category.Name"`, `FilterBuilder<T>` lambdas such as `p => p.Category.Name`).
+  In 10.x a dotted field never resolved: the filter item was `false` and the sort key was skipped. In 11.0 they
+  resolve when enabled with `.WithNestedFilterPaths(maxDepth)` or `new FilterOptions { AllowNestedPaths = true }`;
+  only EF-mapped reference navigations, owned and complex types are walked, up to `MaxNavigationDepth` (default 2).
+  Without the opt-in the behavior is unchanged.
+- `FilterOptions` (`Default`, `AllowNestedPaths`, `MaxNavigationDepth`, `SearchableProperties`, `DateTimeKind`),
+  `WithNestedFilterPaths(int maxDepth = 2)`, `WithFilterOptions(FilterOptions)`, and overloads
+  `ApplyFilter(query, filter, FilterOptions?)`, `ApplySort(query, filter, FilterOptions?)`,
   `FilterExpressionBuilder.BuildFilterExpression<T>(filter, FilterOptions?, IModel?)`.
+- `GetCursorPagedAsync` overloads for nullable value-type cursors (`where TCursor : struct`): `afterCursor: null,
+  beforeCursor: null` is the first page in either order, with `HasPrevious = false`.
+- `UnitOfWork` and `DomainUnitOfWork` implement `IAsyncDisposable` (an open transaction is rolled back
+  asynchronously when the scope is disposed with `DisposeAsync`).
 - `DbContextLoggerOptions.LogToConsole` and the `DbContextLoggingConfiguration(IOptions<DbContextLoggerOptions>, ILoggerFactory?)`
   constructor.
 - `IdGeneratorValueGeneratorFactory` (public infrastructure type, hidden from IntelliSense) so EF Core compiled models
@@ -242,13 +287,25 @@ SQL Server) and covered by a regression test:
 - `And`/`Or` dropped the operands' `AdditionalCriteria`, which silently widened the filter.
 - Every `DomainEvent.EventId` timestamp differed from `OccurredOn` by a few ticks.
 - `ApplySoftDeleteQueryFilters(null)` threw `NullReferenceException` (now `ArgumentNullException`).
+- Cursor paging with a value-type cursor had no first page: `afterCursor: 0` is "after 0", so `HasPrevious` was
+  `true` on the first page and a descending first page was empty (use the new nullable overloads).
+- A computed or `[NotMapped]` string property made every `SearchTerm` query on the entity throw.
+- `gt`/`lt` on an enum, string or bool threw an exception naming the types.
+- `WithAudit().WithInterceptor<AuditInterceptor>()` replaced the audit registration and broke every save.
+- A singleton `WithInterceptor<T>()` registered for a base context type did not apply to derived contexts (scoped
+  ones did).
 - XML docs: `GetPagedAsync` `pageIndex` was documented as one-based; it is, and always was, zero-based.
   `QueryableExtensions.ApplyPaging` is one-based (runtime unchanged in both).
 
 ### Security
 
-- **Nested filter paths are opt-in** (see Breaking changes). A `FilterModel` deserialized from a request can no longer
-  probe columns of related tables. Rejected or unknown fields never throw and never return type names.
+- **`SearchTerm` is limited to mapped string properties** (and to `FilterOptions.SearchableProperties` when set; see
+  Breaking changes). Before, a search term from a request was matched against every public string property, unmapped
+  ones included, which gave a substring oracle over columns such as password hashes or tokens. List the searchable
+  properties explicitly for entities with sensitive columns.
+- Nested filter paths, new in 11.0, are off by default and limited to mapped reference navigations, so a
+  `FilterModel` from a request cannot reach unmapped members or collections. Rejected or unknown fields, and
+  comparisons a type does not support, never throw and never return type names.
 - **Vulnerable dependency removed.** The core package no longer references `Microsoft.AspNetCore.Http` /
   `Microsoft.AspNetCore.Http.Abstractions` 2.3.9, which pulled in `Microsoft.AspNetCore.WebUtilities` 2.3.0
   (GHSA-6527-9fp8-r4x6). ASP.NET Core support comes from the shared framework through the new AspNetCore package.
@@ -256,7 +313,7 @@ SQL Server) and covered by a regression test:
 
 ### Removed
 
-- The `net10.0` target. 10.x stays available on nuget.org and is maintained on the `release/10.x` branch.
+- The `net10.0` target. 10.x stays available on nuget.org; the `release/10.x` branch receives security fixes only.
 - `IAuditConfigurationBuilder.UsingHttpContext(string)` from the core package (now an extension method in
   `FS.EntityFramework.Library.AspNetCore`).
 - Package dependencies `Microsoft.AspNetCore.Http` and `Microsoft.AspNetCore.Http.Abstractions`.

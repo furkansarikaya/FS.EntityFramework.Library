@@ -48,6 +48,7 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
         });
         modelBuilder.Entity<OrderLine>().HasMany(l => l.Tags).WithOne().HasForeignKey(t => t.OrderLineId);
         modelBuilder.Entity<LineTag>();
+        modelBuilder.Entity<OrderLine>().HasMany(l => l.Remarks).WithOne().HasForeignKey(r => r.OrderLineId);
         modelBuilder.Entity<ProductReview>().HasOne<Product>().WithMany().HasForeignKey(r => r.ProductId);
 
         modelBuilder.Entity<Animal>().HasQueryFilter("Tenant", a => a.Tenant == CurrentTenant);

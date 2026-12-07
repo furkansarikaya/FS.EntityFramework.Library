@@ -29,9 +29,21 @@ public static class ConfigurationExtensions
     /// </para>
     /// <para>
     /// An interceptor whose type is already among the context's interceptors (added in <c>AddDbContext</c>) is not
-    /// added again. Registering a library interceptor type (<see cref="AuditInterceptor"/>,
-    /// <see cref="DomainEventInterceptor"/>, <see cref="IdGenerationInterceptor"/>) only registers the service: the
-    /// bridge already runs it. Before 11.0 this method only registered the service and the interceptor never ran.
+    /// added again. An existing service registration of <typeparamref name="TInterceptor"/> is kept (a new one is
+    /// added after it, so it wins when the type is resolved). Before 11.0 this method only registered the service and
+    /// the interceptor never ran.
+    /// </para>
+    /// <para>
+    /// Ordering across lifetimes: the bridge (library interceptors, then scoped and transient ones in registration
+    /// order) always runs first, then the singleton ones in registration order, whatever order the
+    /// <c>WithInterceptor</c> calls were made in. An interceptor registered for a base context type also runs for
+    /// contexts derived from it, whatever its lifetime.
+    /// </para>
+    /// <para>
+    /// The library's own interceptors are not registered with this method: they are enabled with
+    /// <c>WithAudit()</c>, <c>WithSoftDelete()</c>, <c>WithDomainEvents()</c> and <c>WithIdGeneration()</c>, which also
+    /// register what they depend on. Passing one of them (or any other type of the library) throws
+    /// <see cref="ArgumentException"/> naming the method to use.
     /// </para>
     /// </remarks>
     /// <typeparam name="TInterceptor">The interceptor type, registered as itself.</typeparam>
@@ -40,18 +52,32 @@ public static class ConfigurationExtensions
     /// <returns>The builder for method chaining</returns>
     /// <exception cref="ArgumentException">
     /// <paramref name="serviceLifetime"/> is scoped or transient and <typeparamref name="TInterceptor"/> is not only a
-    /// save changes interceptor.
+    /// save changes interceptor; or <typeparamref name="TInterceptor"/> is one of the library's interceptors.
     /// </exception>
     public static IFSEntityFrameworkBuilder WithInterceptor<TInterceptor>(
         this IFSEntityFrameworkBuilder builder,
         ServiceLifetime serviceLifetime = ServiceLifetime.Scoped)
         where TInterceptor : class, IInterceptor
     {
+        ArgumentNullException.ThrowIfNull(builder);
         var type = typeof(TInterceptor);
-        var libraryInterceptor = type == typeof(AuditInterceptor) || type == typeof(DomainEventInterceptor) ||
-                                 type == typeof(IdGenerationInterceptor);
+        if (type.Assembly == typeof(AuditInterceptor).Assembly)
+        {
+            // Registering a library interceptor as a plain type replaced the factory registration of WithAudit()
+            // (which supplies the user provider) and broke every save
+            var method = type == typeof(AuditInterceptor) ? "WithAudit()"
+                : type == typeof(SoftDeleteInterceptor) ? "WithSoftDelete()"
+                : type == typeof(DomainEventInterceptor) ? "WithDomainEvents()"
+                : type == typeof(IdGenerationInterceptor) ? "WithIdGeneration()"
+                : null;
+            throw new ArgumentException(
+                method != null
+                    ? $"{type.Name} is one of the library's interceptors: enable it with {method} instead of WithInterceptor<{type.Name}>()."
+                    : $"{type.Name} is part of the library and is configured by it: it cannot be registered with WithInterceptor<{type.Name}>().",
+                nameof(TInterceptor));
+        }
 
-        if (!libraryInterceptor && serviceLifetime != ServiceLifetime.Singleton)
+        if (serviceLifetime != ServiceLifetime.Singleton)
         {
             var kinds = type.GetInterfaces()
                 .Where(i => i != typeof(IInterceptor) && typeof(IInterceptor).IsAssignableFrom(i))
@@ -64,19 +90,18 @@ public static class ConfigurationExtensions
                     nameof(serviceLifetime));
         }
 
-        builder.Services.RemoveAll(type);
-        builder.Services.Add(new ServiceDescriptor(type, type, serviceLifetime));
+        // Existing registrations of the type are kept; an identical one is not added twice
+        if (!builder.Services.Any(d => d.ServiceType == type && d.ImplementationType == type && d.Lifetime == serviceLifetime))
+            builder.Services.Add(new ServiceDescriptor(type, type, serviceLifetime));
 
-        if (!libraryInterceptor)
-        {
-            var existing = builder.Services.Where(d => d.ServiceType == typeof(FSInterceptorRegistration) &&
-                                                       d.ImplementationInstance is FSInterceptorRegistration r &&
-                                                       r.ContextType == builder.DbContextType && r.InterceptorType == type)
-                .ToList();
-            foreach (var descriptor in existing)
-                builder.Services.Remove(descriptor);
-            builder.Services.AddSingleton(new FSInterceptorRegistration(builder.DbContextType, type, serviceLifetime));
-        }
+        // One attachment per context type and interceptor type: a repeated call changes its lifetime
+        var existing = builder.Services.Where(d => d.ServiceType == typeof(FSInterceptorRegistration) &&
+                                                   d.ImplementationInstance is FSInterceptorRegistration r &&
+                                                   r.ContextType == builder.DbContextType && r.InterceptorType == type)
+            .ToList();
+        foreach (var descriptor in existing)
+            builder.Services.Remove(descriptor);
+        builder.Services.AddSingleton(new FSInterceptorRegistration(builder.DbContextType, type, serviceLifetime));
 
         return builder;
     }

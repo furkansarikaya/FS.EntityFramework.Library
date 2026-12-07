@@ -34,7 +34,7 @@ the audit user, so it is filled only when audit is configured:
 | `WithAudit()` only | soft delete (as in 10.x) | the audit user | no: call `ApplySoftDeleteQueryFilters()` |
 | neither | physical delete | — | no |
 
-In every combination that converts deletes, loaded dependents are kept (see below), `HardDeleteAsync` still deletes
+In every combination that converts deletes, nothing below a soft-deleted entity changes (see below), `HardDeleteAsync` still deletes
 physically, and the conversion runs once (audit converts first when both are configured). In 10.x the conversion lived
 only in the audit interceptor, so `WithSoftDelete()` without `WithAudit()` deleted `ISoftDelete` rows physically.
 
@@ -68,8 +68,8 @@ services.AddFSEntityFramework<AppDbContext>()
     .Build();
 ```
 
-`FSDbContext` needs the `IServiceProvider` constructor parameter, which `AddDbContextPool` cannot supply; use the
-explicit call with pooling. `FSDbContext` also applies `WithDetailedLogging()` in `OnConfiguring`. The alternative
+With `AddDbContextPool` prefer the explicit `ApplySoftDeleteQueryFilters()` call: a pooled `FSDbContext` keeps the
+service provider it was created with for every later lease, and the model is built once anyway. `FSDbContext` also applies `WithDetailedLogging()` in `OnConfiguring`. The alternative
 `modelBuilder.ApplyFSEntityFrameworkConfigurations(serviceProvider)` does the same from a plain `DbContext`.
 
 ## The named filter `"FS.SoftDelete"`
@@ -122,12 +122,28 @@ await invoices.BulkDeleteAsync(i => i.Number.StartsWith("TMP"), saveChanges: tru
 
 ## Dependents of a soft-deleted principal
 
-EF Core cascades `Remove()` to **loaded** dependents immediately. Because the principal row is only flagged, the
-library undoes that cascade:
+By default EF Core cascades `Remove()` to **loaded** dependents immediately. A soft-deleted principal is only flagged,
+so a cascade would delete or detach dependents of a row that still exists. When soft delete conversion is configured
+(`WithSoftDelete()` or `WithAudit()`), the library therefore sets `ChangeTracker.CascadeDeleteTiming` and
+`DeleteOrphansTiming` to `CascadeTiming.OnSaveChanges` on every context instance (each pooled lease too). At the start
+of `SaveChanges` the removed `ISoftDelete` entity becomes an update, before EF Core cascades:
 
-- loaded required dependents that are not `ISoftDelete` stay unchanged (recursively);
-- loaded optional dependents keep their foreign key;
-- loaded `ISoftDelete` dependents are soft-deleted with the principal (same user and time);
+- nothing below a soft-deleted entity changes: loaded required and optional dependents keep their state and keys,
+  loaded `ISoftDelete` dependents stay live, at any depth;
+- explicit changes made in the same save are kept: a dependent you `Remove()` is deleted, a foreign key you set to
+  `null` stays `null`, edited properties are written;
+- real deletes and orphan removals (`order.Lines.Remove(line)`) still cascade at save time; an `ISoftDelete` entity
+  reached by such a cascade, or orphaned, is soft-deleted;
 - dependents that are not loaded are untouched (no `DELETE` is issued, so the database does not cascade either).
+
+Right after `Remove(principal)`, `db.Entry(dependent).State` is therefore `Unchanged` (not `Deleted`); call
+`ChangeTracker.CascadeChanges()` if you need EF Core's cascade states before saving. To delete soft-deletable
+dependents with their principal, remove them explicitly.
+
+If your code sets `CascadeDeleteTiming = CascadeTiming.Immediate` again (or the context does not get the library's
+options extension, for example with `UseInternalServiceProvider`), EF Core has already cascaded at `Remove()`. The
+library then restores what the cascade did below a soft-deleted entity (deleted dependents, nulled keys,
+soft-deletable dependents at every depth). It cannot tell an explicit change to those dependents from the cascade, so
+such changes are discarded in that mode.
 
 Hard delete cascades as configured.

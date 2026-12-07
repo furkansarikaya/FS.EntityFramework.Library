@@ -29,7 +29,11 @@ var rows = await db.Products.ApplyFilter(filter).ApplySort(filter).ToListAsync()
 SearchTerm  AND  Filters[0] AND Filters[1] ...  AND  (Group 1)  AND  (Group 2) ...
 ```
 
-- `SearchTerm`: `Contains` on every public `string` property of the entity, combined with OR (null-safe).
+- `SearchTerm`: `Contains` on the entity's searchable string properties, combined with OR (null-safe), with one
+  parameter for the term. In an EF Core query these are the string properties **mapped** in the model (never
+  `[NotMapped]`/computed, shadow or navigation members); without a model, every public `string` property. Restrict
+  them with `FilterOptions.SearchableProperties` (see [Searchable properties](#searchable-properties)). If no
+  property is searchable, the search term does not filter.
 - `Filters`: combined with AND.
 - `FilterGroups`: each group combines its filters with its `Logic` (`FilterLogic.And` / `FilterLogic.Or`); groups are
   ANDed with the rest.
@@ -70,7 +74,7 @@ Values are strings in the model and converted to the property type with the inva
 | Property type | Accepted value | Notes |
 |---|---|---|
 | numbers, `bool`, `Guid`, enums, `DateOnly`, `string` | invariant text | enums by name (case-insensitive) or number |
-| `DateTime` | ISO 8601 | parsed as UTC: `Z`/offset values become the UTC instant, values without a designator are taken as UTC; `Kind = Utc` |
+| `DateTime` | ISO 8601 | parsed as UTC: `Z`/offset values become the UTC instant, values without a designator are taken as UTC; `Kind = Utc`, or `Unspecified` (same wall-clock time) with `FilterOptions.DateTimeKind` |
 | `DateTimeOffset` | ISO 8601 | no offset means UTC; normalized to offset 0 (same instant) before binding |
 | `TimeOnly` | `HH:mm[:ss]` | invariant |
 
@@ -78,6 +82,13 @@ A value that cannot be parsed does not throw: dates and times become their `MinV
 `Guid` becomes `Guid.Empty`, an enum its first value, and other types their default (`0`, `false`, `null`). Because
 dates are UTC, send UTC instants or values with
 an explicit offset; a local time without a designator is interpreted as UTC.
+
+For PostgreSQL `timestamp without time zone` columns, which reject `Kind = Utc` parameters, set
+`new FilterOptions { DateTimeKind = DateTimeKind.Unspecified }` (see [Database providers](../providers.md)).
+
+`gt`/`gte`/`lt`/`lte` need an ordered type: numbers, dates and times, `Guid`, enums (by underlying value), or a type
+with comparison operators. On `string`, `bool` or another type without ordering the item matches nothing (`false`);
+it does not throw. Use `startswith`/`in` for strings.
 
 ## Building filters
 
@@ -197,3 +208,27 @@ null semantics).
 
 `GetPagedWithFilterAsync` reads the `FilterOptions` registered in the application container and falls back to
 `FilterOptions.Default` (nested paths off).
+
+`WithNestedFilterPaths()` and `WithFilterOptions()` register one container-wide singleton: it applies to every
+repository of every context type resolved from that container, not only to the context of the builder you called it
+on. For different policies per context or endpoint, pass `FilterOptions` per query (`ApplyFilter(filter, options)`).
+
+## Searchable properties
+
+By default `SearchTerm` searches every mapped string property. For entities with columns a client must not be able to
+probe (password hashes, tokens, internal notes), list the searchable properties:
+
+```csharp
+// For every repository (GetPagedWithFilterAsync)
+services.AddFSEntityFramework<AppDbContext>()
+    .WithFilterOptions(new FilterOptions { SearchableProperties = ["Name", "Description"] })
+    .Build();
+
+// Or per query
+var options = new FilterOptions { SearchableProperties = ["Name", "Category.Name"], AllowNestedPaths = true };
+var rows = await db.Products.ApplyFilter(filter, options).ToListAsync();
+```
+
+Each entry is resolved like a filter field (so a dotted entry needs `AllowNestedPaths`); entries that are rejected,
+unknown or not strings are ignored, so one list can serve several entity types. `WithNestedFilterPaths()` after
+`WithFilterOptions()` keeps the other settings.

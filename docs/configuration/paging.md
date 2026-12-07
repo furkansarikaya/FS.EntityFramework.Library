@@ -57,19 +57,23 @@ Cursor (keyset) paging seeks from the last seen key instead of counting skipped 
 and does not shift when rows are inserted.
 
 ```csharp
-// First page
+// First page: null means "no cursor" (value-type cursors use the TCursor? overload, here int?)
 var first = await products.GetCursorPagedAsync<int>(
     pageSize: 20,
-    afterCursor: 0,           // default value: no cursor
-    beforeCursor: 0,
+    afterCursor: null,
+    beforeCursor: null,
     cursorSelector: p => p.Id,
     predicate: p => p.IsActive);
 
 // Next page
-var next = await products.GetCursorPagedAsync<int>(20, afterCursor: first.LastCursor, beforeCursor: 0, p => p.Id);
+var next = await products.GetCursorPagedAsync<int>(20, afterCursor: first.LastCursor, beforeCursor: null, p => p.Id);
 
 // Previous page (the items right before the cursor)
-var previous = await products.GetCursorPagedAsync<int>(20, afterCursor: 0, beforeCursor: next.FirstCursor, p => p.Id);
+var previous = await products.GetCursorPagedAsync<int>(20, afterCursor: null, beforeCursor: next.FirstCursor, p => p.Id);
+
+// Descending: the same calls with an order; the first page starts at the greatest key
+var newest = await products.GetCursorPagedAsync<int>(20, null, null, p => p.Id,
+    orderBy: q => q.OrderByDescending(p => p.Id));
 ```
 
 `ICursorPaginate<T, TCursor>`: `Items`, `Size`, `Count` (items on this page), `FirstCursor`, `LastCursor`,
@@ -79,8 +83,12 @@ Rules:
 
 - The cursor must be unique and is usually the key (`p => p.Id`); `TCursor : IComparable<TCursor>`. String cursors are
   supported and follow the database collation.
-- A cursor equal to `null` or the type's default counts as "no cursor". `afterCursor` wins when both are set; backward
-  paging is used when only `beforeCursor` is set.
+- `null` is "no cursor": the first page, with `HasPrevious = false`. `afterCursor` wins when both are set; backward
+  paging is used when only `beforeCursor` is set. Value-type cursors (`int`, `long`, `Guid`, `DateTime`) get `null`
+  through the overloads that take `TCursor?` (`where TCursor : struct`); pass `int?` values or `null`.
+- The older overload with non-nullable value-type cursors (`afterCursor: 0`) treats every `afterCursor` as a cursor,
+  the default included: `0` means "after 0", so `HasPrevious` is `true` on the first page and a descending first page
+  is empty. There, a default `beforeCursor` is ignored, and backward paging needs a default `afterCursor`.
 - Ordering: the default is ascending by the cursor. With `orderBy: q => q.OrderByDescending(p => p.Id)` (optionally
   followed by `ThenBy`), `after` means "smaller key" and `before` means "greater key".
 - A projection overload exists: `GetCursorPagedAsync<TResult, TCursor>(selector, pageSize, after, before, cursorSelector, …)`.

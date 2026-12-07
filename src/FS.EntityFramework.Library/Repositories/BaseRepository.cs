@@ -644,7 +644,33 @@ public class BaseRepository<TEntity, TKey>(
         Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
         List<Expression<Func<TEntity, object>>>? includes = null,
         bool disableTracking = true,
-        CancellationToken cancellationToken = default) where TCursor : IComparable<TCursor>
+        CancellationToken cancellationToken = default) where TCursor : IComparable<TCursor> =>
+        await CursorPageAsync(LegacyBounds(afterCursor, beforeCursor), pageSize, cursorSelector, predicate, orderBy, includes,
+            disableTracking, cancellationToken);
+
+    /// <inheritdoc />
+    public virtual async Task<ICursorPaginate<TEntity, TCursor>> GetCursorPagedAsync<TCursor>(
+        int pageSize,
+        TCursor? afterCursor,
+        TCursor? beforeCursor,
+        Expression<Func<TEntity, TCursor>> cursorSelector,
+        Expression<Func<TEntity, bool>>? predicate = null,
+        Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
+        List<Expression<Func<TEntity, object>>>? includes = null,
+        bool disableTracking = true,
+        CancellationToken cancellationToken = default) where TCursor : struct, IComparable<TCursor> =>
+        await CursorPageAsync(NullableBounds(afterCursor, beforeCursor), pageSize, cursorSelector, predicate, orderBy, includes,
+            disableTracking, cancellationToken);
+
+    private async Task<ICursorPaginate<TEntity, TCursor>> CursorPageAsync<TCursor>(
+        CursorBounds<TCursor> bounds,
+        int pageSize,
+        Expression<Func<TEntity, TCursor>> cursorSelector,
+        Expression<Func<TEntity, bool>>? predicate,
+        Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy,
+        List<Expression<Func<TEntity, object>>>? includes,
+        bool disableTracking,
+        CancellationToken cancellationToken)
     {
         var query = GetQueryable(disableTracking);
 
@@ -654,7 +680,8 @@ public class BaseRepository<TEntity, TKey>(
         if (includes != null && includes.Count != 0)
             query = query.ApplyInclude(includes);
 
-        query = ApplyCursor(query, afterCursor, beforeCursor, cursorSelector, orderBy, out var backward);
+        query = ApplyCursor(query, bounds, cursorSelector, orderBy);
+        var backward = bounds.Backward;
 
         // Fetch one extra to determine if there are more
         var items = await query.Take(pageSize + 1).ToListAsync(cancellationToken);
@@ -672,7 +699,7 @@ public class BaseRepository<TEntity, TKey>(
             Items = items,
             Size = pageSize,
             HasNext = backward || hasMore,
-            HasPrevious = backward ? hasMore : afterCursor != null,
+            HasPrevious = backward ? hasMore : bounds.HasCursor,
             FirstCursor = items.Count > 0 ? compiledSelector(items[0]) : default,
             LastCursor = items.Count > 0 ? compiledSelector(items[^1]) : default
         };
@@ -687,14 +714,37 @@ public class BaseRepository<TEntity, TKey>(
         Expression<Func<TEntity, TCursor>> cursorSelector,
         Expression<Func<TEntity, bool>>? predicate = null,
         Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
-        CancellationToken cancellationToken = default) where TCursor : IComparable<TCursor>
+        CancellationToken cancellationToken = default) where TCursor : IComparable<TCursor> =>
+        await CursorPageAsync(selector, LegacyBounds(afterCursor, beforeCursor), pageSize, cursorSelector, predicate, orderBy, cancellationToken);
+
+    /// <inheritdoc />
+    public virtual async Task<ICursorPaginate<TResult, TCursor>> GetCursorPagedAsync<TResult, TCursor>(
+        Expression<Func<TEntity, TResult>> selector,
+        int pageSize,
+        TCursor? afterCursor,
+        TCursor? beforeCursor,
+        Expression<Func<TEntity, TCursor>> cursorSelector,
+        Expression<Func<TEntity, bool>>? predicate = null,
+        Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
+        CancellationToken cancellationToken = default) where TCursor : struct, IComparable<TCursor> =>
+        await CursorPageAsync(selector, NullableBounds(afterCursor, beforeCursor), pageSize, cursorSelector, predicate, orderBy, cancellationToken);
+
+    private async Task<ICursorPaginate<TResult, TCursor>> CursorPageAsync<TResult, TCursor>(
+        Expression<Func<TEntity, TResult>> selector,
+        CursorBounds<TCursor> bounds,
+        int pageSize,
+        Expression<Func<TEntity, TCursor>> cursorSelector,
+        Expression<Func<TEntity, bool>>? predicate,
+        Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy,
+        CancellationToken cancellationToken)
     {
         var query = DbSet.AsNoTracking();
 
         if (predicate != null)
             query = query.Where(predicate);
 
-        query = ApplyCursor(query, afterCursor, beforeCursor, cursorSelector, orderBy, out var backward);
+        query = ApplyCursor(query, bounds, cursorSelector, orderBy);
+        var backward = bounds.Backward;
 
         // We need to get cursors before projection, so we project with cursor
         var combinedSelector = BuildCombinedSelector(selector, cursorSelector);
@@ -711,7 +761,7 @@ public class BaseRepository<TEntity, TKey>(
             Items = items.Select(x => x.Value).ToList(),
             Size = pageSize,
             HasNext = backward || hasMore,
-            HasPrevious = backward ? hasMore : afterCursor != null,
+            HasPrevious = backward ? hasMore : bounds.HasCursor,
             FirstCursor = items.Count > 0 ? items[0].Cursor : default,
             LastCursor = items.Count > 0 ? items[^1].Cursor : default
         };
@@ -728,6 +778,25 @@ public class BaseRepository<TEntity, TKey>(
         beforeCursor != null && !EqualityComparer<TCursor>.Default.Equals(beforeCursor, default!) &&
         (afterCursor == null || EqualityComparer<TCursor>.Default.Equals(afterCursor, default!));
 
+    /// <summary>The cursor to apply: none (first page), after <see cref="Value"/> (forward) or before it (backward).</summary>
+    private readonly record struct CursorBounds<TCursor>(bool HasCursor, bool Backward, TCursor Value);
+
+    /// <summary>
+    /// Overloads with <c>TCursor?</c> on an unconstrained <typeparamref name="TCursor"/>: <see langword="null"/>
+    /// (reference types) is "no cursor"; a value-type <paramref name="afterCursor"/> is always a cursor (see
+    /// <see cref="IsBackward{TCursor}"/>).
+    /// </summary>
+    private static CursorBounds<TCursor> LegacyBounds<TCursor>(TCursor? afterCursor, TCursor? beforeCursor) =>
+        IsBackward(afterCursor, beforeCursor) ? new(true, true, beforeCursor!)
+        : afterCursor != null ? new(true, false, afterCursor)
+        : new(false, false, default!);
+
+    /// <summary>Overloads with nullable value-type cursors: <see langword="null"/> is "no cursor".</summary>
+    private static CursorBounds<TCursor> NullableBounds<TCursor>(TCursor? afterCursor, TCursor? beforeCursor) where TCursor : struct =>
+        afterCursor is { } after ? new(true, false, after)
+        : beforeCursor is { } before ? new(true, true, before)
+        : new(false, false, default);
+
     /// <summary>
     /// The field-path policy for <see cref="FilterModel"/> filters and sorts: the <see cref="FilterOptions"/> registered
     /// in the application's container (<c>WithNestedFilterPaths()</c>), otherwise <see cref="FilterOptions.Default"/>.
@@ -737,40 +806,31 @@ public class BaseRepository<TEntity, TKey>(
             ?.GetService(typeof(FilterOptions)) as FilterOptions ?? FilterOptions.Default;
 
     /// <summary>
-    /// Filters by the cursor and orders the query. With only a <paramref name="beforeCursor"/> (backward paging) the
+    /// Filters by the cursor and orders the query. For backward paging (a "before" cursor) the
     /// order is reversed so the page nearest to the cursor is read first; the caller flips the items back.
     /// "After" and "before" follow the direction of the primary sort of <paramref name="orderBy"/>: with a descending
     /// order, "after" means smaller cursor values.
     /// </summary>
     private static IQueryable<TEntity> ApplyCursor<TCursor>(
         IQueryable<TEntity> query,
-        TCursor? afterCursor,
-        TCursor? beforeCursor,
+        CursorBounds<TCursor> bounds,
         Expression<Func<TEntity, TCursor>> cursorSelector,
-        Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy,
-        out bool backward)
+        Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy)
     {
         var parameter = cursorSelector.Parameters[0];
-        backward = false;
         var descending = orderBy != null && IsPrimarySortDescending(orderBy(query).Expression);
 
-        if (IsBackward(afterCursor, beforeCursor))
+        if (bounds.HasCursor)
         {
-            var beforeComparison = CompareCursor(cursorSelector.Body, beforeCursor!,
-                descending ? ExpressionType.GreaterThan : ExpressionType.LessThan);
-            query = query.Where(Expression.Lambda<Func<TEntity, bool>>(beforeComparison, parameter));
-            backward = true;
-        }
-        else if (afterCursor != null)
-        {
-            var afterComparison = CompareCursor(cursorSelector.Body, afterCursor,
-                descending ? ExpressionType.LessThan : ExpressionType.GreaterThan);
-            query = query.Where(Expression.Lambda<Func<TEntity, bool>>(afterComparison, parameter));
+            // Backward: before the cursor in the order's direction; forward: after it
+            var comparison = bounds.Backward == descending ? ExpressionType.GreaterThan : ExpressionType.LessThan;
+            var condition = CompareCursor(cursorSelector.Body, bounds.Value, comparison);
+            query = query.Where(Expression.Lambda<Func<TEntity, bool>>(condition, parameter));
         }
 
         // Apply ordering or default to cursor ascending
         IQueryable<TEntity> ordered = orderBy != null ? orderBy(query) : query.OrderBy(cursorSelector);
-        return backward ? ordered.Reverse() : ordered;
+        return bounds.Backward ? ordered.Reverse() : ordered;
     }
 
     /// <summary>

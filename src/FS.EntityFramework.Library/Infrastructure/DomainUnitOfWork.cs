@@ -7,7 +7,7 @@ namespace FS.EntityFramework.Library.Infrastructure;
 /// Domain unit of work implementation that wraps the existing EF unit of work
 /// Manages transaction boundaries and domain event publishing
 /// </summary>
-public class DomainUnitOfWork : IDomainUnitOfWork
+public class DomainUnitOfWork : IDomainUnitOfWork, IAsyncDisposable
 {
     private readonly UnitOfWorks.IUnitOfWork _efUnitOfWork;
     private readonly Events.IDomainEventDispatcher? _domainEventDispatcher;
@@ -126,5 +126,16 @@ public class DomainUnitOfWork : IDomainUnitOfWork
         if (_disposed || !disposing) return;
         _aggregatesWithEvents.Clear();
         _disposed = true;
+    }
+
+    /// <summary>
+    /// Asynchronous <see cref="Dispose()"/>. The domain unit of work owns no asynchronous resource (the wrapped unit
+    /// of work is disposed by its owner), so this releases the registered aggregates and completes synchronously.
+    /// </summary>
+    public ValueTask DisposeAsync()
+    {
+        Dispose(true);
+        GC.SuppressFinalize(this);
+        return ValueTask.CompletedTask;
     }
 }

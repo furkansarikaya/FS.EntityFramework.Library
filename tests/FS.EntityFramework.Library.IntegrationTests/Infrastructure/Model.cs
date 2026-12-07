@@ -48,6 +48,51 @@ public class Item : BaseAuditableEntity<int>, ISoftDelete
     public string? DeletedBy { get; set; }
 }
 
+/// <summary>
+/// Soft-deletable principal with a required plain dependent (<see cref="Sheet"/>, which has a soft-deletable
+/// <see cref="SheetComment"/>) and an optional dependent (<see cref="Bookmark"/>): soft delete versus cascades.
+/// </summary>
+public class Binder : BaseEntity<int>, ISoftDelete
+{
+    public string Name { get; set; } = string.Empty;
+    public List<Sheet> Sheets { get; set; } = [];
+    public List<Bookmark> Bookmarks { get; set; } = [];
+    public bool IsDeleted { get; set; }
+    public DateTime? DeletedAt { get; set; }
+    public string? DeletedBy { get; set; }
+}
+
+public class Sheet : BaseEntity<int>
+{
+    public int BinderId { get; set; }
+    public string Title { get; set; } = string.Empty;
+    public List<SheetComment> Comments { get; set; } = [];
+}
+
+public class SheetComment : BaseEntity<int>, ISoftDelete
+{
+    public int SheetId { get; set; }
+    public string Text { get; set; } = string.Empty;
+    public bool IsDeleted { get; set; }
+    public DateTime? DeletedAt { get; set; }
+    public string? DeletedBy { get; set; }
+}
+
+public class Bookmark : BaseEntity<int>
+{
+    public int? BinderId { get; set; }
+    public string Label { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// A <see cref="DateTime"/> column mapped as PostgreSQL <c>timestamp without time zone</c> (legacy schemas), which
+/// rejects <c>Kind = Utc</c> parameters (SQL Server: <c>datetime2</c>).
+/// </summary>
+public class Shift : BaseEntity<int>
+{
+    public DateTime StartsAt { get; set; }
+}
+
 /// <summary>Guid aggregate root; its <see cref="AggregateRoot{TKey}.Version"/> is mapped as a concurrency token.</summary>
 public class Order : AggregateRoot
 {

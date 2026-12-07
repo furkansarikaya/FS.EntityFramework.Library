@@ -109,7 +109,7 @@ public static partial class FilterExpressionBuilder
         // SearchTerm kontrolü
         if (!string.IsNullOrEmpty(filter.SearchTerm))
         {
-            var searchExpression = BuildSearchTermExpression<T>(parameter, filter.SearchTerm);
+            var searchExpression = BuildSearchTermExpression<T>(parameter, filter.SearchTerm, paths);
             body = searchExpression;
             hasFilter = true;
         }
@@ -151,34 +151,39 @@ public static partial class FilterExpressionBuilder
     }
 
     /// <summary>
-    /// Builds a search expression that searches across all string properties of the entity
+    /// Builds a search expression: <c>p1.Contains(term) || p2.Contains(term) || ...</c> over the searchable string
+    /// properties (see <see cref="FilterOptions.SearchableProperties"/>). With an EF Core model only mapped properties
+    /// are searched ([NotMapped], shadow and navigation members never are); every candidate goes through the same
+    /// resolver as filter fields, so nothing here throws for untrusted input.
     /// </summary>
     /// <typeparam name="T">The entity type</typeparam>
     /// <param name="parameter">The parameter expression for the entity</param>
     /// <param name="searchTerm">The search term to look for</param>
+    /// <param name="paths">The field-path policy and model</param>
     /// <returns>An expression that performs a contains search across string properties</returns>
-    private static Expression BuildSearchTermExpression<T>(ParameterExpression parameter, string searchTerm)
+    private static Expression BuildSearchTermExpression<T>(ParameterExpression parameter, string searchTerm, PathContext paths)
     {
-        // String özellikleri bul
-        var stringProperties = typeof(T).GetProperties()
-            .Where(p => p.PropertyType == typeof(string))
+        var candidates = paths.Options.SearchableProperties
+                         ?? typeof(T).GetProperties().Where(p => p.PropertyType == typeof(string)).Select(p => p.Name).ToList();
+        var stringProperties = candidates
+            .Select(name => FilterPathResolver.Resolve(parameter, name, paths.Options, paths.Model))
+            .Where(access => access != null && access.Type == typeof(string))
+            .DistinctBy(access => access!.ToString())
             .ToList();
 
         if (stringProperties.Count == 0)
-            return Expression.Constant(true); // Hiç string özellik yoksa true döndür
+            return Expression.Constant(true); // nothing searchable: the search term does not filter
 
-        // Her string özellik için Contains ifadesi oluştur ve OR ile birleştir
+        // One parameter for the term, shared by every property
+        var searchValue = AsParameter(searchTerm, typeof(string));
+        var containsMethod = typeof(string).GetMethod(nameof(string.Contains), [typeof(string)])!;
         Expression? combinedExpression = null;
 
-        foreach (var prop in stringProperties)
+        foreach (var property in stringProperties)
         {
-            var property = Expression.Property(parameter, prop);
-            var containsMethod = typeof(string).GetMethod("Contains", new[] { typeof(string) });
-            var searchValue = AsParameter(searchTerm, typeof(string));
-
             // null kontrolü ekle (prop != null && prop.Contains(searchTerm))
-            var nullCheck = Expression.NotEqual(property, Expression.Constant(null, typeof(string)));
-            var containsExpression = Expression.Call(property, containsMethod!, searchValue);
+            var nullCheck = Expression.NotEqual(property!, Expression.Constant(null, typeof(string)));
+            var containsExpression = Expression.Call(property!, containsMethod, searchValue);
             var safeContainsExpression = Expression.AndAlso(nullCheck, containsExpression);
 
             combinedExpression = combinedExpression == null
@@ -252,27 +257,65 @@ public static partial class FilterExpressionBuilder
 
         // Set operators (in, notin)
         if (SetOperators.Contains(canonicalOperator))
-            return BuildInExpression(propertyExpression, propertyType, filterItem.Value, canonicalOperator);
+            return BuildInExpression(propertyExpression, propertyType, filterItem.Value, canonicalOperator, paths.Options);
 
         // Standard operators require value conversion
-        var convertedValue = ConvertValueSafely(filterItem.Value ?? string.Empty, propertyType);
+        var convertedValue = ConvertValueSafely(filterItem.Value ?? string.Empty, propertyType, paths.Options);
         var valueExpression = AsParameter(convertedValue, propertyType);
 
-        // Build expression based on canonical operator
+        // Build expression based on canonical operator. A comparison the type does not support (ordering a string,
+        // bool or Guid, equality of a struct without ==) is false, like an unknown field: untrusted input never gets
+        // an exception with type names.
         return canonicalOperator switch
         {
-            "equals" => Expression.Equal(propertyExpression, valueExpression),
-            "notequals" => Expression.NotEqual(propertyExpression, valueExpression),
+            "equals" => SafeBinary(Expression.Equal, propertyExpression, valueExpression, ordering: false),
+            "notequals" => SafeBinary(Expression.NotEqual, propertyExpression, valueExpression, ordering: false),
             "contains" => BuildStringMethodExpression(propertyExpression, valueExpression, "Contains"),
             "startswith" => BuildStringMethodExpression(propertyExpression, valueExpression, "StartsWith"),
             "endswith" => BuildStringMethodExpression(propertyExpression, valueExpression, "EndsWith"),
-            "greaterthan" => Expression.GreaterThan(propertyExpression, valueExpression),
-            "greaterthanorequal" => Expression.GreaterThanOrEqual(propertyExpression, valueExpression),
-            "lessthan" => Expression.LessThan(propertyExpression, valueExpression),
-            "lessthanorequal" => Expression.LessThanOrEqual(propertyExpression, valueExpression),
+            "greaterthan" => SafeBinary(Expression.GreaterThan, propertyExpression, valueExpression, ordering: true),
+            "greaterthanorequal" => SafeBinary(Expression.GreaterThanOrEqual, propertyExpression, valueExpression, ordering: true),
+            "lessthan" => SafeBinary(Expression.LessThan, propertyExpression, valueExpression, ordering: true),
+            "lessthanorequal" => SafeBinary(Expression.LessThanOrEqual, propertyExpression, valueExpression, ordering: true),
             _ => throw new ArgumentException($"Invalid filter operator: '{filterItem.Operator}'.")
         };
     }
+
+    /// <summary>
+    /// Builds a comparison, or <see langword="false"/> when the property type does not support it. Enums are ordered
+    /// by their underlying value; strings, booleans, GUIDs and other types without ordering operators are not ordered.
+    /// </summary>
+    private static Expression SafeBinary(Func<Expression, Expression, BinaryExpression> build, Expression left, Expression right, bool ordering)
+    {
+        var type = Nullable.GetUnderlyingType(left.Type) ?? left.Type;
+        if (ordering && type.IsEnum)
+        {
+            var underlying = Enum.GetUnderlyingType(type);
+            var target = left.Type == type ? underlying : typeof(Nullable<>).MakeGenericType(underlying);
+            left = Expression.Convert(left, target);
+            right = Expression.Convert(right, target);
+        }
+        else if (ordering && !IsOrdered(type))
+        {
+            return Expression.Constant(false);
+        }
+
+        try
+        {
+            return build(left, right);
+        }
+        catch (InvalidOperationException)
+        {
+            return Expression.Constant(false); // no such operator for this type
+        }
+    }
+
+    /// <summary>Whether the type has ordering operators EF Core translates (numbers, dates and times, user operators).</summary>
+    private static bool IsOrdered(Type type) =>
+        type == typeof(DateTime) || type == typeof(DateTimeOffset) || type == typeof(DateOnly) || type == typeof(TimeOnly) ||
+        type == typeof(TimeSpan) || type == typeof(decimal) ||
+        (type.IsPrimitive && type != typeof(bool) && type != typeof(char) && type != typeof(IntPtr) && type != typeof(UIntPtr)) ||
+        type.GetMethod("op_GreaterThan", BindingFlags.Public | BindingFlags.Static, [type, type]) != null;
 
     private readonly record struct PathContext(FilterOptions Options, IModel? Model);
 
@@ -365,12 +408,14 @@ public static partial class FilterExpressionBuilder
     /// <param name="propertyType">The CLR type of the property.</param>
     /// <param name="value">Comma-separated values (e.g., "1,2,3").</param>
     /// <param name="canonicalOperator">"in" or "notin".</param>
+    /// <param name="options">The filter options (DateTime kind).</param>
     /// <returns>The boolean expression for the set membership check.</returns>
     private static Expression BuildInExpression(
         MemberExpression propertyExpression,
         Type propertyType,
         string? value,
-        string canonicalOperator)
+        string canonicalOperator,
+        FilterOptions options)
     {
         // Parse comma-separated values
         var rawValues = (value ?? string.Empty)
@@ -387,7 +432,7 @@ public static partial class FilterExpressionBuilder
 
         foreach (var rawValue in rawValues)
         {
-            var converted = ConvertValueSafely(rawValue, propertyType);
+            var converted = ConvertValueSafely(rawValue, propertyType, options);
             addMethod.Invoke(list, [converted]);
         }
 
@@ -407,9 +452,10 @@ public static partial class FilterExpressionBuilder
     /// Converts a string value to the target type using invariant culture for consistency
     /// </summary>
     /// <param name="value">The string value to convert</param>
+    /// <param name="options">The filter options (DateTime kind).</param>
     /// <param name="targetType">The target type to convert to</param>
     /// <returns>The converted value or default value if conversion fails</returns>
-    private static object? ConvertValueSafely(string value, Type targetType)
+    private static object? ConvertValueSafely(string value, Type targetType, FilterOptions options)
     {
         if (string.IsNullOrEmpty(value))
             return GetDefaultValue(targetType);
@@ -449,10 +495,12 @@ public static partial class FilterExpressionBuilder
                 // converted to UTC, a value without one is taken as UTC. Before (DateTimeStyles.None), "...Z" became a
                 // Local DateTime in the machine's time zone and a value without designator Unspecified: PostgreSQL
                 // timestamptz rejected both, and SQL Server results shifted by the machine's offset.
-                return DateTime.TryParse(value, CultureInfo.InvariantCulture,
+                // FilterOptions.DateTimeKind only sets the kind (Unspecified for timestamp without time zone columns).
+                var utc = DateTime.TryParse(value, CultureInfo.InvariantCulture,
                     DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var dateTimeResult)
                     ? dateTimeResult
-                    : DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc);
+                    : DateTime.MinValue;
+                return DateTime.SpecifyKind(utc, options.DateTimeKind);
             }
 
             if (underlyingType == typeof(DateTimeOffset))

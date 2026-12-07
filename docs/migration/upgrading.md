@@ -7,8 +7,8 @@ version targets exactly one framework and the matching EF Core major version.
 
 | FS.EntityFramework.Library | Target framework | EF Core | Maintained on | Highlights |
 |---|---|---|---|---|
-| 11.x | `net11.0` | 11.x | `main` | `TimeProvider` everywhere, named soft delete filter, keys generated on `Add()`, nested filter paths opt-in, parameterized filters, ASP.NET Core split into its own package, pooling-safe interceptors |
-| 10.x | `net10.0` | 10.x | `release/10.x` | Type-safe `FilterBuilder<T>`, filter groups and sorting, cursor paging, projections, OpenTelemetry metrics |
+| 11.x | `net11.0` | 11.x | `main` | `TimeProvider` everywhere, named soft delete filter, keys generated on `Add()`, nested filter paths (opt-in), parameterized filters, ASP.NET Core split into its own package, pooling-safe interceptors |
+| 10.x | `net10.0` | 10.x | `release/10.x` (security fixes only) | Type-safe `FilterBuilder<T>`, filter groups and sorting, cursor paging, projections, OpenTelemetry metrics |
 | 9.x | `net9.0` | 9.x | — | Repository, unit of work, specifications, DDD building blocks, fluent configuration, GUID v7 / ULID |
 
 All packages of one release share the same version. Pick the line that matches your target framework:
@@ -135,18 +135,19 @@ db.SaveChanges();              // 11.0: InvalidOperationException ("... call Sav
 await db.SaveChangesAsync();   // dispatches and saves
 ```
 
-The check runs before audit, soft delete conversion and ID generation, so a refused save changes nothing and the
-events stay on their entities for the next `SaveChangesAsync()`. A synchronous save whose pending events have no
+The check runs before audit, soft delete conversion and ID generation (interceptors added in your `AddDbContext`
+options action have already run), so a refused save changes nothing and the events stay on their entities for the
+next `SaveChangesAsync()`. A synchronous save whose pending events have no
 registered handler still succeeds.
 
 What to do: use `SaveChangesAsync()` wherever entities raise events. A custom `IDomainEventDispatcher` gets a default
 `Dispatch(IReadOnlyList<IDomainEvent>)` that throws; implement it if your dispatcher can dispatch synchronously.
 
-### Nested filter and sort paths are opt-in
+### Nested filter and sort paths now work (opt-in)
 
-A `FilterModel` is often deserialized from a request. In 10.x a dotted field such as `"Customer.Email"` walked any
-public property path, so a client could probe columns of related tables. In 11.0 a nested field matches nothing (the
-filter item is `false`) and a nested sort key is skipped, unless you opt in:
+In 10.x a dotted field such as `"Category.Name"` (including one produced by a `FilterBuilder<T>` lambda through a
+navigation) never resolved: the filter item matched nothing and the sort key was skipped. 11.0 can resolve them, but
+only when you opt in, so the default behavior is unchanged:
 
 ```csharp
 // For every repository (GetPagedWithFilterAsync)
@@ -166,8 +167,26 @@ and a mapped scalar property at the end. Collection navigations, `[NotMapped]` a
 Also new: a top-level field that is not mapped in the model (a computed getter) is rejected in EF Core queries instead
 of causing a translation exception. Field names are matched case-insensitively and validated as Unicode identifiers.
 
-What to do: if you filter or sort through navigations, call `WithNestedFilterPaths()`. See
-[Filtering](../configuration/filtering.md#nested-paths).
+What to do: nothing, unless you want filters or sorts through navigations to work; then call
+`WithNestedFilterPaths()`. See [Filtering](../configuration/filtering.md#nested-paths).
+
+### `SearchTerm` searches mapped string properties only
+
+10.x applied `SearchTerm` to every public `string` property of the entity. A computed or `[NotMapped]` string getter
+made every search on that entity throw a translation exception, and the search reached every string column, including
+ones such as `PasswordHash`. In 11.0, for EF Core queries, only string properties mapped in the model are searched
+(never `[NotMapped]`, shadow or navigation members). You can list the searchable properties explicitly:
+
+```csharp
+services.AddFSEntityFramework<AppDbContext>()
+    .WithFilterOptions(new FilterOptions { SearchableProperties = ["Name", "Description"] })
+    .Build();
+```
+
+`gt`/`gte`/`lt`/`lte` on a type without ordering (`string`, `bool`, a struct without operators) now match nothing
+instead of throwing an exception with type names; enums compare by their underlying value.
+
+What to do: set `SearchableProperties` for entities whose string columns must not be searchable by clients.
 
 ### Filter values: UTC dates, parameters
 
@@ -181,6 +200,20 @@ What to do: if you filter or sort through navigations, call `WithNestedFilterPat
 
 What to do: send UTC instants or values with an offset. If your API sent local times without a designator and relied
 on the server's time zone, convert them on the client.
+
+PostgreSQL `timestamp without time zone` columns (legacy schemas, or `Npgsql.EnableLegacyTimestampBehavior`): Npgsql
+refuses to write a UTC `DateTime` to them, so every `DateTime` filter on such a column fails with
+`InvalidCastException` ("Cannot write DateTime with Kind=UTC"); 10.x's `Unspecified` values without designator worked.
+Set the kind of filter values to `Unspecified` (same wall-clock time):
+
+```csharp
+services.AddFSEntityFramework<AppDbContext>()
+    .WithFilterOptions(new FilterOptions { DateTimeKind = DateTimeKind.Unspecified })
+    .Build();
+```
+
+`FilterOptions` registered in the container is container-wide: it applies to every context type. For a mix of column
+types, pass options per query (`ApplyFilter(filter, options)`).
 
 ### Keys are generated on `Add()`
 
@@ -251,6 +284,16 @@ A context configured only in `OnConfiguring` and activated by the container fail
 What to do: make sure every context goes through `AddDbContext`, `AddDbContextPool` or `AddDbContextFactory`.
 In return, `AddDbContextPool` now really pools (10.x's `Build()` silently made it unpooled), and contexts from
 `IDbContextFactory<T>` and singleton contexts get audit, events and key generation (10.x gave them none).
+If `TContext` is registered more than once, 11.0 uses the last registration (10.x used the first).
+
+What to do with `AddDbContextPool`: in 10.x each request actually got a new context instance. Now instances are
+reused, so any state you keep on the context (fields/properties such as a tenant id set per request) survives
+into the next lease. Reset such state per request (for example in a scoped service that sets it on every resolve),
+or switch to `AddDbContext`.
+
+What to do with `IDbContextFactory<T>` (or a singleton context): domain event handlers now run for their saves
+(10.x dispatched nothing), so review those handlers. They run in a separate scope created for the save, so writes
+through an injected `DbContext` are not saved with the triggering save (the handler gets another instance).
 
 ### Detailed logging goes to your `ILoggerFactory`
 
@@ -295,6 +338,10 @@ In 10.x `WithInterceptor<T>()` only registered `T` in DI; the interceptor never 
 
 `T` must implement `IInterceptor`, and a scoped or transient `T` that is not only an `ISaveChangesInterceptor` throws
 `ArgumentException` at registration. An interceptor whose type you also add in `AddDbContext` is not added twice.
+The library's own interceptors (`AuditInterceptor`, `SoftDeleteInterceptor`, `DomainEventInterceptor`,
+`IdGenerationInterceptor`) are rejected with `ArgumentException` naming the method that enables them (`WithAudit()`,
+`WithSoftDelete()`, `WithDomainEvents()`, `WithIdGeneration()`). A registration of `T` you added yourself (for example
+a factory) is kept; `WithInterceptor<T>()` adds its own after it, so its lifetime decides how `T` is resolved.
 
 What to do: if you registered a command, connection or transaction interceptor with `WithInterceptor<T>()`, pass
 `ServiceLifetime.Singleton` (or keep adding it with `AddInterceptors` and drop `WithInterceptor<T>()`). If you used
@@ -312,18 +359,36 @@ What to do: delete the calls. For a transaction, use `IUnitOfWork.ExecuteInTrans
 for an isolation level); for a timeout, set the command timeout in the provider options, for example
 `UseSqlServer(cs, o => o.CommandTimeout(120))` or `UseNpgsql(cs, o => o.CommandTimeout(120))`.
 
-### Soft-deleting a principal keeps its loaded dependents
+### Soft delete defers cascades to `SaveChanges`
 
-EF Core cascades `Remove()` to loaded dependents immediately. In 10.x a soft-deleted principal therefore lost its loaded
-required dependents (physically deleted) and its optional dependents' foreign keys (set to `NULL`), although the
-principal row itself was only flagged. In 11.0:
+EF Core cascades `Remove()` to loaded dependents immediately by default. In 10.x a soft-deleted principal therefore
+lost its loaded required dependents (physically deleted) and its optional dependents' foreign keys (set to `NULL`),
+although the principal row itself was only flagged.
 
-- loaded required dependents that are not `ISoftDelete` are kept unchanged;
-- loaded optional dependents keep their foreign key;
-- loaded `ISoftDelete` dependents are soft-deleted with the principal (same user and time);
-- dependents that are not loaded are untouched; hard delete still cascades.
+In 11.0, when soft delete conversion is configured (`WithSoftDelete()` or `WithAudit()`), every context instance
+(each pooled lease too) starts with `ChangeTracker.CascadeDeleteTiming` and `DeleteOrphansTiming` set to
+`CascadeTiming.OnSaveChanges`. The removed `ISoftDelete` entity is turned into an update at the start of the save,
+before EF Core cascades, so nothing below it changes:
 
-What to do: if you relied on the cascade to remove dependents of a soft-deleted principal, delete them explicitly.
+| After `Remove(order)` of a soft-deletable `Order` with loaded children | 10.x | 11.0 |
+|---|---|---|
+| Required plain dependents (`OrderLine`) | deleted | kept |
+| Optional dependents (`Review.OrderId`) | set to `NULL` | kept |
+| Loaded `ISoftDelete` dependents (`Comment`) | soft-deleted with the order | kept (live) |
+| A dependent you also `Remove()` in the same save | deleted | deleted |
+| A foreign key you set to `null` in the same save | `NULL` | `NULL` |
+| `db.Entry(line).State` right after `Remove(order)` | `Deleted` | `Unchanged` |
+| Not loaded dependents | untouched | untouched |
+| `HardDeleteAsync(order)` | cascades | cascades |
+
+Real deletes and orphan removals (`order.Lines.Remove(line)`) still cascade at save time; an orphaned `ISoftDelete`
+entity is soft-deleted.
+
+What to do: if dependents must go with a soft-deleted principal (for example soft-deletable comments), delete them
+explicitly. If code inspects cascade states before saving, call `ChangeTracker.CascadeChanges()` first. If you set
+`CascadeDeleteTiming = CascadeTiming.Immediate` yourself, the library restores what EF Core cascaded from a
+soft-deleted entity after the fact; it cannot tell an explicit change to those dependents from the cascade, so such
+changes are discarded.
 
 ### Disposing a unit of work leaves the context alone
 
@@ -343,6 +408,9 @@ using var uow = new UnitOfWork(context, serviceProvider);
 
 What to do: nothing when `IUnitOfWork` comes from DI. If you create a context with `new` and pass it to
 `new UnitOfWork(...)`, dispose the context yourself.
+
+`UnitOfWork` and `DomainUnitOfWork` also implement `IAsyncDisposable`: a scope disposed with `DisposeAsync` (ASP.NET
+Core requests) rolls an open transaction back asynchronously.
 
 ### Entity equality
 
@@ -376,6 +444,11 @@ and `null` string keys threw `NullReferenceException`. `GetHashCode` is unchange
 - For value-type cursors, backward paging is used when `beforeCursor` is set (not default) and `afterCursor` is null or
   default. In 10.x an `int` `afterCursor` of 0 always won, so `(after: 0, before: 7)` returned the first page.
 - A descending primary order (`orderBy: q => q.OrderByDescending(x => x.Key)`) is honored: `after` means "smaller key".
+- New overloads for value-type cursors take `TCursor?` (`int?`, `Guid?`...): `null` is "no cursor". Use them for the
+  first page: `GetCursorPagedAsync<int>(20, afterCursor: null, beforeCursor: null, p => p.Id)`. With the existing
+  overload `afterCursor: 0` is a real cursor ("after 0"): `HasPrevious` is `true` and a descending first page is empty.
+  Classes that implement `IRepository<TEntity, TKey>` directly (not through `BaseRepository`) must add the two
+  overloads.
 
 ### Paging index bases (documentation fix, no runtime change)
 
@@ -409,6 +482,9 @@ The library adds a single interceptor to each context that forwards every `ISave
 included). In 10.x those instances were in the options themselves, so other interfaces they implemented (for example
 `IDbCommandInterceptor`) were active too. Register such an interceptor yourself with `AddInterceptors(...)`.
 
+Subclasses of `AuditInterceptor` that override `SavedChanges`/`SavedChangesAsync` must call `base`: the base
+implementation ends a hard delete request after a successful save.
+
 Interceptors you add in the `AddDbContext` options action run before the library's; those added in `OnConfiguring`
 run after it. See [Interceptor order](../configuration/fluent-configuration.md#interceptor-order).
 
@@ -426,6 +502,8 @@ The `Func`-based time hooks still work but are obsolete (CS0618):
 .WithAudit().UsingUserProvider(sp => CurrentUser(sp), sp => sp.GetRequiredService<IClock>().UtcNow)
 .WithGuidV7(() => clock.UtcNow)
 .WithUlid(sp => sp.GetRequiredService<IClock>().UtcNow)
+services.AddGenericUnitOfWorkWithAudit<AppDbContext>(sp => CurrentUser(sp), sp => clock.UtcNow)
+new TimestampedGuidV7Generator(() => clock.UtcNow) / new TimestampedUlidGenerator(...)   // obsolete classes
 
 // 11.0
 services.AddSingleton<TimeProvider>(myTimeProvider);   // or FakeTimeProvider in tests
@@ -433,6 +511,8 @@ services.AddFSEntityFramework<AppDbContext>()
     .WithAudit().UsingUserProvider(sp => CurrentUser(sp))
     .WithGuidV7()
     .Build();
+services.AddGenericUnitOfWorkWithAudit<AppDbContext>(sp => CurrentUser(sp));
+// generators: new GuidV7Generator(timeProvider) / new UlidGenerator(timeProvider)
 ```
 
 `AuditInterceptor` and `BaseRepository<TEntity, TKey>` gained a trailing optional `TimeProvider? timeProvider`
@@ -464,7 +544,8 @@ the container hands out a context, so it can never turn a `Remove()` of a later 
 | `TimeProvider` for every timestamp; deterministic tests with `FakeTimeProvider` | [Testing](../testing.md) |
 | Named soft delete filter, `ApplyIgnoreSoftDeleteFilter()` | [Soft delete](../configuration/soft-delete.md) |
 | Keys generated on `Add()`, compiled model support | [ID generation](../configuration/id-generation.md) |
-| `FilterOptions`, `WithNestedFilterPaths()` | [Filtering](../configuration/filtering.md) |
+| Nested filter paths, `FilterOptions` (`SearchableProperties`, `DateTimeKind`), `WithNestedFilterPaths()`, `WithFilterOptions()` | [Filtering](../configuration/filtering.md) |
+| Cursor paging with nullable value-type cursors | [Paging](../configuration/paging.md) |
 | `AddDbContextPool`, `AddDbContextFactory` and singleton contexts fully supported | [Fluent configuration](../configuration/fluent-configuration.md#how-build-works) |
 | Provider behavior verified on PostgreSQL and SQL Server | [Database providers](../providers.md) |
 

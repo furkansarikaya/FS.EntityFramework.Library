@@ -131,7 +131,8 @@ app.Run();
 ```
 
 `DeleteAsync` on an `ISoftDelete` entity sets `IsDeleted`, `DeletedAt` and `DeletedBy` instead of deleting the row,
-and the query filter hides it from then on. The conversion is done by the audit interceptor, so it needs `WithAudit()`.
+and the query filter hides it from then on. `WithSoftDelete()` (or `WithAudit()`) does the conversion; `DeletedBy`
+is filled only when audit is configured.
 
 ## Next steps
 

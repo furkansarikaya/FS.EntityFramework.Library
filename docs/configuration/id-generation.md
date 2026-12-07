@@ -88,6 +88,10 @@ your entities are added to the model. Per-property mapping is also available:
 `modelBuilder.Entity<Widget>().ConfigureAsUlid(w => w.Id)`. Both store `Ulid.ToString()`, which sorts by creation time
 on every provider.
 
+Ordering has millisecond precision: keys generated in the same millisecond (or while a `FakeTimeProvider` is not
+advanced) share the timestamp and are ordered randomly among themselves. Advance the fake clock between inserts when a
+test depends on key order. The same holds for GUID v7.
+
 ## Custom generators
 
 Implement `IIdGenerator<TKey>`:

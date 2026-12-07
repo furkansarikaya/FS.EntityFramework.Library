@@ -30,6 +30,73 @@ public sealed class CursorPagingTests : IDisposable
     }
 
     [Fact]
+    public async Task A_null_value_type_cursor_is_the_first_page_in_both_directions()
+    {
+        // Regression (H2): a value-type cursor had no "no cursor" value. afterCursor: 0 is "after 0", so the first page
+        // reported HasPrevious, and a descending first page was WHERE Id < 0: empty
+        var ascending = await _products.GetCursorPagedAsync<int>(3, null, null, p => p.Id, cancellationToken: Ct);
+        var descending = await _products.GetCursorPagedAsync<int>(3, null, null, p => p.Id,
+            orderBy: q => q.OrderByDescending(p => p.Id), cancellationToken: Ct);
+
+        Assert.Equal(("1,2,3", true, false), (string.Join(",", ascending.Items.Select(p => p.Id)), ascending.HasNext, ascending.HasPrevious));
+        Assert.Equal(("10,9,8", true, false), (string.Join(",", descending.Items.Select(p => p.Id)), descending.HasNext, descending.HasPrevious));
+    }
+
+    [Fact]
+    public async Task Nullable_value_type_cursors_walk_every_page_forward_and_backward_in_both_orders()
+    {
+        foreach (var desc in new[] { false, true })
+        {
+            Func<IQueryable<Product>, IOrderedQueryable<Product>>? order = desc ? q => q.OrderByDescending(p => p.Id) : null;
+            var expected = desc ? Enumerable.Range(1, 10).Reverse().ToList() : Enumerable.Range(1, 10).ToList();
+
+            // Forward from the first page
+            var forward = new List<int>();
+            int? after = null;
+            var hasNext = true;
+            for (var guard = 0; guard < 10 && hasNext; guard++)
+            {
+                var page = await _products.GetCursorPagedAsync<int>(4, after, null, p => p.Id, orderBy: order, cancellationToken: Ct);
+                Assert.Equal(after != null, page.HasPrevious);
+                forward.AddRange(page.Items.Select(p => p.Id));
+                hasNext = page.HasNext;
+                after = page.LastCursor;
+            }
+
+            Assert.False(hasNext);
+            Assert.Equal(expected, forward);
+
+            // Backward from the last item
+            var backward = new List<int>();
+            int? before = expected[^1];
+            backward.Add(expected[^1]);
+            var hasPrevious = true;
+            for (var guard = 0; guard < 10 && hasPrevious; guard++)
+            {
+                var page = await _products.GetCursorPagedAsync<int>(4, null, before, p => p.Id, orderBy: order, cancellationToken: Ct);
+                Assert.True(page.HasNext);
+                backward.InsertRange(0, page.Items.Select(p => p.Id));
+                hasPrevious = page.HasPrevious;
+                before = page.FirstCursor;
+            }
+
+            Assert.Equal(expected, backward);
+        }
+    }
+
+    [Fact]
+    public async Task Nullable_value_type_cursors_work_with_projection()
+    {
+        var first = await _products.GetCursorPagedAsync<string, int>(p => p.Name, 3, null, null, p => p.Id,
+            orderBy: q => q.OrderByDescending(p => p.Id), cancellationToken: Ct);
+        var next = await _products.GetCursorPagedAsync<string, int>(p => p.Name, 3, first.LastCursor, null, p => p.Id,
+            orderBy: q => q.OrderByDescending(p => p.Id), cancellationToken: Ct);
+
+        Assert.Equal(("P10,P09,P08", false), (string.Join(",", first.Items), first.HasPrevious));
+        Assert.Equal(("P07,P06,P05", true), (string.Join(",", next.Items), next.HasPrevious));
+    }
+
+    [Fact]
     public async Task Forward_paging_with_a_nullable_cursor_walks_all_pages()
     {
         var seen = new List<int>();

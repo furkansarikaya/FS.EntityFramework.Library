@@ -63,6 +63,9 @@ jobs:
           path: TestResults/coverage.cobertura.xml
 
       - name: Check for vulnerable packages
+        # The check greps the CLI's English output: pin the CLI language so a localized runner cannot pass silently
+        env:
+          DOTNET_CLI_UI_LANGUAGE: en
         run: dotnet list package --vulnerable --include-transitive 2>&1 | tee vuln.txt && ! grep -q "has the following vulnerable packages" vuln.txt
 
       # Packs every package under src/ (core, GuidV7, UlidGenerator, AspNetCore, ...), so new packages are included automatically.

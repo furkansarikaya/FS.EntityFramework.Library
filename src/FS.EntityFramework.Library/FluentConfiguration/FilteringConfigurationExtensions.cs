@@ -26,8 +26,10 @@ public static class FilteringConfigurationExtensions
     /// property. A rejected field matches nothing in a filter and is skipped in a sort; it never throws.
     /// </para>
     /// <para>
-    /// This registers a singleton <see cref="FilterOptions"/>. Queries built directly with <c>ApplyFilter</c>/<c>ApplySort</c>
-    /// take the policy as an argument instead.
+    /// This registers a singleton <see cref="FilterOptions"/> (keeping the other settings of one registered by
+    /// <see cref="WithFilterOptions"/>). It is container-wide: every repository of every context resolved from the
+    /// container uses it, not only those of this builder's context type. Queries built directly with
+    /// <c>ApplyFilter</c>/<c>ApplySort</c> take the policy as an argument instead.
     /// </para>
     /// </remarks>
     /// <param name="builder">The FS.EntityFramework builder</param>
@@ -36,7 +38,29 @@ public static class FilteringConfigurationExtensions
     public static IFSEntityFrameworkBuilder WithNestedFilterPaths(this IFSEntityFrameworkBuilder builder, int maxDepth = 2)
     {
         ArgumentNullException.ThrowIfNull(builder);
-        var options = new FilterOptions { AllowNestedPaths = true, MaxNavigationDepth = maxDepth };
+        var current = builder.Services.LastOrDefault(d => d.ServiceType == typeof(FilterOptions))?.ImplementationInstance as FilterOptions;
+        var options = (current ?? FilterOptions.Default).WithNestedPaths(maxDepth);
+        builder.Services.RemoveAll<FilterOptions>();
+        builder.Services.AddSingleton(options);
+        return builder;
+    }
+
+    /// <summary>
+    /// Sets the <see cref="FilterOptions"/> the repositories use for <see cref="FilterModel"/> filters, sorts and
+    /// searches (<c>GetPagedWithFilterAsync</c>): nested paths, searchable properties, the kind of DateTime values.
+    /// </summary>
+    /// <remarks>
+    /// Registers <paramref name="options"/> as a container-wide singleton, replacing an earlier one (including one from
+    /// <see cref="WithNestedFilterPaths"/>): it applies to every repository of every context resolved from the
+    /// container, not only to this builder's context type.
+    /// </remarks>
+    /// <param name="builder">The FS.EntityFramework builder</param>
+    /// <param name="options">The options.</param>
+    /// <returns>The builder for method chaining</returns>
+    public static IFSEntityFrameworkBuilder WithFilterOptions(this IFSEntityFrameworkBuilder builder, FilterOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(options);
         builder.Services.RemoveAll<FilterOptions>();
         builder.Services.AddSingleton(options);
         return builder;

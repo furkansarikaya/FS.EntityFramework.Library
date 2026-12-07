@@ -276,7 +276,8 @@ public sealed class DomainEventTests
     [Fact]
     public async Task Interceptor_without_dispatcher_leaves_events_pending()
     {
-        using var host = TestHost.Build(b => b.WithInterceptor<DomainEventInterceptor>());
+        // The dispatching interceptor without a registered dispatcher (WithDomainEvents() would register one)
+        using var host = TestHost.Build(services: s => s.AddScoped<DomainEventInterceptor>());
         var interceptorContext = host.Db;
         var order = new Order { Number = "N" };
         order.Place();

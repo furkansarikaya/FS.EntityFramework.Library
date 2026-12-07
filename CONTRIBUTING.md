@@ -24,15 +24,16 @@ Useful commands:
 
 ```bash
 # one test class / test method (xunit v3 on Microsoft.Testing.Platform)
-dotnet test --project tests/FS.EntityFramework.Library.Tests -- --filter-class "FS.EntityFramework.Library.Tests.SomeTests"
+dotnet test --project tests/FS.EntityFramework.Library.Tests -- --filter-class "FS.EntityFramework.Library.Tests.SoftDelete.SoftDeleteTests"
 dotnet test --project tests/FS.EntityFramework.Library.Tests -- --filter-method "*Soft_delete*"
 
-# coverage with the same gates as CI
-rm -rf TestResults && dotnet test --project tests/FS.EntityFramework.Library.Tests -c Release \
+# coverage with the same gates as CI (CI runs it with TZ=Asia/Kathmandu)
+rm -rf TestResults && TZ=Asia/Kathmandu dotnet test --project tests/FS.EntityFramework.Library.Tests -c Release \
   --results-directory $PWD/TestResults -- --coverage --coverage-output-format cobertura \
   --coverage-output coverage.cobertura.xml --coverage-settings $PWD/tests/coverage.runsettings
-python3 tests/coverage_report.py TestResults/coverage.cobertura.xml --min-line 90 --min-branch 85 \
-  --diff-base main --min-diff-line 90
+git fetch origin main   # the diff gate compares with origin/main, as CI does
+python3 tests/coverage_report.py TestResults/coverage.cobertura.xml --files --min-line 90 --min-branch 85 \
+  --diff-base origin/main --min-diff-line 90
 
 # Testcontainers suite (PostgreSQL + SQL Server, needs Docker; no coverage gates)
 dotnet test --project tests/FS.EntityFramework.Library.IntegrationTests -c Release
@@ -61,7 +62,9 @@ Create your branch from `main` and open the pull request against `main`.
 - **Static caches keyed by `Type`** use `ConditionalWeakTable`, not `ConcurrentDictionary`, so collectible assemblies can unload.
 - **No `Microsoft.Extensions.*` PackageReferences** that the .NET 11 shared framework already ships (NU1510).
 - **ASP.NET Core stays out of the core package.** HTTP-context features live in `FS.EntityFramework.Library.AspNetCore`.
-- **Public API needs XML documentation** (the build generates the documentation file).
+- **Public API needs XML documentation** (the build generates the documentation file). Locally a missing doc is a
+  warning; CI (`TreatWarningsAsErrors` when `GITHUB_ACTIONS=true`) fails on it. Reproduce with
+  `GITHUB_ACTIONS=true dotnet build -c Release --no-incremental`.
 - **Breaking changes** (allowed in a major version) must be listed in CHANGELOG.md and `docs/migration/upgrading.md`.
 
 ## Tests

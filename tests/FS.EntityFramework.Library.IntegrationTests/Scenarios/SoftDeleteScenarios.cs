@@ -111,3 +111,86 @@ public abstract class SoftDeleteScenarios(DatabaseServer server) : ProviderTest(
 public sealed class PostgresSoftDeleteTests(DatabaseServers servers) : SoftDeleteScenarios(servers.Postgres);
 
 public sealed class SqlServerSoftDeleteTests(DatabaseServers servers) : SoftDeleteScenarios(servers.SqlServer);
+
+/// <summary>
+/// Soft delete next to EF Core cascades on real SQL: the library defers cascades to SaveChanges and converts the soft
+/// delete first, so nothing below a soft-deleted Binder changes and explicit changes are saved as made.
+/// Seed: Binder 1 with Sheets 10 (Comment 100) and 11 (Comment 110), Bookmarks 20 and 21.
+/// </summary>
+public abstract class SoftDeleteCascadeScenarios(DatabaseServer server) : ProviderTest(server)
+{
+    public override async ValueTask InitializeAsync()
+    {
+        await base.InitializeAsync();
+        await SeedAsync(db => db.Binders.Add(new Binder
+        {
+            Id = 1, Name = "binder",
+            Sheets =
+            [
+                new Sheet { Id = 10, Title = "a", Comments = [new SheetComment { Id = 100, Text = "x" }] },
+                new Sheet { Id = 11, Title = "b", Comments = [new SheetComment { Id = 110, Text = "y" }] }
+            ],
+            Bookmarks = [new Bookmark { Id = 20, Label = "p" }, new Bookmark { Id = 21, Label = "q" }]
+        }));
+    }
+
+    private IntegrationHost SoftDeleteHost() => Host(b => b.WithAudit().UsingStaticUser("alice").WithSoftDelete());
+
+    private static Task<Binder> LoadAll(IntegrationDbContext db) =>
+        db.Binders.Include(b => b.Sheets).ThenInclude(s => s.Comments).Include(b => b.Bookmarks).SingleAsync(b => b.Id == 1, Ct);
+
+    /// <summary>"binder soft-deleted | sheets | live comments | bookmark keys", e.g. "True | 10,11 | 100,110 | 1,1".</summary>
+    private static async Task<string> Stored(IntegrationDbContext db)
+    {
+        var binder = await db.Binders.IgnoreQueryFilters().SingleOrDefaultAsync(b => b.Id == 1, Ct);
+        var sheets = await db.Sheets.OrderBy(s => s.Id).Select(s => s.Id).ToArrayAsync(Ct);
+        var comments = await db.SheetComments.OrderBy(c => c.Id).Select(c => c.Id).ToArrayAsync(Ct);
+        var bookmarks = await db.Bookmarks.OrderBy(k => k.Id).Select(k => k.BinderId).ToArrayAsync(Ct);
+        return $"{(binder == null ? "gone" : binder.IsDeleted.ToString())} | {string.Join(",", sheets)} | {string.Join(",", comments)} | " +
+               string.Join(",", bookmarks.Select(k => k?.ToString() ?? "null"));
+    }
+
+    [Fact]
+    public async Task Nothing_below_a_soft_deleted_principal_changes()
+    {
+        var host = SoftDeleteHost();
+        var db = host.Db;
+        db.Binders.Remove(await LoadAll(db));
+        await db.SaveChangesAsync(Ct);
+
+        Assert.Equal("True | 10,11 | 100,110 | 1,1", await Stored(host.FreshContext()));
+    }
+
+    [Fact]
+    public async Task Explicit_deletes_and_detaches_in_the_same_save_are_honored()
+    {
+        var host = SoftDeleteHost();
+        var db = host.Db;
+        var binder = await db.Binders.Include(b => b.Sheets).Include(b => b.Bookmarks).SingleAsync(b => b.Id == 1, Ct);
+
+        db.Sheets.Remove(binder.Sheets.Single(s => s.Id == 10));     // its comment goes with it (database cascade)
+        binder.Bookmarks.Single(k => k.Id == 21).BinderId = null;   // explicit detach
+        db.Binders.Remove(binder);
+        await db.SaveChangesAsync(Ct);
+
+        Assert.Equal("True | 11 | 110 | 1,null", await Stored(host.FreshContext()));
+    }
+
+    [Fact]
+    public async Task A_hard_delete_still_cascades_per_model()
+    {
+        var host = SoftDeleteHost();
+        var db = host.Db;
+        var binder = await LoadAll(db);
+
+        await new FS.EntityFramework.Library.Repositories.BaseRepository<Binder, int>(db).HardDeleteAsync(binder, saveChanges: true, Ct);
+
+        // required dependents (and theirs) deleted, optional ones detached (ClientSetNull)
+        Assert.Equal("gone |  |  | null,null", await Stored(host.FreshContext()));
+        Assert.Equal(0, await host.FreshContext().SheetComments.IgnoreQueryFilters().CountAsync(Ct));
+    }
+}
+
+public sealed class PostgresSoftDeleteCascadeTests(DatabaseServers servers) : SoftDeleteCascadeScenarios(servers.Postgres);
+
+public sealed class SqlServerSoftDeleteCascadeTests(DatabaseServers servers) : SoftDeleteCascadeScenarios(servers.SqlServer);

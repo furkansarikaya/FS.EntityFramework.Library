@@ -46,7 +46,8 @@ Every feature is optional. `AddFSEntityFramework<TContext>()` alone registers `I
 | `WithUlid()` | builder | ULID for `Ulid` keys (package `…UlidGenerator`) | [ID generation](id-generation.md) |
 | `WithDomainEvents()` | `IDomainEventsConfigurationBuilder` | Dispatcher and handler registration; must end with `.Complete()` | [Domain events](domain-events.md) |
 | `WithDomainDrivenDesign()` | `IDomainConfigurationBuilder` | `IDomainUnitOfWork` and domain repositories; ends with `.Complete()` | [Domain modeling](../domain-modeling.md#domain-repositories) |
-| `WithNestedFilterPaths(maxDepth = 2)` | builder | Allows dotted filter/sort fields through mapped navigations | [Filtering](filtering.md#nested-paths) |
+| `WithNestedFilterPaths(maxDepth = 2)` | builder | Allows dotted filter/sort fields through mapped navigations (container-wide `FilterOptions`) | [Filtering](filtering.md#nested-paths) |
+| `WithFilterOptions(options)` | builder | Sets the container-wide `FilterOptions`: nested paths, searchable properties, `DateTime` kind | [Filtering](filtering.md#searchable-properties) |
 | `WithMetrics()` | builder | Registers `FSEntityFrameworkMetrics` (meter `FS.EntityFramework.Library`) | [Metrics and logging](metrics.md) |
 | `WithDetailedLogging(enableSensitiveDataLogging = false)` | builder | Detailed errors, optional sensitive data logging, EF Core log to `ILoggerFactory` | [Metrics and logging](metrics.md#logging) |
 | `WithCustomRepository<TEntity, TKey, TRepository>(lifetime)` | builder | Registers your `IRepository<TEntity, TKey>` implementation | [Repositories](repositories.md#custom-repositories) |
@@ -103,8 +104,12 @@ Within one save, interceptors run in this order:
    `SaveChangesAsync` and the other members; for the synchronous `SaveChanges()` the domain event check runs first
    (see [Domain events](domain-events.md#synchronous-savechanges)); then your scoped and transient
    `WithInterceptor<T>()` interceptors, in registration order;
-3. your singleton `WithInterceptor<T>()` interceptors;
+3. your singleton `WithInterceptor<T>()` interceptors, in registration order;
 4. interceptors added in `OnConfiguring`.
+
+Steps 2 and 3 do not depend on the order of the `WithInterceptor<T>()` calls across lifetimes: a scoped interceptor
+always runs before a singleton one, even when the singleton was registered first. Registration order counts only
+among the scoped/transient ones and among the singletons.
 
 Only `ISaveChangesInterceptor` members are forwarded to the library's interceptors. If you subclass one of them and
 also implement another interceptor interface (for example `IDbCommandInterceptor`), register that instance yourself
@@ -122,8 +127,16 @@ builder:
 - **Singleton:** any interceptor kind (command, connection, transaction, materialization, save changes). One instance
   is added to the context options after the bridge.
 - An interceptor whose type you also add in `AddDbContext` runs once: the library does not add a second one.
-- `WithInterceptor<AuditInterceptor>()`, `<DomainEventInterceptor>()` and `<IdGenerationInterceptor>()` only register
-  the service: the bridge already runs them.
+- An interceptor registered for a base context type also runs for contexts derived from it, whatever its lifetime.
+- A registration of `TInterceptor` you added yourself (for example `AddScoped(sp => new MyInterceptor(...))`) is kept;
+  `WithInterceptor<T>()` adds its own type registration after it, which wins when `T` is resolved. Calling
+  `WithInterceptor<T>()` twice attaches `T` once, with the last lifetime. To construct `T` with a factory, register
+  its dependencies rather than `T` itself.
+- The library's own interceptors cannot be registered this way: `WithInterceptor<AuditInterceptor>()`,
+  `<SoftDeleteInterceptor>()`, `<DomainEventInterceptor>()`, `<IdGenerationInterceptor>()` (or any other library type)
+  throw `ArgumentException` naming `WithAudit()`, `WithSoftDelete()`, `WithDomainEvents()` or `WithIdGeneration()`.
+  (Before 11.0, `WithInterceptor<AuditInterceptor>()` after `WithAudit()` replaced the audit registration and broke
+  every save.)
 
 ```csharp
 services.AddFSEntityFramework<AppDbContext>()

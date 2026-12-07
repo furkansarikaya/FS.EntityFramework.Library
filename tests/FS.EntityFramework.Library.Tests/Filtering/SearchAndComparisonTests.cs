@@ -1,0 +1,164 @@
+using System.Linq.Expressions;
+using FS.EntityFramework.Library.Extensions;
+using FS.EntityFramework.Library.FluentConfiguration;
+using FS.EntityFramework.Library.Models;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace FS.EntityFramework.Library.Tests.Filtering;
+
+/// <summary>
+/// SearchTerm only searches mapped (or allow-listed) string properties; comparisons a type does not support are false;
+/// the kind of DateTime filter values is configurable. None of them throws for untrusted input.
+/// </summary>
+public sealed class SearchAndComparisonTests : IDisposable
+{
+    private readonly TestHarness _host = TestHost.Build();
+
+    public SearchAndComparisonTests()
+    {
+        Seed.Products(_host.Db);
+        _host.Db.Customers.AddRange(new Customer { Name = "Ann", Email = "ann@example.com" }, new Customer { Name = "Bob" });
+        _host.Db.SaveChanges();
+    }
+
+    public void Dispose() => _host.Dispose();
+
+    private Task<List<int>> ProductIds(FilterModel filter, FilterOptions? options = null) =>
+        _host.FreshContext().Products.ApplyFilter(filter, options).OrderBy(p => p.Id).Select(p => p.Id).ToListAsync(Ct);
+
+    private static FilterModel Where(string field, string op, string? value) =>
+        new() { Filters = [new FilterItem { Field = field, Operator = op, Value = value }] };
+
+    // ===== M3: SearchTerm =====
+
+    [Fact]
+    public async Task Search_skips_properties_that_are_not_mapped()
+    {
+        // Regression (M3): Customer.Display (get-only, not mapped) was searched, so every search threw a translation
+        // exception naming the entity and the member
+        var customers = _host.FreshContext().Customers;
+
+        Assert.Equal(["Ann"], await customers.ApplyFilter(new FilterModel { SearchTerm = "Ann" }).Select(c => c.Name).ToListAsync(Ct));
+        Assert.Empty(await customers.ApplyFilter(new FilterModel { SearchTerm = "<" }).ToListAsync(Ct)); // only in Display
+        Assert.Equal(["Ann"], await customers.ApplyFilter(new FilterModel { SearchTerm = "example" }).Select(c => c.Name).ToListAsync(Ct));
+    }
+
+    [Fact]
+    public async Task SearchableProperties_restricts_the_search_to_the_listed_properties()
+    {
+        var term = new FilterModel { SearchTerm = "first" }; // Alpha's description
+
+        Assert.Equal([1], await ProductIds(term));
+        Assert.Empty(await ProductIds(term, new FilterOptions { SearchableProperties = ["Name"] }));
+        Assert.Equal([1], await ProductIds(term, new FilterOptions { SearchableProperties = ["Description", "Missing", "Price", "Name.Length"] }));
+
+        // A dotted entry follows the nested path rules
+        var toys = new FilterModel { SearchTerm = "Toy" };
+        Assert.Equal([1, 2, 3], await ProductIds(toys, new FilterOptions { SearchableProperties = ["Category.Name"] })); // ignored: searches nothing
+        Assert.Equal([2], await ProductIds(toys, new FilterOptions { SearchableProperties = ["Category.Name"], AllowNestedPaths = true }));
+    }
+
+    [Fact]
+    public async Task The_search_term_is_one_parameter_for_every_property()
+    {
+        _host.Commands.Reset();
+
+        await ProductIds(new FilterModel { SearchTerm = "first" });
+
+        var sql = Assert.Single(_host.Commands.Commands);
+        var parameters = System.Text.RegularExpressions.Regex.Matches(sql, @"@\w+").Select(m => m.Value).Distinct().ToList();
+        Assert.Single(parameters, p => p.Contains("Value", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Repositories_use_the_registered_filter_options()
+    {
+        using var host = TestHost.Build(b => b.WithFilterOptions(new FilterOptions { SearchableProperties = ["Name"] }).WithNestedFilterPaths());
+        Seed.Products(host.Db);
+        var repository = host.UnitOfWork.GetRepository<Product, int>();
+
+        var byDescription = await repository.GetPagedWithFilterAsync(new FilterModel { SearchTerm = "first" }, 0, 10, cancellationToken: Ct);
+        var byName = await repository.GetPagedWithFilterAsync(new FilterModel { SearchTerm = "Alp" }, 0, 10, cancellationToken: Ct);
+        var nested = await repository.GetPagedWithFilterAsync(Where("Category.Name", "eq", "Toys"), 0, 10, cancellationToken: Ct);
+
+        Assert.Empty(byDescription.Items);
+        Assert.Equal([1], byName.Items.Select(p => p.Id));
+        Assert.Equal([2], nested.Items.Select(p => p.Id)); // WithNestedFilterPaths kept SearchableProperties and added nesting
+        var options = host.Services.GetRequiredService<FilterOptions>();
+        Assert.Equal((true, "Name"), (options.AllowNestedPaths, Assert.Single(options.SearchableProperties!)));
+    }
+
+    // ===== m4: comparisons without ordering =====
+
+    [Theory]
+    [InlineData("Status", "gt", "Draft", new[] { 1, 3 })]       // enums are ordered by their value
+    [InlineData("Status", "lte", "Active", new[] { 1, 2 })]
+    [InlineData("Name", "gt", "a", new int[0])]                  // strings: not ordered -> false, no exception
+    [InlineData("Name", "lt", "z", new int[0])]
+    [InlineData("IsActive", "gte", "true", new int[0])]
+    [InlineData("ExternalId", "gt", "aaaaaaaa-0000-4000-8000-000000000000", new[] { 1 })] // Guid has ordering operators
+    public async Task Comparisons_a_type_does_not_support_match_nothing(string field, string op, string value, int[] expected)
+    {
+        // Regression (m4): "Status gt 1" and "Name gt a" threw "The binary operator GreaterThan is not defined for the
+        // types 'Status' and 'Status'", a 500 with type names for untrusted input
+        Assert.Equal(expected, await ProductIds(Where(field, op, value)));
+    }
+
+    private readonly struct Money(decimal amount)
+    {
+        public decimal Amount { get; } = amount;
+    }
+
+    private sealed class Wallet
+    {
+        public Money Balance { get; init; }
+        public bool Flag { get; init; }
+    }
+
+    [Theory]
+    [InlineData("Balance", "eq")]
+    [InlineData("Balance", "gt")]
+    [InlineData("Flag", "lt")]
+    public void A_struct_without_operators_matches_nothing_in_memory(string field, string op)
+    {
+        var predicate = FilterExpressionBuilder.BuildFilterExpression<Wallet>(Where(field, op, "1")).Compile();
+
+        Assert.False(predicate(new Wallet { Balance = new Money(1), Flag = true }));
+    }
+
+    // ===== m5: DateTime kind =====
+
+    private sealed class Stamp
+    {
+        public DateTime At { get; init; }
+    }
+
+    private static DateTime Parsed(string value, FilterOptions? options)
+    {
+        var body = (BinaryExpression)FilterExpressionBuilder.BuildFilterExpression<Stamp>(Where("At", "eq", value), options, null).Body;
+        return Expression.Lambda<Func<DateTime>>(body.Right).Compile()();
+    }
+
+    [Theory]
+    [InlineData("2030-01-02T03:04:05")]
+    [InlineData("2030-01-02T03:04:05Z")]
+    [InlineData("2030-01-02T08:49:05+05:45")]
+    public void DateTime_values_are_UTC_by_default_and_Unspecified_on_request(string value)
+    {
+        var utc = Parsed(value, null);
+        var unspecified = Parsed(value, new FilterOptions { DateTimeKind = DateTimeKind.Unspecified });
+
+        Assert.Equal((DateTimeKind.Utc, new DateTime(2030, 1, 2, 3, 4, 5)), (utc.Kind, DateTime.SpecifyKind(utc, DateTimeKind.Unspecified)));
+        Assert.Equal((DateTimeKind.Unspecified, new DateTime(2030, 1, 2, 3, 4, 5)), (unspecified.Kind, unspecified));
+        Assert.Equal(DateTimeKind.Unspecified, Parsed("not a date", new FilterOptions { DateTimeKind = DateTimeKind.Unspecified }).Kind);
+    }
+
+    [Fact]
+    public void Only_Utc_and_Unspecified_are_accepted()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new FilterOptions { DateTimeKind = DateTimeKind.Local });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new FilterOptions { DateTimeKind = (DateTimeKind)42 });
+        Assert.Equal(DateTimeKind.Utc, FilterOptions.Default.DateTimeKind);
+    }
+}

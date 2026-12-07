@@ -29,6 +29,11 @@ public class IntegrationDbContext(DbContextOptions<IntegrationDbContext> options
     public DbSet<Gadget> Gadgets => Set<Gadget>();
     public DbSet<LogEntry> LogEntries => Set<LogEntry>();
     public DbSet<Ticket> Tickets => Set<Ticket>();
+    public DbSet<Binder> Binders => Set<Binder>();
+    public DbSet<Sheet> Sheets => Set<Sheet>();
+    public DbSet<SheetComment> SheetComments => Set<SheetComment>();
+    public DbSet<Bookmark> Bookmarks => Set<Bookmark>();
+    public DbSet<Shift> Shifts => Set<Shift>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -53,6 +58,27 @@ public class IntegrationDbContext(DbContextOptions<IntegrationDbContext> options
             b.HasMany(o => o.Lines).WithOne().HasForeignKey(l => l.OrderId);
             b.HasMany(o => o.Notes).WithOne().HasForeignKey(n => n.OrderId);
             b.Ignore(o => o.DomainEvents);
+        });
+
+        modelBuilder.Entity<Binder>(b =>
+        {
+            b.Property(x => x.Id).ValueGeneratedNever();
+            b.HasMany(x => x.Sheets).WithOne().HasForeignKey(s => s.BinderId);       // required: cascade
+            b.HasMany(x => x.Bookmarks).WithOne().HasForeignKey(k => k.BinderId);    // optional: client set null
+        });
+        modelBuilder.Entity<Sheet>(b =>
+        {
+            b.Property(x => x.Id).ValueGeneratedNever();
+            b.HasMany(x => x.Comments).WithOne().HasForeignKey(c => c.SheetId);
+        });
+        modelBuilder.Entity<SheetComment>().Property(x => x.Id).ValueGeneratedNever();
+        modelBuilder.Entity<Bookmark>().Property(x => x.Id).ValueGeneratedNever();
+
+        modelBuilder.Entity<Shift>(b =>
+        {
+            b.Property(x => x.Id).ValueGeneratedNever();
+            if (Database.IsNpgsql())
+                b.Property(x => x.StartsAt).HasColumnType("timestamp without time zone");
         });
 
         modelBuilder.Entity<Parcel>().ConfigureAsGuidV7(p => p.Id);

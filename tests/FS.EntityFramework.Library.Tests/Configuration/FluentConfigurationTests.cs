@@ -54,14 +54,16 @@ public sealed class FluentConfigurationTests
             .When(false, b => b.WithSoftDelete())
             .When(b => b.Services.Count > 0, b => b.WithServices(s => s.AddSingleton(new EventLog())))
             .When(_ => false, b => b.WithDetailedLogging())
-            .WithInterceptor<DomainEventInterceptor>(ServiceLifetime.Transient);
+            .WithInterceptor<ConfigurationInterceptor>(ServiceLifetime.Transient);
 
         Assert.Contains(services, d => d.ServiceType == typeof(FS.EntityFramework.Library.Diagnostics.FSEntityFrameworkMetrics));
         Assert.DoesNotContain(services, d => d.ServiceType == typeof(ISoftDeleteConfiguration));
         Assert.Contains(services, d => d.ServiceType == typeof(EventLog));
         Assert.DoesNotContain(services, d => d.ServiceType == typeof(IDbContextLoggingConfiguration));
-        Assert.Equal(ServiceLifetime.Transient, services.Single(d => d.ServiceType == typeof(DomainEventInterceptor)).Lifetime);
+        Assert.Equal(ServiceLifetime.Transient, services.Single(d => d.ServiceType == typeof(ConfigurationInterceptor)).Lifetime);
     }
+
+    private sealed class ConfigurationInterceptor : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor;
 
     [Fact]
     public void The_transaction_options_that_never_had_an_effect_are_gone()

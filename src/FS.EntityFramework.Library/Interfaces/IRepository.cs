@@ -507,5 +507,70 @@ public interface IRepository<TEntity, in TKey>
         Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
         CancellationToken cancellationToken = default) where TCursor : IComparable<TCursor>;
 
+    /// <summary>
+    /// Gets a cursor-based paginated list of entities, for a value-type cursor (<c>int</c>, <c>long</c>, <c>Guid</c>,
+    /// <c>DateTime</c>...) where <see langword="null"/> means "no cursor": pass <c>afterCursor: null, beforeCursor:
+    /// null</c> for the first page, whatever the order and whatever the key values (0 and negative keys included).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <paramref name="afterCursor"/> set: the items after it in the order of <paramref name="orderBy"/> (forward,
+    /// <see cref="ICursorPaginate{TItem,TCursor}.HasPrevious"/> is <see langword="true"/>). Only
+    /// <paramref name="beforeCursor"/> set: the items before it (backward). Neither: the first page
+    /// (<see cref="ICursorPaginate{TItem,TCursor}.HasPrevious"/> is <see langword="false"/>).
+    /// </para>
+    /// <para>
+    /// The overload with non-nullable value-type cursors treats every <paramref name="afterCursor"/>, the default
+    /// value included, as a real cursor (<c>afterCursor: 0</c> means "keys after 0"); it is kept for source
+    /// compatibility.
+    /// </para>
+    /// </remarks>
+    /// <typeparam name="TCursor">The value type of the cursor.</typeparam>
+    /// <param name="pageSize">The number of items per page.</param>
+    /// <param name="afterCursor">The last cursor of the previous page, or <see langword="null"/>.</param>
+    /// <param name="beforeCursor">The first cursor of the next page (backward paging), or <see langword="null"/>. Ignored when <paramref name="afterCursor"/> is set.</param>
+    /// <param name="cursorSelector">Expression to select the cursor value from the entity.</param>
+    /// <param name="predicate">Optional filter predicate.</param>
+    /// <param name="orderBy">Optional ordering function; its primary sort should be by the cursor. "After" and "before" follow its direction. Default: the cursor ascending.</param>
+    /// <param name="includes">Include expressions for related data.</param>
+    /// <param name="disableTracking">Whether to disable change tracking.</param>
+    /// <param name="cancellationToken">A token to cancel the asynchronous operation.</param>
+    /// <returns>A cursor-paginated result.</returns>
+    Task<ICursorPaginate<TEntity, TCursor>> GetCursorPagedAsync<TCursor>(
+        int pageSize,
+        TCursor? afterCursor,
+        TCursor? beforeCursor,
+        Expression<Func<TEntity, TCursor>> cursorSelector,
+        Expression<Func<TEntity, bool>>? predicate = null,
+        Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
+        List<Expression<Func<TEntity, object>>>? includes = null,
+        bool disableTracking = true,
+        CancellationToken cancellationToken = default) where TCursor : struct, IComparable<TCursor>;
+
+    /// <summary>
+    /// Gets a cursor-based paginated list with projection, for a value-type cursor where <see langword="null"/> means
+    /// "no cursor" (see the entity overload with nullable cursors).
+    /// </summary>
+    /// <typeparam name="TResult">The type to project each entity to.</typeparam>
+    /// <typeparam name="TCursor">The value type of the cursor.</typeparam>
+    /// <param name="selector">A projection expression defining the transformation.</param>
+    /// <param name="pageSize">The number of items per page.</param>
+    /// <param name="afterCursor">The last cursor of the previous page, or <see langword="null"/>.</param>
+    /// <param name="beforeCursor">The first cursor of the next page (backward paging), or <see langword="null"/>. Ignored when <paramref name="afterCursor"/> is set.</param>
+    /// <param name="cursorSelector">Expression to select the cursor value from the entity.</param>
+    /// <param name="predicate">Optional filter predicate.</param>
+    /// <param name="orderBy">Optional ordering function; its primary sort should be by the cursor. Default: the cursor ascending.</param>
+    /// <param name="cancellationToken">A token to cancel the asynchronous operation.</param>
+    /// <returns>A cursor-paginated result with projected items.</returns>
+    Task<ICursorPaginate<TResult, TCursor>> GetCursorPagedAsync<TResult, TCursor>(
+        Expression<Func<TEntity, TResult>> selector,
+        int pageSize,
+        TCursor? afterCursor,
+        TCursor? beforeCursor,
+        Expression<Func<TEntity, TCursor>> cursorSelector,
+        Expression<Func<TEntity, bool>>? predicate = null,
+        Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? orderBy = null,
+        CancellationToken cancellationToken = default) where TCursor : struct, IComparable<TCursor>;
+
     #endregion
 }

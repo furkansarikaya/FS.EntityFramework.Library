@@ -5,9 +5,10 @@
 | Version | Target framework | Security fixes |
 |---|---|---|
 | 11.x | `net11.0` | ✅ |
-| 10.x and earlier | `net10.0` / `net9.0` / older | ❌ — upgrade to 11.x |
+| 10.x | `net10.0` | ✅ security fixes only, on `release/10.x` |
+| 9.x and earlier | `net9.0` / older | ❌ — upgrade to 11.x |
 
-Only the latest 11.x release receives fixes. The packages build on EF Core 11 and the .NET 11 shared framework, so
+The latest 11.x release receives all fixes; 10.x receives security fixes only. The packages build on EF Core 11 and the .NET 11 shared framework, so
 runtime and framework vulnerabilities are fixed by updating .NET and EF Core themselves.
 
 ## Reporting a vulnerability

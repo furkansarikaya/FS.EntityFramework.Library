@@ -3,6 +3,7 @@ using FS.EntityFramework.Library.FluentConfiguration;
 using FS.EntityFramework.Library.Interceptors;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace FS.EntityFramework.Library.Tests.Configuration;
@@ -167,20 +168,82 @@ public sealed class InterceptorRegistrationTests
         Assert.Equal([$"saving-async:{own.Instance}", $"saved-async:{own.Instance}"], calls.Entries.Select(e => string.Join(':', e.Split(':')[..2])));
     }
 
-    [Fact]
-    public async Task Registering_a_library_interceptor_does_not_run_it_twice()
+    [Theory]
+    [InlineData(typeof(AuditInterceptor), "WithAudit()")]
+    [InlineData(typeof(SoftDeleteInterceptor), "WithSoftDelete()")]
+    [InlineData(typeof(DomainEventInterceptor), "WithDomainEvents()")]
+    [InlineData(typeof(IdGenerationInterceptor), "WithIdGeneration()")]
+    [InlineData(null, "part of the library")]
+    public void A_library_interceptor_is_rejected_and_its_registration_kept(Type? type, string hint)
     {
-        var calls = new List<string>();
+        // Regression (m6): WithAudit().WithInterceptor<AuditInterceptor>() replaced the audit factory registration
+        // with a plain type registration, and every save then failed to resolve Func<string>
+        type ??= typeof(AuditInterceptor).Assembly.GetType("FS.EntityFramework.Library.Interceptors.ScopedSaveChangesInterceptor", throwOnError: true)!;
+        var services = new ServiceCollection();
+        var builder = services.AddFSEntityFramework<TestDbContext>();
+        builder.WithAudit().UsingStaticUser("x");
+        var before = services.ToList();
+        var method = typeof(ConfigurationExtensions).GetMethod(nameof(ConfigurationExtensions.WithInterceptor))!.MakeGenericMethod(type);
+
+        var error = Assert.IsType<ArgumentException>(Assert.Throws<System.Reflection.TargetInvocationException>(
+            () => method.Invoke(null, [builder, ServiceLifetime.Scoped])).InnerException);
+
+        Assert.Contains(hint, error.Message);
+        Assert.Equal(before, services);
+    }
+
+    [Fact]
+    public async Task Audit_still_works_after_a_rejected_registration()
+    {
         using var host = TestHost.Build(b =>
         {
             b.WithAudit().UsingStaticUser("x");
-            b.WithInterceptor<AuditInterceptor>();
-            b.Services.AddScoped<AuditInterceptor>(sp => new ContextRegistrationTests.RecordingAudit(calls, sp.GetRequiredService<TimeProvider>()));
+            Assert.Throws<ArgumentException>(() => b.WithInterceptor<AuditInterceptor>());
         });
 
         host.Db.Products.Add(new Product { Name = "p" });
         await host.Db.SaveChangesAsync(Ct);
 
-        Assert.Equal(["audit:saving"], calls);
+        Assert.Equal("x", host.FreshContext().Products.Single().CreatedBy);
+    }
+
+    [Fact]
+    public void Registering_an_application_interceptor_keeps_earlier_registrations_of_its_type()
+    {
+        var services = new ServiceCollection();
+        var builder = services.AddFSEntityFramework<TestDbContext>();
+        services.AddScoped(_ => new CountingInterceptor());
+
+        builder.WithInterceptor<CountingInterceptor>().WithInterceptor<CountingInterceptor>();
+
+        var registrations = services.Where(d => d.ServiceType == typeof(CountingInterceptor)).ToList();
+        Assert.Equal(2, registrations.Count); // the application's factory and one type registration
+        Assert.NotNull(registrations[0].ImplementationFactory);
+    }
+
+    private sealed class CountingInterceptor : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor;
+
+    private class BaseRecordingContext(DbContextOptions options) : DbContext(options);
+
+    private sealed class DerivedRecordingContext(DbContextOptions<DerivedRecordingContext> options) : BaseRecordingContext(options);
+
+    private sealed class SingletonCommandProbe : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor;
+
+    [Fact]
+    public void A_singleton_interceptor_registered_for_a_base_context_type_applies_to_derived_contexts()
+    {
+        // Nit 8: singletons were matched with ContextType ==, scoped ones with IsInstanceOfType
+        var services = new ServiceCollection();
+        services.AddDbContext<DerivedRecordingContext>(o => o.UseSqlite("Data Source=:memory:"));
+        services.AddFSEntityFramework<DerivedRecordingContext>().Build();
+        services.AddSingleton(new FS.EntityFramework.Library.Interceptors.FSInterceptorRegistration(typeof(BaseRecordingContext), typeof(SingletonCommandProbe), ServiceLifetime.Singleton));
+        services.AddSingleton<SingletonCommandProbe>();
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        var interceptors = scope.ServiceProvider.GetRequiredService<DerivedRecordingContext>()
+            .GetService<IDbContextOptions>().FindExtension<Microsoft.EntityFrameworkCore.Infrastructure.CoreOptionsExtension>()!.Interceptors!;
+
+        Assert.Contains(interceptors, i => i is SingletonCommandProbe);
     }
 }

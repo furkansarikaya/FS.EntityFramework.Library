@@ -5,7 +5,9 @@
 Every timestamp the library produces comes from the `TimeProvider` in your container: audit columns, GUID v7 and ULID
 key timestamps, metric durations. Replace it with `FakeTimeProvider` (package
 `Microsoft.Extensions.TimeProvider.Testing`; the library does not depend on it) and those values become exact and
-repeatable. Nothing in the library waits on a real clock, so tests never need `Task.Delay`.
+repeatable (to the millisecond: keys generated while the fake clock stands still share their timestamp and are not in
+creation order; advance it between inserts when order matters). Nothing in the library waits on a real clock, so
+tests never need `Task.Delay`.
 
 ```csharp
 using FS.EntityFramework.Library.Common;
@@ -97,8 +99,9 @@ Tips:
 - **Register the fake clock as `TimeProvider`**, before or after `AddFSEntityFramework` (the library registers
   `TimeProvider.System` with `TryAddSingleton`; a later `AddSingleton` also wins because the last registration is
   resolved).
-- **Domain events and aggregates:** `new DomainEvent(occurredOn)` and `AggregateRoot(DateTimeOffset createdAt)` take
-  the time explicitly; the parameterless constructors use `TimeProvider.System`. Pass `time.GetUtcNow()` in code that
+- **Domain events and aggregates:** the protected `DomainEvent(DateTime occurredOn)` constructor
+  (`class OrderShipped(...) : DomainEvent(shippedAt)`) and `AggregateRoot(DateTimeOffset createdAt)` take the time
+  explicitly; the parameterless constructors use `TimeProvider.System`. Pass `time.GetUtcNow()` in code that
   must be deterministic.
 - **Event handlers:** handlers run during `SaveChangesAsync`. When a test must observe a handler mid-flight, gate it
   with a `TaskCompletionSource` instead of sleeping.

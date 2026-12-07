@@ -43,10 +43,13 @@ The library writes audit timestamps as `TimeProvider.GetUtcNow().UtcDateTime` (`
 filter values as UTC, so both work on both servers. `DateTimeOffset` filter values are normalized to offset 0 before
 binding because Npgsql writes only UTC `DateTimeOffset` values to `timestamptz`.
 
-Known limitation (provider constraint, not changed by the library): a `DateTime` property that you map to PostgreSQL
-`timestamp without time zone` rejects `Kind = Utc` parameters, so `DateTime` filter values (always UTC) fail against
-such a column. Keep EF Core's default `timestamp with time zone`, or map such columns to `DateTimeOffset`/convert them
-yourself. This case is not part of the integration suite.
+PostgreSQL `timestamp without time zone`: Npgsql rejects `Kind = Utc` parameters for such columns, so with the default
+`FilterOptions.DateTimeKind` (`Utc`) every `DateTime` filter on such a column fails with `InvalidCastException`. This
+is a change from 10.x, which bound values without designator as `Unspecified`. For legacy schemas (or
+`Npgsql.EnableLegacyTimestampBehavior`) set `new FilterOptions { DateTimeKind = DateTimeKind.Unspecified }`: the value
+is still parsed as a UTC instant and bound with the same wall-clock time and `Kind = Unspecified`. The setting is
+container-wide when registered with `WithFilterOptions()`; with both column types in one application, pass options
+per query. The integration suite covers both settings on a `timestamp without time zone` column.
 
 When comparing values read back in tests, round to the provider's precision (microseconds on PostgreSQL).
 
@@ -58,7 +61,8 @@ When comparing values read back in tests, round to the provider's precision (mic
 | `ORDER BY` a GUID v7 key | follows creation time | **does not** follow creation time (bytes 10–15 of a v7 GUID are random) |
 
 Do not rely on `ORDER BY Id` for creation order on SQL Server; sort by `CreatedAt` or another timestamp. ULID keys are
-stored as 26-character strings (`character varying(26)` / `nvarchar(26)`) and sort by creation time on both servers.
+stored as 26-character strings (`character varying(26)` / `nvarchar(26)`) and sort by creation time on both servers,
+to the millisecond: keys from the same millisecond are in random order among themselves (GUID v7 too).
 
 ## Other provider behavior verified by the integration suite
 

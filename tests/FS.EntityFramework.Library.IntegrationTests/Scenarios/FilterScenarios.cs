@@ -230,3 +230,52 @@ public abstract class FilterScenarios(DatabaseServer server) : ProviderTest(serv
 public sealed class PostgresFilterTests(DatabaseServers servers) : FilterScenarios(servers.Postgres);
 
 public sealed class SqlServerFilterTests(DatabaseServers servers) : FilterScenarios(servers.SqlServer);
+
+/// <summary>
+/// <see cref="FilterOptions.DateTimeKind"/> against a PostgreSQL <c>timestamp without time zone</c> column (SQL Server:
+/// <c>datetime2</c>, which accepts every kind). Seed: Shift 1 at 2030-01-02 03:04:05, Shift 2 a day later.
+/// </summary>
+public abstract class DateTimeKindScenarios(DatabaseServer server) : ProviderTest(server)
+{
+    public override async ValueTask InitializeAsync()
+    {
+        await base.InitializeAsync();
+        await SeedAsync(db => db.Shifts.AddRange(
+            new Shift { Id = 1, StartsAt = new DateTime(2030, 1, 2, 3, 4, 5, DateTimeKind.Unspecified) },
+            new Shift { Id = 2, StartsAt = new DateTime(2030, 1, 3, 3, 4, 5, DateTimeKind.Unspecified) }));
+    }
+
+    private static readonly FilterModel AtShiftOne = new() { Filters = [new FilterItem("StartsAt", FilterOperator.Equals, "2030-01-02T03:04:05Z")] };
+    private static readonly FilterModel AfterShiftOne = new() { Filters = [new FilterItem("StartsAt", FilterOperator.GreaterThan, "2030-01-02T03:04:05")] };
+
+    private async Task<int[]> Ids(FilterModel filter, FilterOptions? options) =>
+        await Host().Db.Shifts.ApplyFilter(filter, options).OrderBy(s => s.Id).Select(s => s.Id).ToArrayAsync(Ct);
+
+    [Fact]
+    public async Task Unspecified_kind_filters_a_timestamp_without_time_zone_column()
+    {
+        var unspecified = new FilterOptions { DateTimeKind = DateTimeKind.Unspecified };
+
+        AssertIds([1], await Ids(AtShiftOne, unspecified));
+        AssertIds([2], await Ids(AfterShiftOne, unspecified));
+    }
+
+    [Fact]
+    public async Task The_default_Utc_kind_is_refused_by_Npgsql_for_timestamp_without_time_zone()
+    {
+        if (Server is PostgresServer)
+        {
+            // Documented provider constraint: why FilterOptions.DateTimeKind exists
+            var error = await Assert.ThrowsAnyAsync<Exception>(() => Ids(AtShiftOne, null));
+            Assert.Contains("Kind=UTC", error.ToString());
+        }
+        else
+        {
+            AssertIds([1], await Ids(AtShiftOne, null));
+        }
+    }
+}
+
+public sealed class PostgresDateTimeKindTests(DatabaseServers servers) : DateTimeKindScenarios(servers.Postgres);
+
+public sealed class SqlServerDateTimeKindTests(DatabaseServers servers) : DateTimeKindScenarios(servers.SqlServer);

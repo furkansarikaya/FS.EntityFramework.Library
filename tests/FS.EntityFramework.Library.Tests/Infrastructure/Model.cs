@@ -125,12 +125,23 @@ public class OrderLine : BaseEntity<int>
     public Product? Product { get; set; }
     public int Quantity { get; set; }
     public List<LineTag> Tags { get; set; } = [];
+    public List<LineRemark> Remarks { get; set; } = [];
 }
 
 public class LineTag : BaseEntity<int>
 {
     public int OrderLineId { get; set; }
     public string Label { get; set; } = string.Empty;
+}
+
+/// <summary>Soft-deletable dependent of OrderLine (Order, soft → OrderLine, plain → LineRemark, soft).</summary>
+public class LineRemark : BaseEntity<int>, ISoftDelete
+{
+    public int OrderLineId { get; set; }
+    public string Text { get; set; } = string.Empty;
+    public bool IsDeleted { get; set; }
+    public DateTime? DeletedAt { get; set; }
+    public string? DeletedBy { get; set; }
 }
 
 public class OrderNote : BaseEntity<int>

@@ -343,6 +343,42 @@ public sealed class UnitOfWorkTests
         Assert.Equal(["committed"], await host.FreshContext().Products.Select(p => p.Name).ToListAsync(Ct));
     }
 
+    private sealed class RollbackRecorder : Microsoft.EntityFrameworkCore.Diagnostics.DbTransactionInterceptor
+    {
+        public List<string> Calls { get; } = [];
+
+        public override void TransactionRolledBack(System.Data.Common.DbTransaction transaction, Microsoft.EntityFrameworkCore.Diagnostics.TransactionEndEventData eventData) =>
+            Calls.Add("sync");
+
+        public override Task TransactionRolledBackAsync(System.Data.Common.DbTransaction transaction, Microsoft.EntityFrameworkCore.Diagnostics.TransactionEndEventData eventData, CancellationToken cancellationToken = default)
+        {
+            Calls.Add("async");
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task An_async_disposed_scope_rolls_back_an_open_transaction_asynchronously()
+    {
+        // Nit 7: ASP.NET Core disposes the request scope with DisposeAsync; the unit of work rolled back synchronously
+        using var host = TestHost.Build(b => b.WithInterceptor<RollbackRecorder>(ServiceLifetime.Singleton));
+        var recorder = host.Services.GetRequiredService<RollbackRecorder>();
+        var scope = host.Services.CreateAsyncScope();
+        var uow = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+        Assert.IsAssignableFrom<IAsyncDisposable>(uow);
+        Assert.True(typeof(IAsyncDisposable).IsAssignableFrom(typeof(FS.EntityFramework.Library.Infrastructure.DomainUnitOfWork)));
+        await uow.BeginTransactionAsync();
+        scope.ServiceProvider.GetRequiredService<TestDbContext>().Products.Add(new Product { Name = "uncommitted" });
+        await uow.SaveChangesAsync(Ct);
+
+        await scope.DisposeAsync();
+
+        Assert.Equal(["async"], recorder.Calls);
+        Assert.Equal(0, await host.FreshContext().Products.CountAsync(Ct));
+        await ((IAsyncDisposable)uow).DisposeAsync(); // idempotent
+        Assert.Equal(["async"], recorder.Calls);
+    }
+
     [Fact]
     public void Dispose_leaves_repositories_resolved_from_the_container_to_the_container()
     {

@@ -124,7 +124,8 @@ public static class FluentDependencyInjection
         var optionsConfigurationType = typeof(IDbContextOptionsConfiguration<>).MakeGenericType(dbContextType);
         var configuration = new ServiceDescriptor(
             optionsConfigurationType,
-            Activator.CreateInstance(configurationType, GetGeneratedKeyTypes(services), GetLoggingLifetime(services))!);
+            Activator.CreateInstance(configurationType, GetGeneratedKeyTypes(services), GetLoggingLifetime(services),
+                ConvertsSoftDeletes(services))!);
         var existingConfiguration = services.FirstOrDefault(d =>
             d.ServiceType == optionsConfigurationType && !d.IsKeyedService && d.ImplementationInstance?.GetType() == configurationType);
         if (existingConfiguration != null)
@@ -262,6 +263,14 @@ public static class FluentDependencyInjection
     /// <summary>
     /// Returns the lifetime of the registered <see cref="IDbContextLoggingConfiguration"/>, or <see langword="null"/>.
     /// </summary>
+    /// <summary>
+    /// Whether deletes of <c>ISoftDelete</c> entities are converted on save (<c>WithSoftDelete()</c> or
+    /// <c>WithAudit()</c>).
+    /// </summary>
+    private static bool ConvertsSoftDeletes(IServiceCollection services) =>
+        services.Any(d => d.ServiceType == typeof(Interceptors.SoftDeleteInterceptor) ||
+                          d.ServiceType == typeof(Interceptors.AuditInterceptor));
+
     private static ServiceLifetime? GetLoggingLifetime(IServiceCollection services) =>
         services.LastOrDefault(d => d.ServiceType == typeof(IDbContextLoggingConfiguration) && !d.IsKeyedService)?.Lifetime;
 

@@ -22,8 +22,15 @@ namespace FS.EntityFramework.Library.Models;
 /// on it is skipped. Only an invalid operator throws (<see cref="ArgumentException"/> listing the valid operators).
 /// </para>
 /// <para>
-/// Enable nested paths for all repositories with <c>AddFSEntityFramework&lt;TContext&gt;().WithNestedFilterPaths()</c>, or pass
-/// an instance to the <c>ApplyFilter</c>/<c>ApplySort</c> overloads.
+/// Enable nested paths for all repositories with <c>AddFSEntityFramework&lt;TContext&gt;().WithNestedFilterPaths()</c>
+/// (or <c>WithFilterOptions(...)</c>), or pass an instance to the <c>ApplyFilter</c>/<c>ApplySort</c> overloads. The
+/// instance registered in DI is a container-wide singleton: it applies to every repository of every context resolved
+/// from that container, not only to the context type of the builder that registered it.
+/// </para>
+/// <para>
+/// <see cref="FilterModel.SearchTerm"/> searches the entity's mapped string properties only (for EF Core queries:
+/// properties mapped in the model, never <c>[NotMapped]</c>, shadow or navigation members), or exactly the properties
+/// listed in <see cref="SearchableProperties"/>.
 /// </para>
 /// </remarks>
 public sealed class FilterOptions
@@ -49,4 +56,44 @@ public sealed class FilterOptions
     }
 
     private readonly int _maxNavigationDepth = 2;
+
+    /// <summary>
+    /// The properties <see cref="FilterModel.SearchTerm"/> searches, or <see langword="null"/> (default) for every string
+    /// property of the entity that is mapped in the EF Core model (all public string properties for in-memory queries
+    /// without a model). Each entry is a field path resolved like a filter field (so a dotted entry needs
+    /// <see cref="AllowNestedPaths"/>); entries that are rejected, unknown or not strings are ignored. Use it to keep
+    /// columns such as password hashes or tokens out of a search that untrusted input can drive.
+    /// </summary>
+    public IReadOnlyList<string>? SearchableProperties { get; init; }
+
+    /// <summary>
+    /// The <see cref="System.DateTimeKind"/> of <see cref="DateTime"/> filter values. Values are always parsed as UTC
+    /// instants (a value without offset is taken as UTC, one with an offset is converted); this only sets the kind of
+    /// the resulting <see cref="DateTime"/>:
+    /// <list type="bullet">
+    /// <item><see cref="DateTimeKind.Utc"/> (default): for PostgreSQL <c>timestamp with time zone</c> (EF Core's default
+    /// <see cref="DateTime"/> mapping on Npgsql) and every other provider.</item>
+    /// <item><see cref="DateTimeKind.Unspecified"/>: the same UTC wall-clock time with kind Unspecified, for PostgreSQL
+    /// <c>timestamp without time zone</c> columns, to which Npgsql refuses to write a UTC <see cref="DateTime"/>.</item>
+    /// </list>
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is <see cref="DateTimeKind.Local"/> or undefined.</exception>
+    public DateTimeKind DateTimeKind
+    {
+        get => _dateTimeKind;
+        init => _dateTimeKind = value is DateTimeKind.Utc or DateTimeKind.Unspecified
+            ? value
+            : throw new ArgumentOutOfRangeException(nameof(DateTimeKind), value, "DateTimeKind must be Utc or Unspecified.");
+    }
+
+    private readonly DateTimeKind _dateTimeKind = DateTimeKind.Utc;
+
+    /// <summary>A copy with nested paths enabled up to <paramref name="maxDepth"/> hops.</summary>
+    internal FilterOptions WithNestedPaths(int maxDepth) => new()
+    {
+        AllowNestedPaths = true,
+        MaxNavigationDepth = maxDepth,
+        SearchableProperties = SearchableProperties,
+        DateTimeKind = DateTimeKind
+    };
 }

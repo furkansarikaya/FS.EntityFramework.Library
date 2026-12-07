@@ -17,7 +17,7 @@ namespace FS.EntityFramework.Library.UnitOfWorks;
 /// <param name="context">The Entity Framework context</param>
 /// <param name="serviceProvider">The service provider for dependency injection</param>
 public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
-    : IUnitOfWork
+    : IUnitOfWork, IAsyncDisposable
 {
     /// <summary>
     /// Optional metrics instance (null when metrics are not enabled)
@@ -769,6 +769,56 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     {
         Dispose(true);
         GC.SuppressFinalize(this);
+    }
+
+    /// <summary>
+    /// Asynchronous <see cref="Dispose()"/>: an open transaction is rolled back and disposed asynchronously (no
+    /// synchronous I/O when the dependency injection scope is disposed with <c>DisposeAsync</c>, as in ASP.NET Core).
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        await DisposeAsyncCore().ConfigureAwait(false);
+        Dispose(false);
+        GC.SuppressFinalize(this);
+    }
+
+    /// <summary>
+    /// Releases what this unit of work owns asynchronously (see <see cref="Dispose(bool)"/>). Override together with
+    /// <see cref="Dispose(bool)"/>.
+    /// </summary>
+    /// <returns>A task that completes when the resources are released.</returns>
+    protected virtual async ValueTask DisposeAsyncCore()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        var transaction = _currentTransaction;
+        _currentTransaction = null;
+        if (transaction != null)
+        {
+            try
+            {
+                await transaction.RollbackAsync().ConfigureAwait(false);
+                _metrics?.RecordTransaction("rollback");
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Error rolling back the UnitOfWork transaction: {ex.Message}");
+            }
+            finally
+            {
+                await transaction.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        try
+        {
+            DisposeCachedRepositories();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Error during UnitOfWork disposal: {ex.Message}");
+        }
     }
 }
 

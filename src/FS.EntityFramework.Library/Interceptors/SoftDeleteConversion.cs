@@ -25,9 +25,26 @@ internal static class SoftDeleteConversion
 
     /// <summary>
     /// Turns every tracked <see cref="ISoftDelete"/> entity in the Deleted state into an update of its soft delete
-    /// columns (<c>IsDeleted = true</c>, <c>DeletedAt = now</c>, <c>DeletedBy = currentUser</c>) and keeps its loaded
-    /// dependents (see <see cref="KeepDependents"/>). Does nothing while a hard delete is requested.
+    /// columns (<c>IsDeleted = true</c>, <c>DeletedAt = now</c>, <c>DeletedBy = currentUser</c>). Does nothing while a
+    /// hard delete is requested.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Contexts configured by the library defer cascade and orphan deletion to <c>SaveChanges</c>
+    /// (<see cref="Infrastructure.FSChangeTrackerFactory"/>). This runs before EF Core cascades, so a soft-deleted
+    /// entity never cascades: nothing below it changes, and every explicit change the application made to other
+    /// entities (a removed dependent, a foreign key set to null) is saved as made. Afterwards it lets EF Core cascade
+    /// what is really deleted (<see cref="ChangeTracker.CascadeChanges"/>) and soft-deletes the
+    /// <see cref="ISoftDelete"/> entities that cascade reached (dependents of a hard-deleted entity, orphans), until
+    /// nothing changes.
+    /// </para>
+    /// <para>
+    /// A context whose cascade timing is immediate (changed by the application, <c>UseInternalServiceProvider</c>, or an
+    /// <see cref="AuditInterceptor"/> added without <c>Build()</c>) has already cascaded at <c>Remove()</c>; for it the
+    /// loaded dependents are restored afterwards (<see cref="KeepDependents"/>), which cannot tell a cascade from an
+    /// explicit change made before the save.
+    /// </para>
+    /// </remarks>
     /// <param name="context">The DbContext to process.</param>
     /// <param name="now">The deletion time (UTC).</param>
     /// <param name="currentUser">The user, or <see langword="null"/> when no user is known (soft delete without audit).</param>
@@ -38,47 +55,84 @@ internal static class SoftDeleteConversion
         if (context.IsBypassSoftDeleteEnabled())
             return 0;
 
-        var softDeleteEntries = context.ChangeTracker.Entries<ISoftDelete>()
-            .Where(e => e.State == EntityState.Deleted)
-            .ToList();
+        var tracker = context.ChangeTracker;
+        if (tracker.CascadeDeleteTiming != CascadeTiming.OnSaveChanges || tracker.DeleteOrphansTiming != CascadeTiming.OnSaveChanges)
+            return ApplyAfterImmediateCascade(context, now, currentUser);
 
         var count = 0;
-        var keptDependents = new HashSet<object>(ReferenceEqualityComparer.Instance);
-        var tracked = softDeleteEntries.Count == 0 ? [] : context.ChangeTracker.Entries().ToList(); // one DetectChanges
-        foreach (var entry in softDeleteEntries)
+        while (true)
         {
-            entry.State = EntityState.Unchanged;
+            var deleted = DeletedSoftDeletableEntries(context);
+            foreach (var entry in deleted)
+                SoftDelete(entry, now, currentUser);
+            count += deleted.Count;
 
-            // EF Core runs DetectChanges after this interceptor: pending edits of the deleted entity would turn it
-            // back into a full update, so they are accepted here and only the soft delete columns are written.
-            AcceptCurrentValues(entry);
+            // Cascade what is really deleted and delete orphans now (EF Core would do it at save time anyway); the
+            // soft-deleted entities are no longer Deleted, so nothing cascades from them. Repeat for ISoftDelete
+            // entities that this cascade deleted.
+            tracker.CascadeChanges();
+            if (DeletedSoftDeletableEntries(context).Count == 0)
+                return count;
+        }
+    }
 
-            // EF Core cascades a Remove() to the loaded dependents at once (owned and ordinary ones: deleted, or their
-            // foreign key set to null). The entity is not deleted, so neither are its dependents.
-            KeepDependents(entry, tracked, keptDependents);
+    private static List<EntityEntry<ISoftDelete>> DeletedSoftDeletableEntries(DbContext context) =>
+        context.ChangeTracker.Entries<ISoftDelete>().Where(e => e.State == EntityState.Deleted).ToList();
 
-            // Only the soft delete columns change
-            var entity = entry.Entity;
-            entity.IsDeleted = true;
-            entity.DeletedAt = now;
-            entity.DeletedBy = currentUser;
-            
-            // ... and only they are written
-            entry.Property(e => e.IsDeleted).IsModified = true;
-            entry.Property(e => e.DeletedAt).IsModified = true;
-            entry.Property(e => e.DeletedBy).IsModified = true;
-            
-            // Complex properties are not part of a soft delete update
-            foreach (var complex in entry.ComplexProperties)
-                complex.IsModified = false;
+    /// <summary>
+    /// The conversion for a context that already cascaded at <c>Remove()</c>: restores what the cascade did to the
+    /// loaded dependents of every soft-deleted entity, then converts the <see cref="ISoftDelete"/> entries that are
+    /// still Deleted.
+    /// </summary>
+    private static int ApplyAfterImmediateCascade(DbContext context, DateTime now, string? currentUser)
+    {
+        var softDeleteEntries = DeletedSoftDeletableEntries(context);
+        if (softDeleteEntries.Count == 0)
+            return 0;
 
-            // Neither are references to other entities
-            foreach (var reference in entry.References)
-                reference.IsModified = false;
+        // First undo the cascades (an ISoftDelete entry reached only through a restored dependent is restored too),
+        // then soft-delete what is still Deleted
+        var kept = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var tracked = context.ChangeTracker.Entries().ToList(); // one DetectChanges
+        foreach (var entry in softDeleteEntries)
+            KeepDependents(entry, tracked, kept, restoreSoftDeletable: false);
 
+        var count = 0;
+        foreach (var entry in softDeleteEntries.Where(e => e.State == EntityState.Deleted))
+        {
+            SoftDelete(entry, now, currentUser);
             count++;
         }
         return count;
+    }
+
+    /// <summary>Turns one Deleted entry into an update of its soft delete columns only.</summary>
+    private static void SoftDelete(EntityEntry<ISoftDelete> entry, DateTime now, string? currentUser)
+    {
+        entry.State = EntityState.Unchanged;
+
+        // EF Core runs DetectChanges after this interceptor: pending edits of the deleted entity would turn it back
+        // into a full update, so they are accepted here and only the soft delete columns are written.
+        AcceptCurrentValues(entry);
+
+        // Only the soft delete columns change
+        var entity = entry.Entity;
+        entity.IsDeleted = true;
+        entity.DeletedAt = now;
+        entity.DeletedBy = currentUser;
+
+        // ... and only they are written
+        entry.Property(e => e.IsDeleted).IsModified = true;
+        entry.Property(e => e.DeletedAt).IsModified = true;
+        entry.Property(e => e.DeletedBy).IsModified = true;
+
+        // Complex properties are not part of a soft delete update
+        foreach (var complex in entry.ComplexProperties)
+            complex.IsModified = false;
+
+        // Neither are references to other entities
+        foreach (var reference in entry.References)
+            reference.IsModified = false;
     }
 
     /// <summary>
@@ -101,19 +155,20 @@ internal static class SoftDeleteConversion
     }
 
     /// <summary>
-    /// Undoes what EF Core's cascade did to the tracked dependents of a soft-deleted entity, recursively. A soft delete
-    /// must not lose data that a hard delete would have removed or orphaned:
+    /// Only for contexts with immediate cascade timing (see <see cref="Apply"/>). Undoes what EF Core's cascade did to
+    /// the tracked dependents of a soft-deleted entity, recursively. A soft delete must not lose data that a hard delete
+    /// would have removed or orphaned:
     /// <list type="bullet">
-    /// <item>Dependents cascaded to Deleted (owned types and required relationships) that implement
-    /// <see cref="ISoftDelete"/> stay Deleted here and are soft-deleted by the caller like any other ISoftDelete entry:
-    /// that is what the delete asked for, and it stays recoverable.</item>
+    /// <item>Direct dependents cascaded to Deleted that implement <see cref="ISoftDelete"/> stay Deleted here and are
+    /// soft-deleted by the caller. Deeper ones (reached through a restored dependent) are restored.</item>
     /// <item>Other dependents cascaded to Deleted are put back to Unchanged (their pending edits are discarded, like
     /// the soft-deleted entity's own), and so are their dependents.</item>
     /// <item>Dependents of optional relationships whose foreign key EF Core set to null get the key back.</item>
     /// </list>
-    /// Dependents that are not loaded are not touched by EF Core and are not touched here.
+    /// Dependents that are not loaded are not touched by EF Core and are not touched here. A dependent the application
+    /// deleted or detached itself before the save cannot be told apart from a cascade and is restored too.
     /// </summary>
-    private static void KeepDependents(EntityEntry principal, List<EntityEntry> tracked, HashSet<object> visited)
+    private static void KeepDependents(EntityEntry principal, List<EntityEntry> tracked, HashSet<object> visited, bool restoreSoftDeletable)
     {
         foreach (var foreignKey in principal.Metadata.GetReferencingForeignKeys())
         {
@@ -129,12 +184,14 @@ internal static class SoftDeleteConversion
 
                 if (dependent.State == EntityState.Deleted)
                 {
-                    if (dependent.Entity is ISoftDelete)
-                        continue; // soft-deleted by Apply (it is one of its entries)
+                    // Directly below a soft-deleted entity an ISoftDelete dependent is soft-deleted with it; below a
+                    // restored dependent it was reached only through that dependent, so it is restored as well
+                    if (dependent.Entity is ISoftDelete && !restoreSoftDeletable)
+                        continue;
 
                     dependent.State = EntityState.Unchanged;
                     AcceptCurrentValues(dependent);
-                    KeepDependents(dependent, tracked, visited);
+                    KeepDependents(dependent, tracked, visited, restoreSoftDeletable: true);
                 }
                 else if (dependent.State == EntityState.Modified)
                 {
