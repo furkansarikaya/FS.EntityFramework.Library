@@ -1,0 +1,19 @@
+# Categories for GitHub's "Generate release notes" button. The curated notes live in CHANGELOG.md;
+# paste its section for the version on top of the generated list.
+changelog:
+  exclude:
+    labels: [ignore-for-release]
+    authors: [dependabot]
+  categories:
+    - title: Breaking changes
+      labels: [breaking-change]
+    - title: Features
+      labels: [enhancement]
+    - title: Bug fixes
+      labels: [bug]
+    - title: Security
+      labels: [security]
+    - title: Documentation
+      labels: [documentation]
+    - title: Other changes
+      labels: ["*"]

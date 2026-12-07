@@ -20,9 +20,30 @@ body:
     id: version
     attributes:
       label: Package version
+      description: 11.x is maintained; 10.x receives security fixes only.
       placeholder: "11.0.0"
     validations:
       required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Feature area
+      multiple: true
+      options:
+        - Repositories / unit of work
+        - Specifications
+        - Filtering / sorting
+        - Paging / streaming
+        - Audit / change history
+        - Soft delete
+        - Multi-tenancy
+        - Domain events
+        - Transactional outbox
+        - Optimistic concurrency
+        - ID generation
+        - Metrics / tracing
+        - Configuration / Build()
+        - Other
   - type: input
     id: dotnet
     attributes:
@@ -39,6 +60,15 @@ body:
       placeholder: "Npgsql.EntityFrameworkCore.PostgreSQL 11.0.0"
     validations:
       required: true
+  - type: dropdown
+    id: registration
+    attributes:
+      label: Context registration
+      options:
+        - AddDbContext
+        - AddDbContextPool
+        - AddDbContextFactory / AddPooledDbContextFactory
+        - Other
   - type: textarea
     id: what-happened
     attributes:

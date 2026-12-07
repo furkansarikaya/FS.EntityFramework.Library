@@ -8,11 +8,15 @@ updates:
       actions:
         patterns: ["*"]
 
-  # Keeps Microsoft.EntityFrameworkCore, Ulid and the test projects' packages current.
+  # Keeps the test projects' packages current. The packages' own dependencies stay where they are on purpose, so
+  # consumers are not forced to upgrade: Microsoft.EntityFrameworkCore is the range [11.0.0, 12.0.0) and Ulid the lowest
+  # version the UlidGenerator package needs; raise them by hand with a release.
   - package-ecosystem: nuget
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "Ulid"
     groups:
       microsoft:
         patterns: ["Microsoft.*", "Npgsql*", "Testcontainers*"]
