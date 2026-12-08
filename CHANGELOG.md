@@ -8,9 +8,8 @@ All notable changes to FS.EntityFramework.Library are documented here. The forma
 Targets `net11.0` and EF Core 11 only. Projects on .NET 10 keep using the 10.x packages. Every breaking change below
 has a step in the [upgrade guide](docs/migration/upgrading.md).
 
-All packages are released together as 11.0.0. Maintainer note: after publishing, deprecate
-`FS.EntityFramework.Library.GuidV7` on nuget.org (legacy/other, "merged into FS.EntityFramework.Library 11.0.0") and
-publish no further versions of it.
+All packages are released together as 11.0.0. `FS.EntityFramework.Library.GuidV7` is merged into the core package and
+gets no further versions; remove its package reference when upgrading.
 
 Packages:
 
