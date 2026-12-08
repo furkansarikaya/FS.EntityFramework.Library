@@ -3,7 +3,7 @@
 All notable changes to FS.EntityFramework.Library are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the package major version follows the .NET version it targets.
 
-## [11.0.0] - 2026-12-07
+## [11.0.0] - 2026-12-08
 
 Targets `net11.0` and EF Core 11 only. Projects on .NET 10 keep using the 10.x packages. Every breaking change below
 has a step in the [upgrade guide](docs/migration/upgrading.md).
