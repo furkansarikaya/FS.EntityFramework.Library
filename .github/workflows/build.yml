@@ -1,0 +1,125 @@
+name: build
+
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # patch coverage diffs against the PR base branch
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Build
+        run: dotnet build --configuration Release --no-restore
+
+      # Main suite only (SQLite in-memory, deterministic). The Testcontainers project
+      # tests/FS.EntityFramework.Library.IntegrationTests runs in the separate "integration" job.
+      - name: Test (with coverage)
+        # Non-UTC, non-whole-hour local time zone: code that reads a value as local time instead of UTC fails here
+        # (the runner's own zone is UTC, where the two cannot be told apart)
+        env:
+          TZ: Asia/Kathmandu
+        run: >-
+          dotnet test --project tests/FS.EntityFramework.Library.Tests --configuration Release --no-build
+          --results-directory ${{ github.workspace }}/TestResults --
+          --coverage --coverage-output-format cobertura --coverage-output coverage.cobertura.xml
+          --coverage-settings ${{ github.workspace }}/tests/coverage.runsettings
+
+      # Gates follow Google's coverage guidance (testing.googleblog.com/2020/08/code-coverage-best-practices.html):
+      # 90% is an "exemplary" project-wide floor, and per-change coverage is what keeps it from eroding.
+      # Branch coverage is gated lower because async/iterator state machines add compiler-generated branches
+      # that tests cannot reach.
+      - name: Coverage gates
+        run: >-
+          python3 tests/coverage_report.py TestResults/coverage.cobertura.xml --files
+          --min-line 90 --min-branch 85
+          ${{ github.event_name == 'pull_request' && format('--diff-base origin/{0} --min-diff-line 90', github.base_ref) || '' }}
+          --summary "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: coverage-report
+          path: TestResults/coverage.cobertura.xml
+
+      - name: Check for vulnerable packages
+        # The check greps the CLI's English output: pin the CLI language so a localized runner cannot pass silently
+        env:
+          DOTNET_CLI_UI_LANGUAGE: en
+        run: dotnet list package --vulnerable --include-transitive 2>&1 | tee vuln.txt && ! grep -q "has the following vulnerable packages" vuln.txt
+
+      # Packs every package under src/, so new packages are included automatically.
+      - name: Pack
+        run: |
+          for project in src/*/*.csproj; do
+            dotnet pack "$project" --configuration Release --no-build --output artifacts
+          done
+
+      # Sibling packages must depend on the same major only ([11.0.0, 12.0.0)), never ">= 11.0.0"; EF Core likewise.
+      - name: Check dependency ranges in the packed .nuspec files
+        run: |
+          version=$(dotnet msbuild src/FS.EntityFramework.Library/FS.EntityFramework.Library.csproj -getProperty:Version)
+          major=${version%%.*}
+          sibling="[$version, $((major + 1)).0.0)"        # FS.EntityFramework.Library*
+          efcore="[$major.0.0, $((major + 1)).0.0)"        # Microsoft.EntityFrameworkCore
+          status=0
+          for package in artifacts/*.nupkg; do
+            case "$package" in *.snupkg) continue ;; esac
+            nuspec=$(unzip -p "$package" '*.nuspec')
+            while read -r id actual; do
+              [ -z "$id" ] && continue
+              expected=$sibling
+              [ "$id" = "Microsoft.EntityFrameworkCore" ] && expected=$efcore
+              if [ "$actual" != "$expected" ]; then
+                echo "::error::$(basename "$package"): $id is '$actual', expected '$expected'"
+                status=1
+              fi
+            done < <(echo "$nuspec" | sed -nE 's/.*<dependency id="(FS\.EntityFramework\.Library[^"]*|Microsoft\.EntityFrameworkCore)" version="([^"]*)".*/\1 \2/p')
+          done
+          exit $status
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nuget-packages
+          path: artifacts/*
+
+  # Testcontainers (PostgreSQL + SQL Server) against real databases. Needs Docker, which ubuntu-latest provides.
+  # No coverage gates: the main suite owns those.
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore tests/FS.EntityFramework.Library.IntegrationTests
+
+      - name: Build
+        run: dotnet build tests/FS.EntityFramework.Library.IntegrationTests --configuration Release --no-restore
+
+      - name: Integration tests
+        run: dotnet test --project tests/FS.EntityFramework.Library.IntegrationTests --configuration Release --no-build

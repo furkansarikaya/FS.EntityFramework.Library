@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!-- TargetFramework (net11.0), Nullable, ImplicitUsings and IsPackable=false come from tests/Directory.Build.props
+         and the repository-root Directory.Build.props. -->
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <IsTestProject>true</IsTestProject>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="xunit.v3" Version="4.0.4" />
+        <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" PrivateAssets="all" />
+        <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.0.1" />
+        <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0" />
+        <!-- Test-only database provider. Never referenced from src/ (the library stays provider agnostic). -->
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.0" />
+        <!-- Microsoft.Extensions.DependencyInjection/Logging/Http come from the Microsoft.AspNetCore.App shared framework,
+             which flows in through the AspNetCore project reference (an explicit PackageReference would be NU1510). -->
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\src\FS.EntityFramework.Library\FS.EntityFramework.Library.csproj" />
+        <ProjectReference Include="..\..\src\FS.EntityFramework.Library.UlidGenerator\FS.EntityFramework.Library.UlidGenerator.csproj" />
+        <ProjectReference Include="..\..\src\FS.EntityFramework.Library.AspNetCore\FS.EntityFramework.Library.AspNetCore.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <Using Include="Xunit" />
+    </ItemGroup>
+
+    <!-- Half the cores: one test class per core saturates the CPU while the first tests JIT-compile EF Core's query
+         pipeline, and per-test durations then vary from run to run. Same total time, stable per-test durations. -->
+    <ItemGroup>
+        <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
+</Project>

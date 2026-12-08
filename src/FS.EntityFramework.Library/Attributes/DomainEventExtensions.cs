@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using FS.EntityFramework.Library.Events;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,6 +17,7 @@ public static partial class DomainEventExtensions
     /// <param name="services">The service collection</param>
     /// <param name="assembly">The assembly to scan</param>
     /// <returns>The service collection for chaining</returns>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
     public static IServiceCollection AddAttributedDomainEventHandlers(
         this IServiceCollection services,
         Assembly assembly)
@@ -23,8 +25,9 @@ public static partial class DomainEventExtensions
         var handlerTypes = assembly.GetTypes()
             .Where(type => type is { IsClass: true, IsAbstract: false })
             .Where(type => type.GetCustomAttribute<DomainEventHandlerAttribute>() != null)
+            .Where(type => !Extensions.DomainEventExtensions.IsHandlerDecorator(type))
             .Where(type => type.GetInterfaces()
-                .Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IDomainEventHandler<>)))
+                .Any(IsAttributedHandlerInterface))
             .ToList();
 
         foreach (var handlerType in handlerTypes)
@@ -35,14 +38,20 @@ public static partial class DomainEventExtensions
                 continue;
 
             var interfaceTypes = handlerType.GetInterfaces()
-                .Where(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IDomainEventHandler<>));
+                .Where(IsAttributedHandlerInterface);
 
             foreach (var interfaceType in interfaceTypes)
-            {
-                services.Add(new ServiceDescriptor(interfaceType, handlerType, attribute.ServiceLifetime));
-            }
+                Extensions.DomainEventExtensions.RegisterHandler(services, interfaceType, handlerType, attribute.ServiceLifetime);
         }
 
         return services;
     }
+
+    /// <summary>
+    /// Whether <paramref name="type"/> is <see cref="IDomainEventHandler{TDomainEvent}"/> or
+    /// <see cref="IDomainEventPostSaveHandler{TDomainEvent}"/>.
+    /// </summary>
+    private static bool IsAttributedHandlerInterface(Type type) => type.IsGenericType &&
+        (type.GetGenericTypeDefinition() == typeof(IDomainEventHandler<>) ||
+         type.GetGenericTypeDefinition() == typeof(IDomainEventPostSaveHandler<>));
 }

@@ -1,3 +1,4 @@
+using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
 using FS.EntityFramework.Library.Interceptors;
 using FS.EntityFramework.Library.UnitOfWorks;
@@ -17,9 +18,11 @@ public static class DependencyInjection
     /// <typeparam name="TContext">The DbContext type</typeparam>
     /// <param name="services">The service collection</param>
     /// <returns>The service collection for chaining</returns>
+    /// <remarks>Also registers <see cref="TimeProvider.System"/> as <see cref="TimeProvider"/> unless one is already registered.</remarks>
     public static IServiceCollection AddGenericUnitOfWork<TContext>(this IServiceCollection services)
         where TContext : DbContext
     {
+        services.TryAddSystemTimeProvider();
         services.AddScoped<IUnitOfWork, UnitOfWork>(provider =>
         {
             var context = provider.GetRequiredService<TContext>();
@@ -30,24 +33,50 @@ public static class DependencyInjection
     }
 
     /// <summary>
+    /// Adds generic Unit of Work with audit interceptor using delegate.
+    /// Audit timestamps come from the registered <see cref="TimeProvider"/> and are always UTC.
+    /// </summary>
+    /// <param name="services">Service collection</param>
+    /// <param name="getCurrentUser">Function to get current user identifier</param>
+    /// <remarks>Also registers <see cref="TimeProvider.System"/> as <see cref="TimeProvider"/> unless one is already registered.</remarks>
+    public static IServiceCollection AddGenericUnitOfWorkWithAudit<TContext>(
+        this IServiceCollection services,
+        Func<IServiceProvider, string?> getCurrentUser)
+        where TContext : DbContext
+    {
+#pragma warning disable CS0618 // Shares the implementation with the obsolete overload
+        return services.AddGenericUnitOfWorkWithAudit<TContext>(getCurrentUser, null);
+#pragma warning restore CS0618
+    }
+
+    /// <summary>
     /// Adds generic Unit of Work with audit interceptor using delegate
     /// </summary>
     /// <param name="services">Service collection</param>
     /// <param name="getCurrentUser">Function to get current user identifier</param>
-    /// <param name="getCurrentTime">Function to get current time (optional)</param>
+    /// <param name="getCurrentTime">
+    /// Optional function that returns the audit timestamp. When <see langword="null"/> the registered
+    /// <see cref="TimeProvider"/> is used (UTC).
+    /// </param>
+    [Obsolete(TimeProviderDefaults.AuditTimeFunctionObsoleteMessage)]
     public static IServiceCollection AddGenericUnitOfWorkWithAudit<TContext>(
         this IServiceCollection services,
         Func<IServiceProvider, string?> getCurrentUser,
         Func<IServiceProvider, DateTime>? getCurrentTime = null)
         where TContext : DbContext
     {
+        ArgumentNullException.ThrowIfNull(getCurrentUser);
+        services.TryAddSystemTimeProvider();
+
         // Add audit interceptor
         services.AddScoped<AuditInterceptor>(provider =>
         {
-            var userProvider = () => getCurrentUser(provider);
-            Func<DateTime>? timeProvider = getCurrentTime != null ? () => getCurrentTime(provider) : null;
-            var metrics = provider.GetService<FSEntityFrameworkMetrics>();
-            return new AuditInterceptor(userProvider, timeProvider, metrics);
+            Func<DateTime>? timeFunction = getCurrentTime != null ? () => getCurrentTime(provider) : null;
+            return new AuditInterceptor(
+                () => getCurrentUser(provider),
+                timeFunction,
+                provider.GetService<FSEntityFrameworkMetrics>(),
+                provider.GetService<TimeProvider>());
         });
 
         // Add Unit of Work
@@ -63,17 +92,22 @@ public static class DependencyInjection
     /// <summary>
     /// Adds generic Unit of Work with audit interceptor using interface
     /// </summary>
+    /// <remarks>Also registers <see cref="TimeProvider.System"/> as <see cref="TimeProvider"/> unless one is already registered.</remarks>
     public static IServiceCollection AddGenericUnitOfWorkWithAudit<TContext, TUserContext>(
         this IServiceCollection services)
         where TContext : DbContext
         where TUserContext : class, IUserContext
     {
+        services.TryAddSystemTimeProvider();
+
         // Add audit interceptor
         services.AddScoped<AuditInterceptor>(provider =>
         {
             var userContext = provider.GetRequiredService<TUserContext>();
-            var metrics = provider.GetService<FSEntityFrameworkMetrics>();
-            return new AuditInterceptor(() => userContext.CurrentUser, metrics: metrics);
+            return new AuditInterceptor(
+                () => userContext.CurrentUser,
+                metrics: provider.GetService<FSEntityFrameworkMetrics>(),
+                timeProvider: provider.GetService<TimeProvider>());
         });
 
         // Add Unit of Work
@@ -90,7 +124,16 @@ public static class DependencyInjection
 /// <summary>
 /// Optional interface for user context - implement this if you prefer interface-based approach
 /// </summary>
+/// <remarks>
+/// Register an implementation and call <c>AddGenericUnitOfWorkWithAudit&lt;TContext, TUserContext&gt;()</c>. Core has no
+/// HTTP dependency: to read the user from the current request, use <c>UsingHttpContext()</c> from the
+/// <c>FS.EntityFramework.Library.AspNetCore</c> package.
+/// </remarks>
 public interface IUserContext
 {
+    /// <summary>
+    /// The identifier written to <c>CreatedBy</c>, <c>UpdatedBy</c> and <c>DeletedBy</c>, or <see langword="null"/>
+    /// when there is no current user (the audit fields are then left <see langword="null"/>).
+    /// </summary>
     string? CurrentUser { get; }
 }

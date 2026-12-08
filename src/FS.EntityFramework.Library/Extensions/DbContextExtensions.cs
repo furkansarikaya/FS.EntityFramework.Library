@@ -17,7 +17,8 @@ public static class DbContextExtensions
     /// <param name="serviceProvider">The service provider (usually from DI container)</param>
     public static void ApplyFSEntityFrameworkConfigurations(this ModelBuilder modelBuilder, IServiceProvider serviceProvider)
     {
-        var configurationApplier = serviceProvider.CreateScope().ServiceProvider.GetService<IFluentConfigurationApplier>();
+        using var scope = serviceProvider.CreateScope();
+        var configurationApplier = scope.ServiceProvider.GetService<IFluentConfigurationApplier>();
         if (configurationApplier == null) return;
         // We can't pass DbContextOptionsBuilder here since OnModelCreating doesn't have access to it
         // For now, we'll only apply ModelBuilder configurations
@@ -33,7 +34,8 @@ public static class DbContextExtensions
     /// <param name="serviceProvider">The service provider (usually from DI container)</param>
     public static void ApplyFSEntityFrameworkLogging(this DbContextOptionsBuilder optionsBuilder, IServiceProvider serviceProvider)
     {
-        var loggingConfig = serviceProvider.CreateScope().ServiceProvider.GetService<IDbContextLoggingConfiguration>();
+        using var scope = serviceProvider.CreateScope();
+        var loggingConfig = scope.ServiceProvider.GetService<IDbContextLoggingConfiguration>();
         loggingConfig?.Configure(optionsBuilder);
     }
 }

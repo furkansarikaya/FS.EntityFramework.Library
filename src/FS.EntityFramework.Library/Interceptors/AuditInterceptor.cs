@@ -1,10 +1,10 @@
-using System.Collections.Concurrent;
-using System.Reflection;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
 using FS.EntityFramework.Library.Extensions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace FS.EntityFramework.Library.Interceptors;
 
@@ -18,29 +18,60 @@ public class AuditInterceptor : SaveChangesInterceptor
     private readonly FSEntityFrameworkMetrics? _metrics;
 
     /// <summary>
-    /// Cache for PropertyInfo lookups to avoid repeated reflection calls per save operation
-    /// </summary>
-    private static readonly ConcurrentDictionary<(Type EntityType, string PropertyName), PropertyInfo?> PropertyCache = new();
-
-    /// <summary>
     /// Creates audit interceptor with user provider function
     /// </summary>
     /// <param name="getCurrentUser">Function to get current user identifier</param>
-    /// <param name="getCurrentTime">Function to get current time (optional, defaults to UTC now)</param>
+    /// <param name="getCurrentTime">
+    /// Legacy override for the audit timestamp. When <see langword="null"/> (the default) the timestamp is
+    /// <c>timeProvider.GetUtcNow().UtcDateTime</c>. Prefer passing (or registering) a <see cref="TimeProvider"/>;
+    /// when both are supplied this function wins.
+    /// </param>
     /// <param name="metrics">Optional metrics instance for recording audit operations</param>
-    public AuditInterceptor(Func<string?> getCurrentUser, Func<DateTime>? getCurrentTime = null, FSEntityFrameworkMetrics? metrics = null)
+    /// <param name="timeProvider">
+    /// The clock used for <c>CreatedAt</c>, <c>UpdatedAt</c> and <c>DeletedAt</c>.
+    /// Defaults to <see cref="TimeProvider.System"/>. Audit timestamps are always UTC
+    /// (<see cref="DateTimeKind.Utc"/>).
+    /// </param>
+    public AuditInterceptor(
+        Func<string?> getCurrentUser,
+        Func<DateTime>? getCurrentTime = null,
+        FSEntityFrameworkMetrics? metrics = null,
+        TimeProvider? timeProvider = null)
     {
         _getCurrentUser = getCurrentUser;
-        _getCurrentTime = getCurrentTime ?? (() => DateTime.UtcNow);
+        if (getCurrentTime != null)
+        {
+            _getCurrentTime = getCurrentTime;
+        }
+        else
+        {
+            var clock = timeProvider ?? TimeProvider.System;
+            _getCurrentTime = () => clock.GetUtcNow().UtcDateTime;
+        }
         _metrics = metrics;
     }
 
+    /// <summary>
+    /// Before a synchronous save, sets the audit properties of added, modified and soft-deleted entities with the
+    /// current user and the clock's UTC time.
+    /// </summary>
+    /// <param name="eventData">The context event data; a <see langword="null"/> context is ignored.</param>
+    /// <param name="result">The interception result passed through unchanged.</param>
+    /// <returns>The result of the base interceptor.</returns>
     public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
     {
         UpdateAuditProperties(eventData.Context);
         return base.SavingChanges(eventData, result);
     }
 
+    /// <summary>
+    /// Before an asynchronous save, sets the audit properties exactly as <see cref="SavingChanges"/> does. The audit
+    /// work is synchronous, so the token is only passed on to the base interceptor.
+    /// </summary>
+    /// <param name="eventData">The context event data; a <see langword="null"/> context is ignored.</param>
+    /// <param name="result">The interception result passed through unchanged.</param>
+    /// <param name="cancellationToken">A token that is forwarded to the base interceptor.</param>
+    /// <returns>The result of the base interceptor.</returns>
     public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
     {
         UpdateAuditProperties(eventData.Context);
@@ -48,26 +79,70 @@ public class AuditInterceptor : SaveChangesInterceptor
     }
 
     /// <summary>
-    /// Updates audit properties on entities in the given DbContext based on their state.
+    /// After a successful save, ends a pending hard delete request (<c>HardDeleteAsync</c>): the next save soft
+    /// deletes again. The request is consumed only here, so a save that fails or is canceled keeps it and a retry
+    /// still hard deletes.
+    /// </summary>
+    public override int SavedChanges(SaveChangesCompletedEventData eventData, int result)
+    {
+        SoftDeleteConversion.EndHardDeleteRequest(eventData.Context);
+        return base.SavedChanges(eventData, result);
+    }
+
+    /// <inheritdoc cref="SavedChanges(SaveChangesCompletedEventData, int)" />
+    public override ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+    {
+        SoftDeleteConversion.EndHardDeleteRequest(eventData.Context);
+        return base.SavedChangesAsync(eventData, result, cancellationToken);
+    }
+
+    /// <summary>
+    /// Updates audit properties on entities in the given DbContext based on their state. Within the library's save
+    /// bridge the time and the user are those of the save's <see cref="SaveStamp"/> (read once), and the entities
+    /// stamped here are recorded there for the second pass after the domain event handlers.
     /// </summary>
     /// <param name="context">The DbContext to process.</param>
     private void UpdateAuditProperties(DbContext? context)
     {
         if (context == null) return;
 
+        var stamp = SaveStamp.Of(context);
         var currentUser = _getCurrentUser?.Invoke();
-        var now = _getCurrentTime!.Invoke();
+        var now = stamp?.Now(_getCurrentTime) ?? _getCurrentTime!.Invoke();
+        if (stamp != null) stamp.AuditUser = currentUser;
 
-        var addedCount = SetCreationAuditProperties(context, now, currentUser);
-        var modifiedCount = SetModificationAuditProperties(context, now, currentUser);
-        var deletedCount = SetSoftDeleteAuditProperties(context, now, currentUser);
+        var addedCount = SetCreationAuditProperties(context, now, currentUser, stamp?.Stamped);
+        var modifiedCount = SetModificationAuditProperties(context, now, currentUser, stamp?.Stamped);
+        var deletedCount = SoftDeleteConversion.Apply(context, now, currentUser, stamp?.SoftDeleteDecided);
+        stamp?.Stamped.UnionWith(stamp.SoftDeleteDecided); // soft-deleted: never stamped as modified afterwards
+        Record(addedCount, modifiedCount, deletedCount);
+    }
 
-        if (_metrics != null)
-        {
-            if (addedCount > 0) _metrics.RecordAuditEntities("added", addedCount);
-            if (modifiedCount > 0) _metrics.RecordAuditEntities("modified", modifiedCount);
-            if (deletedCount > 0) _metrics.RecordAuditEntities("deleted", deletedCount);
-        }
+    /// <summary>
+    /// Asynchronous save, after the domain event handlers (run by the library's save bridge): stamps the entities the
+    /// handlers added or changed and soft-deletes those they removed, with the time and user of the save's first pass.
+    /// Entities the first pass stamped or soft-deleted are left as they are.
+    /// </summary>
+    /// <param name="context">The DbContext to process.</param>
+    /// <param name="stamp">The stamp of the save.</param>
+    internal void StampHandlerChanges(DbContext context, SaveStamp stamp)
+    {
+        var now = stamp.Now(_getCurrentTime);
+        var currentUser = stamp.AuditUser;
+        var addedCount = SetCreationAuditProperties(context, now, currentUser, stamp.Stamped);
+        var modifiedCount = SetModificationAuditProperties(context, now, currentUser, stamp.Stamped);
+        var deletedCount = SoftDeleteConversion.Apply(context, now, currentUser, stamp.SoftDeleteDecided);
+        stamp.Stamped.UnionWith(stamp.SoftDeleteDecided);
+        Record(addedCount, modifiedCount, deletedCount);
+    }
+
+    private void Record(int addedCount, int modifiedCount, int deletedCount)
+    {
+        FSEntityFrameworkTracing.AddSoftDeleteCount(deletedCount);
+        if (_metrics == null) return;
+        if (addedCount > 0) _metrics.RecordAuditEntities("added", addedCount);
+        if (modifiedCount > 0) _metrics.RecordAuditEntities("modified", modifiedCount);
+        if (deletedCount > 0) _metrics.RecordAuditEntities("deleted", deletedCount);
     }
 
     /// <summary>
@@ -76,13 +151,15 @@ public class AuditInterceptor : SaveChangesInterceptor
     /// <param name="context">The DbContext to process.</param>
     /// <param name="now">The current date and time.</param>
     /// <param name="currentUser">The current user identifier.</param>
-    private static int SetCreationAuditProperties(DbContext context, DateTime now, string? currentUser)
+    /// <param name="done">The entities this save already stamped (skipped, then added), or <see langword="null"/>.</param>
+    private static int SetCreationAuditProperties(DbContext context, DateTime now, string? currentUser, HashSet<object>? done)
     {
         var count = 0;
         foreach (var entry in context.ChangeTracker.Entries<ICreationAuditableEntity>().Where(e => e.State == EntityState.Added))
         {
-            SetProperty(entry.Entity, entry.Entity.GetType(), "CreatedAt", now);
-            SetProperty(entry.Entity, entry.Entity.GetType(), "CreatedBy", currentUser);
+            if (done != null && !done.Add(entry.Entity)) continue;
+            entry.Entity.CreatedAt = now;
+            entry.Entity.CreatedBy = currentUser;
             count++;
         }
         return count;
@@ -94,79 +171,18 @@ public class AuditInterceptor : SaveChangesInterceptor
     /// <param name="context">The DbContext to process.</param>
     /// <param name="now">The current date and time.</param>
     /// <param name="currentUser">The current user identifier.</param>
-    private static int SetModificationAuditProperties(DbContext context, DateTime now, string? currentUser)
+    /// <param name="done">The entities this save already stamped (skipped, then added), or <see langword="null"/>.</param>
+    private static int SetModificationAuditProperties(DbContext context, DateTime now, string? currentUser, HashSet<object>? done)
     {
         var count = 0;
         foreach (var entry in context.ChangeTracker.Entries<IModificationAuditableEntity>().Where(e => e.State == EntityState.Modified))
         {
-            SetProperty(entry.Entity, entry.Entity.GetType(), "UpdatedAt", now);
-            SetProperty(entry.Entity, entry.Entity.GetType(), "UpdatedBy", currentUser);
+            if (done != null && !done.Add(entry.Entity)) continue;
+            entry.Entity.UpdatedAt = now;
+            entry.Entity.UpdatedBy = currentUser;
             count++;
         }
         return count;
     }
 
-    /// <summary>
-    /// Sets soft delete audit properties for deleted entities.
-    /// </summary>
-    /// <param name="context">The DbContext to process.</param>
-    /// <param name="now">The current date and time.</param>
-    /// <param name="currentUser">The current user identifier.</param>
-    private static int SetSoftDeleteAuditProperties(DbContext context, DateTime now, string? currentUser)
-    {
-        if (context.IsBypassSoftDeleteEnabled())
-        {
-            context.DisableBypassSoftDelete();
-            return 0;
-        }
-
-        var softDeleteEntries = context.ChangeTracker.Entries<ISoftDelete>()
-            .Where(e => e.State == EntityState.Deleted)
-            .ToList();
-
-        var count = 0;
-        foreach (var entry in softDeleteEntries)
-        {
-            entry.State = EntityState.Unchanged;
-
-            // Sadece gerekli alanları değiştir
-            var entity = entry.Entity;
-            entity.IsDeleted = true;
-            entity.DeletedAt = now;
-            entity.DeletedBy = currentUser;
-            
-            // Sadece bu alanların modified olduğunu belirt
-            entry.Property(e => e.IsDeleted).IsModified = true;
-            entry.Property(e => e.DeletedAt).IsModified = true;
-            entry.Property(e => e.DeletedBy).IsModified = true;
-            
-            // EF7+ support
-            foreach (var complex in entry.ComplexProperties)
-                complex.IsModified = false;
-
-            // Fallback: for EF6/EF7 if ComplexProperties is empty
-            foreach (var reference in entry.References)
-                reference.IsModified = false;
-
-            count++;
-        }
-        return count;
-    }
-
-    /// <summary>
-    /// Sets audit properties on entity
-    /// </summary>
-    /// <param name="entity">The entity</param>
-    /// <param name="entityType">The entity type</param>
-    /// <param name="propertyName">The property name</param>
-    /// <param name="value">The value</param>
-    private static void SetProperty(object entity, Type entityType, string propertyName, object? value)
-    {
-        var cacheKey = (entityType, propertyName);
-        var property = PropertyCache.GetOrAdd(cacheKey, static key => key.EntityType.GetProperty(key.PropertyName));
-        if (property != null && property.CanWrite)
-        {
-            property.SetValue(entity, value);
-        }
-    }
 }

@@ -1,5 +1,13 @@
 namespace FS.EntityFramework.Library.Abstractions;
 
+/// <summary>
+/// Looks up the registered <see cref="IIdGenerator{TKey}"/> for a key type, either at compile time
+/// (<see cref="GetGenerator{TKey}"/>) or when only a <see cref="Type"/> is known (<see cref="GetGeneratorForType"/>).
+/// </summary>
+/// <remarks>
+/// Generators are registered by <c>WithGuidV7()</c>, <c>WithUlid()</c> and <c>WithGenerator</c>. A lookup never
+/// creates a generator: it returns <see langword="null"/> when none is registered for the key type.
+/// </remarks>
 public interface IIdGeneratorFactory
 {
     /// <summary>

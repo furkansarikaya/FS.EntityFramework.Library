@@ -328,3 +328,96 @@ ASALocalRun/
 
 # MFractors (Xamarin productivity tool) working folder 
 .mfractor/
+
+# ========================= NuGet Package Development Additions =========================
+
+# NuGet symbol packages - debug symbol packages, regenerated each build
+# (*.nupkg is already ignored in the NuGet Packages section above)
+*.snupkg
+*.symbols.nupkg
+
+# NuGet package restore lock files - these can cause conflicts across different machines
+packages.lock.json
+
+# Local NuGet feed directories - when testing packages locally
+LocalNuGetFeed/
+TestFeed/
+local-packages/
+
+# NuGet API keys and secrets - CRITICAL: these contain sensitive authentication info
+# nuget.config itself is not ignored: a repository may need one (package sources, source mapping)
+nuget-local.config
+*.nuget.config
+apikeys.txt
+nuget-api-key.txt
+
+# Package validation and analysis reports - temporary analysis outputs
+PackageValidation/
+package-analysis/
+*.sarif
+
+# User-specific build settings
+Directory.Build.props.user
+Directory.Build.targets.user
+
+# Package testing directories - where you test your package before publishing
+PackageTest/
+TestConsoleApp/
+SampleUsage/
+
+# Strong naming key files - these contain cryptographic keys and should be kept secure
+# (*.pfx is already ignored in the Others section above)
+*.snk
+
+# Package documentation generation temporary files
+docs/_site/
+docs/api/
+DocFX/
+_site/
+
+# Benchmarking and performance test results
+# (BenchmarkDotNet.Artifacts/ is already ignored above)
+benchmark-results/
+perf-results/
+
+# Code coverage output (tests/coverage_report.py reads it; CI uploads it as an artifact)
+coverage-reports/
+coverage-report/
+TestResults/
+*.cobertura.xml
+coverage*.xml
+
+# IDE specific files for package development
+.vscode/settings.json
+.vscode/launch.json
+
+# Temporary package extraction directories - when analyzing package contents
+temp-package-extract/
+package-contents/
+
+# Release notes and changelog drafts - work-in-progress documentation
+RELEASE-NOTES-DRAFT.md
+CHANGELOG-DRAFT.md
+
+# Claude Code local state (settings, agent worktrees)
+.claude/
+
+# Editor swap files and merge leftovers
+# (*~ and __pycache__/ *.pyc are already ignored above)
+*.swp
+*.orig
+*.rej
+
+# Local secrets
+.env
+.env.*
+
+# Operating system files
+.DS_Store
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Local scratch output of audit and proof runs
+.temp_files/

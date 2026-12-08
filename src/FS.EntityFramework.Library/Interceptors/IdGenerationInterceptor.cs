@@ -1,16 +1,18 @@
-using System.Collections.Concurrent;
-using System.Reflection;
+using System.Runtime.CompilerServices;
 using FS.EntityFramework.Library.Abstractions;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
+using FS.EntityFramework.Library.ValueGeneration;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace FS.EntityFramework.Library.Interceptors;
 
 /// <summary>
 /// Interceptor that automatically generates IDs for new entities using registered generators.
-/// This is where the automatic ID generation magic happens.
+/// Generates IDs before saving added entities.
 /// </summary>
 public class IdGenerationInterceptor : SaveChangesInterceptor
 {
@@ -18,14 +20,13 @@ public class IdGenerationInterceptor : SaveChangesInterceptor
     private readonly FSEntityFrameworkMetrics? _metrics;
 
     /// <summary>
-    /// Cache for BaseEntity type hierarchy lookups
+    /// Per entity type of a model: its <c>BaseEntity&lt;TKey&gt;</c> key type and mapped <c>Id</c> property, or
+    /// <see langword="null"/>. Keyed by the model's entity type, so models (and their CLR types) stay collectable.
     /// </summary>
-    private static readonly ConcurrentDictionary<Type, Type?> BaseEntityTypeCache = new();
+    private static readonly ConditionalWeakTable<IEntityType, IdMetadata> IdMetadataCache = new();
 
-    /// <summary>
-    /// Cache for Id PropertyInfo lookups
-    /// </summary>
-    private static readonly ConcurrentDictionary<Type, PropertyInfo?> IdPropertyCache = new();
+    /// <summary>The key type and <c>Id</c> property of one entity type; <see cref="IdProperty"/> is null when none.</summary>
+    private sealed record IdMetadata(Type? KeyType, IProperty? IdProperty);
 
     /// <summary>
     /// Initializes the interceptor with the ID generator factory
@@ -60,8 +61,7 @@ public class IdGenerationInterceptor : SaveChangesInterceptor
     }
 
     /// <summary>
-    /// The core logic that examines new entities and generates IDs where appropriate.
-    /// This method demonstrates the power of our modular architecture.
+    /// Generates IDs for added entities that have no key value.
     /// </summary>
     /// <param name="context">The DbContext being saved</param>
     private void GenerateIds(DbContext? context)
@@ -74,21 +74,16 @@ public class IdGenerationInterceptor : SaveChangesInterceptor
 
         foreach (var entry in addedEntries)
         {
-            var entity = entry.Entity;
-            var entityType = entity.GetType();
+            var metadata = IdMetadataCache.GetValue(entry.Metadata, static entityType =>
+                GetBaseEntityType(entityType.ClrType)?.GetGenericArguments()[0] is { } key
+                    ? new IdMetadata(key, entityType.FindProperty(nameof(BaseEntity<int>.Id)))
+                    : new IdMetadata(null, null));
+            if (metadata is not { KeyType: { } keyType, IdProperty: { } idProperty })
+                continue;
 
-            var baseEntityType = BaseEntityTypeCache.GetOrAdd(entityType, static t => GetBaseEntityType(t));
-            if (baseEntityType == null) continue;
-
-            var keyType = baseEntityType.GetGenericArguments()[0];
-            var idProperty = IdPropertyCache.GetOrAdd(entityType, static t => t.GetProperty("Id"));
-
-            if (idProperty == null) continue;
-
-            var currentValue = idProperty.GetValue(entity);
-
-            // FIXED: Improved default value detection for nullable types
-            if (!IsDefaultValue(currentValue, keyType)) continue;
+            var property = entry.Property(idProperty);
+            if (!HasNoValue(property))
+                continue;
 
             var generator = _idGeneratorFactory.GetGeneratorForType(keyType);
             if (generator == null) continue;
@@ -97,11 +92,24 @@ public class IdGenerationInterceptor : SaveChangesInterceptor
 
             if (newId != null)
             {
-                idProperty.SetValue(entity, newId);
-                _metrics?.RecordIdGeneration(keyType.Name);
+                property.CurrentValue = newId;
+                _metrics?.RecordIdGeneration(FSEntityFrameworkTracing.TypeName(keyType));
             }
         }
     }
+
+    /// <summary>
+    /// Whether the <c>Id</c> property still needs a value: <see langword="null"/>, an empty string or its sentinel
+    /// (the CLR default unless configured). <see cref="EntityEntry.IsKeySet"/> is not used: it counts a default value
+    /// of a key that is not store-generated (<c>ValueGeneratedNever</c>) as set. A temporary value is never replaced:
+    /// it marks a store-generated key (identity, sequence; EF Core's temporary value generator), whose value comes from
+    /// the database, the same rule as <see cref="IdGenerationConvention"/> (which never marks integer keys). The
+    /// library's own value generator does not produce temporary values.
+    /// </summary>
+    private static bool HasNoValue(PropertyEntry property) =>
+        !property.IsTemporary
+        && (property.CurrentValue is null or ""
+            || Equals(property.CurrentValue, property.Metadata.Sentinel));
 
     /// <summary>
     /// Finds the BaseEntity type in the inheritance hierarchy.
@@ -109,7 +117,7 @@ public class IdGenerationInterceptor : SaveChangesInterceptor
     /// </summary>
     /// <param name="type">The entity type to examine</param>
     /// <returns>The BaseEntity type or null if not found</returns>
-    private static Type? GetBaseEntityType(Type type)
+    internal static Type? GetBaseEntityType(Type type)
     {
         var current = type;
         while (current != null)
@@ -123,47 +131,4 @@ public class IdGenerationInterceptor : SaveChangesInterceptor
         return null;
     }
 
-    /// <summary>
-    /// FIXED: Enhanced default value detection that properly handles nullable types
-    /// This determines whether we should generate a new ID.
-    /// </summary>
-    /// <param name="value">The current value</param>
-    /// <param name="type">The type of the value</param>
-    /// <returns>True if the value is the default for its type</returns>
-    private static bool IsDefaultValue(object? value, Type type)
-    {
-        // Handle null values first
-        if (value == null)
-        {
-            // For reference types and nullable value types, null is indeed default
-            return !type.IsValueType || Nullable.GetUnderlyingType(type) != null;
-        }
-
-        // CRITICAL FIX: Handle nullable value types properly
-        var underlyingType = Nullable.GetUnderlyingType(type) ?? type;
-
-        // Fast path for common types (avoids boxing via Activator.CreateInstance)
-        if (underlyingType == typeof(int)) return (int)value == 0;
-        if (underlyingType == typeof(long)) return (long)value == 0L;
-        if (underlyingType == typeof(Guid)) return (Guid)value == Guid.Empty;
-        if (underlyingType == typeof(string)) return value is null or "";
-
-        // Fallback for other types
-        var defaultValue = GetDefaultValue(underlyingType);
-        return Equals(value, defaultValue);
-    }
-
-    /// <summary>
-    /// Helper method to get the actual default value for a type
-    /// This handles both value types and reference types correctly
-    /// </summary>
-    /// <param name="type">The type to get default value for</param>
-    /// <returns>The default value for the type</returns>
-    private static object? GetDefaultValue(Type type)
-    {
-        // For reference types, default is null
-        return !type.IsValueType ? null :
-            // For value types, use Activator.CreateInstance to get default
-            Activator.CreateInstance(type);
-    }
 }

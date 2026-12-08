@@ -1,6 +1,10 @@
+using System.Diagnostics.CodeAnalysis;
+using FS.EntityFramework.Library.Common;
+using FS.EntityFramework.Library.Audit;
 using FS.EntityFramework.Library.Diagnostics;
 using FS.EntityFramework.Library.Interceptors;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace FS.EntityFramework.Library.FluentConfiguration;
 
@@ -23,23 +27,28 @@ internal class AuditConfigurationBuilder : IAuditConfigurationBuilder
     /// </summary>
     public IFSEntityFrameworkBuilder Builder { get; }
 
-    /// <summary>
-    /// Configures the user provider using a delegate function
-    /// </summary>
-    /// <param name="getCurrentUser">Function to get the current user identifier</param>
-    /// <param name="getCurrentTime">Optional function to get the current time (defaults to UTC now)</param>
-    /// <returns>The parent builder for method chaining</returns>
+    /// <inheritdoc />
+    public IFSEntityFrameworkBuilder UsingUserProvider(Func<IServiceProvider, string?> getCurrentUser)
+    {
+        ArgumentNullException.ThrowIfNull(getCurrentUser);
+
+        RegisterUser(provider => new DelegateAuditUserAccessor(() => getCurrentUser(provider)));
+        Builder.Services.AddScoped<AuditInterceptor>(provider => CreateInterceptor(provider, null));
+
+        return Builder;
+    }
+
+    /// <inheritdoc />
+    [Obsolete(TimeProviderDefaults.AuditTimeFunctionObsoleteMessage)]
     public IFSEntityFrameworkBuilder UsingUserProvider(
         Func<IServiceProvider, string?> getCurrentUser,
         Func<IServiceProvider, DateTime>? getCurrentTime = null)
     {
+        ArgumentNullException.ThrowIfNull(getCurrentUser);
+
+        RegisterUser(provider => new DelegateAuditUserAccessor(() => getCurrentUser(provider)));
         Builder.Services.AddScoped<AuditInterceptor>(provider =>
-        {
-            var userProvider = () => getCurrentUser(provider);
-            Func<DateTime>? timeProvider = getCurrentTime != null ? () => getCurrentTime(provider) : null;
-            var metrics = provider.GetService<FSEntityFrameworkMetrics>();
-            return new AuditInterceptor(userProvider, timeProvider, metrics);
-        });
+            CreateInterceptor(provider, getCurrentTime != null ? () => getCurrentTime(provider) : null));
 
         return Builder;
     }
@@ -52,32 +61,12 @@ internal class AuditConfigurationBuilder : IAuditConfigurationBuilder
     public IFSEntityFrameworkBuilder UsingUserContext<TUserContext>()
         where TUserContext : class, IUserContext
     {
-        Builder.Services.AddScoped<AuditInterceptor>(provider =>
+        RegisterUser(provider =>
         {
             var userContext = provider.GetRequiredService<TUserContext>();
-            var metrics = provider.GetService<FSEntityFrameworkMetrics>();
-            return new AuditInterceptor(() => userContext.CurrentUser, metrics: metrics);
+            return new DelegateAuditUserAccessor(() => userContext.CurrentUser);
         });
-
-        return Builder;
-    }
-
-    /// <summary>
-    /// Configures the user provider using HttpContext for web applications
-    /// </summary>
-    /// <param name="claimType">The claim type to extract user ID from</param>
-    /// <returns>The parent builder for method chaining</returns>
-    public IFSEntityFrameworkBuilder UsingHttpContext(string claimType = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier")
-    {
-        Builder.Services.AddHttpContextAccessor();
-
-        Builder.Services.AddScoped<AuditInterceptor>(provider =>
-        {
-            var httpContextAccessor = provider.GetRequiredService<Microsoft.AspNetCore.Http.IHttpContextAccessor>();
-            var metrics = provider.GetService<FSEntityFrameworkMetrics>();
-            return new AuditInterceptor(() =>
-                httpContextAccessor.HttpContext?.User?.FindFirst(claimType)?.Value, metrics: metrics);
-        });
+        Builder.Services.AddScoped<AuditInterceptor>(provider => CreateInterceptor(provider, null));
 
         return Builder;
     }
@@ -89,12 +78,60 @@ internal class AuditConfigurationBuilder : IAuditConfigurationBuilder
     /// <returns>The parent builder for method chaining</returns>
     public IFSEntityFrameworkBuilder UsingStaticUser(string userId)
     {
-        Builder.Services.AddScoped<AuditInterceptor>(provider =>
-        {
-            var metrics = provider.GetService<FSEntityFrameworkMetrics>();
-            return new AuditInterceptor(() => userId, metrics: metrics);
-        });
+        RegisterUser(_ => new DelegateAuditUserAccessor(() => userId));
+        Builder.Services.AddScoped<AuditInterceptor>(provider => CreateInterceptor(provider, null));
 
         return Builder;
     }
+
+    /// <summary>
+    /// Replaces the user source of an earlier <c>Using…()</c> call (the last call wins) and exposes it as
+    /// <see cref="IAuditUserAccessor"/> unless the application registered its own, which always wins (registered before:
+    /// the forwarding registration is not added; registered after: it is the last registration).
+    /// </summary>
+    private void RegisterUser(Func<IServiceProvider, DelegateAuditUserAccessor> factory)
+    {
+        Builder.Services.RemoveAll<DelegateAuditUserAccessor>();
+        Builder.Services.AddScoped(factory);
+        Builder.Services.TryAddScoped<IAuditUserAccessor>(ForwardToLibraryUser);
+    }
+
+    private static readonly Func<IServiceProvider, IAuditUserAccessor> ForwardToLibraryUser =
+        static provider => provider.GetRequiredService<DelegateAuditUserAccessor>();
+
+    /// <summary>
+    /// The audit interceptor of the scope; the user is read through the scope's <see cref="IAuditUserAccessor"/>
+    /// (the one a <c>Using…()</c> method registered, or the application's own registration), or is
+    /// <see langword="null"/> when there is none (<c>WithChangeHistory()</c> without a user source).
+    /// </summary>
+    private static AuditInterceptor CreateInterceptor(IServiceProvider provider, Func<DateTime>? timeFunction)
+    {
+        var user = provider.GetService<IAuditUserAccessor>();
+        return new AuditInterceptor(
+            () => user?.CurrentUser,
+            timeFunction,
+            provider.GetService<FSEntityFrameworkMetrics>(),
+            provider.GetService<TimeProvider>());
+    }
+
+    /// <inheritdoc />
+    [RequiresUnreferencedCode("Change history serializes entity values with System.Text.Json reflection.")]
+    [RequiresDynamicCode("Change history serializes entity values with System.Text.Json reflection.")]
+    public IAuditConfigurationBuilder WithChangeHistory(Action<AuditTrailOptions>? configure = null)
+    {
+        var options = new AuditTrailOptions();
+        configure?.Invoke(options);
+        Builder.Services.RemoveAll<AuditTrailOptions>();
+        Builder.Services.AddSingleton(options);
+        Builder.Services.TryAddScoped<AuditTrailInterceptor>();
+        // Change history alone (no Using…() call) still needs the audit interceptor: soft delete conversion and the
+        // deferred cascade timing depend on it. A later Using…() registration replaces it (last registration wins).
+        Builder.Services.TryAddScoped<AuditInterceptor>(provider => CreateInterceptor(provider, null));
+        return this;
+    }
+}
+
+internal sealed class DelegateAuditUserAccessor(Func<string?> getCurrentUser) : IAuditUserAccessor
+{
+    public string? CurrentUser => getCurrentUser();
 }

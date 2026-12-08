@@ -7,43 +7,6 @@ namespace FS.EntityFramework.Library.Paging;
 public class Paginate<T> : IPaginate<T>
 {
     /// <summary>
-    /// Initializes a new instance of the Paginate class with source data
-    /// </summary>
-    /// <param name="source">The source enumerable</param>
-    /// <param name="index">The page index</param>
-    /// <param name="size">The page size</param>
-    /// <param name="from">The starting index</param>
-    internal Paginate(IEnumerable<T> source, int index, int size, int from)
-    {
-        var enumerable = source as T[] ?? source.ToArray();
-
-        if (from > index)
-            throw new ArgumentException($"indexFrom: {from} > pageIndex: {index}, must indexFrom <= pageIndex");
-
-        if (source is IQueryable<T> querable)
-        {
-            Index = index;
-            Size = size;
-            From = from;
-            Count = querable.Count();
-            Pages = (int)Math.Ceiling(Count / (double)Size);
-
-            Items = querable.Skip((Index - From) * Size).Take(Size).ToList();
-        }
-        else
-        {
-            Index = index;
-            Size = size;
-            From = from;
-
-            Count = enumerable.Count();
-            Pages = (int)Math.Ceiling(Count / (double)Size);
-
-            Items = enumerable.Skip((Index - From) * Size).Take(Size).ToList();
-        }
-    }
-
-    /// <summary>
     /// Initializes a new empty instance of the Paginate class
     /// </summary>
     internal Paginate()
@@ -51,52 +14,33 @@ public class Paginate<T> : IPaginate<T>
         Items = new T[0];
     }
 
+    /// <summary>The index of the first page (0 or 1). <c>ToPaginate</c> and the repositories use 0 by default.</summary>
     public int From { get; set; }
+
+    /// <summary>The index of the current page, counted from <see cref="From"/>.</summary>
     public int Index { get; set; }
+
+    /// <summary>The requested number of items per page; the last page can hold fewer.</summary>
     public int Size { get; set; }
+
+    /// <summary>The total number of items across all pages.</summary>
     public int Count { get; set; }
+
+    /// <summary>The total number of pages: <see cref="Count"/> divided by <see cref="Size"/>, rounded up.</summary>
     public int Pages { get; set; }
+
+    /// <summary>The items of the current page. Empty for a result created by <see cref="Paginate.Empty{T}"/>.</summary>
     public IList<T> Items { get; set; }
+
+    /// <summary><see langword="true"/> when the current page is after the first page (<c>Index - From &gt; 0</c>).</summary>
     public bool HasPrevious => Index - From > 0;
+
+    /// <summary><see langword="true"/> when pages remain after the current one (<c>Index - From + 1 &lt; Pages</c>).</summary>
     public bool HasNext => Index - From + 1 < Pages;
 }
 
 internal class Paginate<TSource, TResult> : IPaginate<TResult>
 {
-    public Paginate(IEnumerable<TSource> source, Func<IEnumerable<TSource>, IEnumerable<TResult>> converter,
-                    int index, int size, int from)
-    {
-        var enumerable = source as TSource[] ?? source.ToArray();
-
-        if (from > index) throw new ArgumentException($"From: {from} > Index: {index}, must From <= Index");
-
-        if (source is IQueryable<TSource> queryable)
-        {
-            Index = index;
-            Size = size;
-            From = from;
-            Count = queryable.Count();
-            Pages = (int)Math.Ceiling(Count / (double)Size);
-
-            var items = queryable.Skip((Index - From) * Size).Take(Size).ToArray();
-
-            Items = new List<TResult>(converter(items));
-        }
-        else
-        {
-            Index = index;
-            Size = size;
-            From = from;
-            Count = enumerable.Count();
-            Pages = (int)Math.Ceiling(Count / (double)Size);
-
-            var items = enumerable.Skip((Index - From) * Size).Take(Size).ToArray();
-
-            Items = new List<TResult>(converter(items));
-        }
-    }
-
-
     public Paginate(IPaginate<TSource> source, Func<IEnumerable<TSource>, IEnumerable<TResult>> converter)
     {
         Index = source.Index;

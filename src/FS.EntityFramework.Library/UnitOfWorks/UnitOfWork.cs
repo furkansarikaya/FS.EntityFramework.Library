@@ -1,12 +1,18 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using FS.EntityFramework.Library.Common;
 using FS.EntityFramework.Library.Diagnostics;
+using FS.EntityFramework.Library.FluentConfiguration;
 using FS.EntityFramework.Library.Interfaces;
 using FS.EntityFramework.Library.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace FS.EntityFramework.Library.UnitOfWorks;
 
@@ -16,25 +22,48 @@ namespace FS.EntityFramework.Library.UnitOfWorks;
 /// </summary>
 /// <param name="context">The Entity Framework context</param>
 /// <param name="serviceProvider">The service provider for dependency injection</param>
-public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
-    : IUnitOfWork
+/// <param name="logger">
+/// Logger for errors that cleanup swallows (rollback or repository disposal failing during dispose). When null, the
+/// <see cref="ILogger{TCategoryName}"/> registered in <paramref name="serviceProvider"/> is used, or nothing is logged.
+/// </param>
+public class UnitOfWork(DbContext context, IServiceProvider serviceProvider, ILogger<UnitOfWork>? logger = null)
+    : IUnitOfWork, IAsyncDisposable
 {
+    /// <summary>
+    /// Logger for errors swallowed during cleanup (the given logger, the registered one, or a no-op logger).
+    /// </summary>
+    private readonly ILogger _logger =
+        logger ?? serviceProvider.GetService<ILogger<UnitOfWork>>() ?? NullLogger<UnitOfWork>.Instance;
+
     /// <summary>
     /// Optional metrics instance (null when metrics are not enabled)
     /// </summary>
     private readonly FSEntityFrameworkMetrics? _metrics = serviceProvider.GetService<FSEntityFrameworkMetrics>();
 
     /// <summary>
+    /// Clock for cache bookkeeping and for repositories created by this unit of work
+    /// (the registered <see cref="TimeProvider"/>, or <see cref="TimeProvider.System"/>).
+    /// </summary>
+    private readonly TimeProvider _timeProvider = serviceProvider.GetTimeProviderOrSystem();
+    private readonly bool _tracingEnabled = serviceProvider.GetService<TracingEnabled>() != null;
+
+    /// <summary>
+    /// The context this unit of work works on: domain repositories take theirs from here, so a repository and its unit
+    /// of work can never be bound to different contexts.
+    /// </summary>
+    internal DbContext Context => context;
+
+    /// <summary>
     /// Thread-safe repository cache with proper lifecycle management.
     /// Uses weak references to prevent memory leaks and supports safe disposal.
     /// </summary>
-    private readonly ConcurrentDictionary<string, RepositoryCacheEntry> _repositoryCache = new();
+    private readonly ConcurrentDictionary<RepositoryCacheKey, RepositoryCacheEntry> _repositoryCache = new();
 
     /// <summary>
     /// Lock object for thread-safe repository creation when cache misses occur.
     /// Prevents multiple threads from creating the same repository simultaneously.
     /// </summary>
-    private readonly object _repositoryCreationLock = new();
+    private readonly Lock _repositoryCreationLock = new();
 
     /// <summary>
     /// The current database transaction (if any)
@@ -57,9 +86,9 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     /// <returns>The repository instance</returns>
     /// <exception cref="InvalidOperationException">Thrown when repository cannot be resolved or is not registered</exception>
     /// <exception cref="ObjectDisposedException">Thrown when UnitOfWork has been disposed</exception>
-    public TRepository GetRepository<TRepository>() where TRepository : class
+    public TRepository GetRepository<[DynamicallyAccessedMembers(TrimAnnotations.Service)] TRepository>() where TRepository : class
     {
-        // Defensive programming: ensure UnitOfWork is not disposed
+        // Ensure the unit of work is not disposed.
         ThrowIfDisposed();
 
         var repositoryType = typeof(TRepository);
@@ -93,11 +122,11 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     /// <typeparam name="TEntity">The entity type</typeparam>
     /// <typeparam name="TKey">The entity's primary key type</typeparam>
     /// <returns>A repository instance for the entity</returns>
-    public IRepository<TEntity, TKey> GetRepository<TEntity, TKey>()
+    public IRepository<TEntity, TKey> GetRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity, TKey>()
         where TEntity : BaseEntity<TKey>
         where TKey : IEquatable<TKey>
     {
-        // Defensive programming: check if object is disposed
+        // Check whether the unit of work is disposed.
         ThrowIfDisposed();
 
         // Create a robust cache key that prevents collisions
@@ -131,7 +160,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     /// <typeparam name="TEntity">The entity type</typeparam>
     /// <typeparam name="TKey">The entity's primary key type</typeparam>
     /// <returns>A repository instance for the entity</returns>
-    public IRepository<TEntity, TKey> Repository<TEntity, TKey>()
+    public IRepository<TEntity, TKey> Repository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity, TKey>()
         where TEntity : BaseEntity<TKey>
         where TKey : IEquatable<TKey>
     {
@@ -139,25 +168,6 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
         return GetRepository<TEntity, TKey>();
     }
 
-    /// <summary>
-    /// Creates a unique cache key for repository instances that prevents type collisions
-    /// This method ensures that entities with the same key type get different repository instances
-    /// </summary>
-    /// <typeparam name="TEntity">The entity type</typeparam>
-    /// <typeparam name="TKey">The entity's primary key type</typeparam>
-    /// <returns>A unique cache key string</returns>
-    private static string CreateRepositoryCacheKey<TEntity, TKey>()
-        where TEntity : BaseEntity<TKey>
-        where TKey : IEquatable<TKey>
-    {
-        var entityType = typeof(TEntity);
-        var keyType = typeof(TKey);
-
-        // Create composite key format: "IRepository<EntityFullName,KeyFullName>"
-        // Example: "IRepository<MyApp.Entities.Product,System.Int32>"
-        // This ensures Product<int> and Category<int> get different cache keys
-        return $"IRepository<{entityType.FullName},{keyType.FullName}>";
-    }
 
     // ===== PERSISTENCE OPERATIONS =====
 
@@ -165,20 +175,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     /// Saves all pending changes across all repositories to the database
     /// </summary>
     /// <returns>The number of state entries written to the database</returns>
-    public async Task<int> SaveChangesAsync()
-    {
-        try
-        {
-            var result = await context.SaveChangesAsync();
-            _metrics?.RecordSaveChanges(true);
-            return result;
-        }
-        catch
-        {
-            _metrics?.RecordSaveChanges(false);
-            throw;
-        }
-    }
+    public Task<int> SaveChangesAsync() => SaveChangesAsync(CancellationToken.None);
 
     /// <summary>
     /// Saves all pending changes across all repositories to the database
@@ -187,55 +184,96 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     /// <returns>The number of state entries written to the database</returns>
     public async Task<int> SaveChangesAsync(CancellationToken cancellationToken)
     {
+        using var activity = FSEntityFrameworkTracing.StartActivity(_tracingEnabled, "fs.efcore.unit_of_work.save_changes");
         try
         {
             var result = await context.SaveChangesAsync(cancellationToken);
             _metrics?.RecordSaveChanges(true);
             return result;
         }
-        catch
+        catch (Exception exception)
         {
-            _metrics?.RecordSaveChanges(false);
+            activity?.SetError(exception);
+            _metrics?.RecordSaveChanges(false, FSEntityFrameworkTracing.ErrorType(exception));
             throw;
         }
     }
 
     // ===== TRANSACTION MANAGEMENT =====
     /// <summary>
-    /// Begin database transaction.
-    /// Bu method explicit transaction control sağlıyor.
+    /// Begins a database transaction.
     /// </summary>
-    public async Task<IDbContextTransaction> BeginTransactionAsync()
-    {
-        if (_currentTransaction != null)
-        {
-            throw new InvalidOperationException("A transaction is already in progress");
-        }
+    /// <returns>The database transaction.</returns>
+    public Task<IDbContextTransaction> BeginTransactionAsync() => BeginTransactionAsync(CancellationToken.None);
 
-        _currentTransaction = await context.Database.BeginTransactionAsync();
-        _metrics?.RecordTransaction("begin");
-        return _currentTransaction;
+    /// <summary>
+    /// Begins a database transaction; <paramref name="cancellationToken"/> is passed to EF Core.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The database transaction.</returns>
+    public async Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken cancellationToken)
+    {
+        using var activity = StartTransactionActivity("begin");
+        try
+        {
+            if (_currentTransaction != null)
+                throw new InvalidOperationException("A transaction is already in progress");
+
+            // Events held for a transaction that ended without a dispatch must not run on this one's commit
+            Events.PostSaveDomainEvents.DiscardStale(context);
+            _currentTransaction = await context.Database.BeginTransactionAsync(cancellationToken);
+            _metrics?.RecordTransaction("begin");
+            return _currentTransaction;
+        }
+        catch (Exception exception)
+        {
+            activity?.SetError(exception);
+            throw;
+        }
     }
 
     /// <summary>
-    /// Commit current transaction.
+    /// Saves the pending changes and commits the current transaction.
     /// </summary>
-    public async Task CommitTransactionAsync()
+    public Task CommitTransactionAsync() => CommitTransactionAsync(CancellationToken.None);
+
+    /// <summary>
+    /// Saves the pending changes and commits the current transaction; <paramref name="cancellationToken"/> is passed
+    /// to the save and the commit. When either fails (also when it is canceled) the transaction is rolled back
+    /// without the token, so the rollback itself is not canceled, and ended; the original exception is rethrown even
+    /// when the rollback fails too (that failure is logged).
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public async Task CommitTransactionAsync(CancellationToken cancellationToken)
     {
+        using var activity = StartTransactionActivity("commit");
         if (_currentTransaction == null)
         {
-            throw new InvalidOperationException("No transaction in progress");
+            var exception = new InvalidOperationException("No transaction in progress");
+            activity?.SetError(exception);
+            throw exception;
         }
 
+        var committed = new Events.PostSaveDomainEvents.TransactionKey(_currentTransaction.TransactionId, null);
         try
         {
-            await SaveChangesAsync();
-            await _currentTransaction.CommitAsync();
+            await SaveChangesAsync(cancellationToken);
+            await _currentTransaction.CommitAsync(cancellationToken);
             _metrics?.RecordTransaction("commit");
         }
-        catch
+        catch (Exception commitError)
         {
-            await RollbackTransactionAsync();
+            activity?.SetError(commitError);
+            try
+            {
+                await RollbackTransactionAsync(CancellationToken.None);
+            }
+            catch (Exception rollbackError)
+            {
+                // A failing rollback (broken connection) must not hide why the commit failed
+                _logger.LogError(rollbackError, "Error rolling back the UnitOfWork transaction after a failed commit ({CommitError})",
+                    commitError.GetType().Name);
+            }
             throw;
         }
         finally
@@ -246,45 +284,131 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
                 _currentTransaction = null;
             }
         }
+
+        // Committed: the post-save domain event handlers of the saves in this transaction (only) can run now
+        await Events.PostSaveDomainEvents.DispatchAsync(context, committed, cancellationToken);
     }
 
     /// <summary>
-    /// Rollback current transaction.
+    /// Rolls back the current transaction.
     /// </summary>
-    public async Task RollbackTransactionAsync()
+    public Task RollbackTransactionAsync() => RollbackTransactionAsync(CancellationToken.None);
+
+    /// <summary>
+    /// Rolls back the current transaction; <paramref name="cancellationToken"/> is passed to EF Core. The transaction
+    /// is ended (disposed) even when the rollback fails or is canceled.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public async Task RollbackTransactionAsync(CancellationToken cancellationToken)
     {
+        using var activity = StartTransactionActivity("rollback");
         if (_currentTransaction == null)
         {
-            throw new InvalidOperationException("No transaction in progress");
+            var exception = new InvalidOperationException("No transaction in progress");
+            activity?.SetError(exception);
+            throw exception;
         }
 
+        var rolledBack = new Events.PostSaveDomainEvents.TransactionKey(_currentTransaction.TransactionId, null);
         try
         {
-            await _currentTransaction.RollbackAsync();
+            await _currentTransaction.RollbackAsync(cancellationToken);
             _metrics?.RecordTransaction("rollback");
+        }
+        catch (Exception exception)
+        {
+            activity?.SetError(exception);
+            throw;
         }
         finally
         {
             await _currentTransaction.DisposeAsync();
             _currentTransaction = null;
+            // Rolled back (or abandoned): the saves in this transaction never happened for post-save handlers
+            Events.PostSaveDomainEvents.Take(context, rolledBack);
         }
+    }
+
+    private Activity? StartTransactionActivity(string operation)
+    {
+        var activity = FSEntityFrameworkTracing.StartActivity(_tracingEnabled, "fs.efcore.unit_of_work.transaction." + operation);
+        activity?.SetTag(FSEntityFrameworkMetrics.TransactionOperationTag, operation);
+        return activity;
     }
 
     /// <summary>
     /// Execute operation in transaction.
     /// </summary>
-    public async Task<TKey> ExecuteInTransactionAsync<TKey>(Func<Task<TKey>> operation) where TKey : IEquatable<TKey>
+    [Obsolete("Use ExecuteInTransactionAsync(Func<CancellationToken, Task<TResult>>, CancellationToken): it passes a cancellation token and does not constrain the result type.")]
+    public Task<TKey> ExecuteInTransactionAsync<TKey>(Func<Task<TKey>> operation) where TKey : IEquatable<TKey>
     {
-        await BeginTransactionAsync();
+        ArgumentNullException.ThrowIfNull(operation);
+        return ExecuteInTransactionAsync(_ => operation(), CancellationToken.None);
+    }
+
+    /// <inheritdoc />
+    public async Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        await ExecuteInTransactionAsync(async token =>
+        {
+            await operation(token);
+            return true;
+        }, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Runs through the context's execution strategy (<c>Database.CreateExecutionStrategy()</c>), so it also works with a
+    /// retrying strategy (for example <c>EnableRetryOnFailure()</c>), which refuses transactions begun outside it. On a
+    /// transient failure such a strategy rolls back and runs the whole operation again, in a new transaction. Before a
+    /// repeated attempt the change tracker is cleared (<c>ChangeTracker.Clear()</c>): what the failed attempt saved was
+    /// rolled back in the database but would still be tracked as saved. So the operation must be repeatable: load or
+    /// create the entities it changes inside it, and do not rely on entities tracked before the call (they are Detached
+    /// after a retry). Unsaved changes made before the call would be lost by that clear, so with a retrying strategy the
+    /// call throws <see cref="InvalidOperationException"/> before anything runs when the context has pending changes.
+    /// When the connection fails while committing, the strategy cannot know whether the commit succeeded and runs the
+    /// operation again: it must be idempotent. Post-save domain events held for the failed transaction are discarded.
+    /// With the default (non-retrying) strategy the operation runs once, nothing is cleared and pending changes made
+    /// before the call are saved by the commit.
+    /// </remarks>
+    public async Task<TResult> ExecuteInTransactionAsync<TResult>(Func<CancellationToken, Task<TResult>> operation, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        var strategy = context.Database.CreateExecutionStrategy();
+        // A retry clears the tracker: unsaved changes made before the call would vanish while the call reports success
+        if (strategy.RetriesOnFailure && context.ChangeTracker.HasChanges())
+            throw new InvalidOperationException(
+                "The context has pending changes: save or discard pending changes before ExecuteInTransactionAsync with a " +
+                "retrying execution strategy (a retry clears the change tracker, so they would be lost).");
+        var attempt = 0;
+        return await strategy.ExecuteAsync(operation, async (op, token) =>
+        {
+            // A repeated attempt (retrying strategy): the entries of the failed one were rolled back in the database
+            if (++attempt > 1)
+                context.ChangeTracker.Clear();
+            return await RunInTransactionAsync(op, token);
+        }, cancellationToken);
+    }
+
+    /// <summary>One attempt of <see cref="ExecuteInTransactionAsync{TResult}(Func{CancellationToken, Task{TResult}}, CancellationToken)"/>.</summary>
+    private async Task<TResult> RunInTransactionAsync<TResult>(Func<CancellationToken, Task<TResult>> operation, CancellationToken cancellationToken)
+    {
+        // Outside the try: a nested call fails here and must not roll back the outer transaction
+        await BeginTransactionAsync(cancellationToken);
         try
         {
-            var result = await operation();
-            await CommitTransactionAsync();
+            var result = await operation(cancellationToken);
+            await CommitTransactionAsync(cancellationToken);
             return result;
         }
         catch
         {
-            await RollbackTransactionAsync();
+            // CommitTransactionAsync already rolled back and ended the transaction when it failed: rolling back
+            // again would throw "No transaction in progress" and hide the original exception. The rollback is not
+            // canceled (as in CommitTransactionAsync): a canceled rollback would leave the transaction open.
+            if (_currentTransaction != null)
+                await RollbackTransactionAsync(CancellationToken.None);
             throw;
         }
     }
@@ -314,33 +438,22 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     /// <typeparam name="TEntity">The entity type</typeparam>
     /// <param name="entity">The entity instance</param>
     /// <returns>The entity entry</returns>
-    public EntityEntry<TEntity> Entry<TEntity>(TEntity entity) where TEntity : class
+    public EntityEntry<TEntity> Entry<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity>(TEntity entity) where TEntity : class
     {
         return context.Entry(entity);
     }
 
     /// <summary>
-    /// Creates a secure cache key that prevents type collisions and handles edge cases.
-    /// This method addresses issues with null FullName values and assembly conflicts.
+    /// Creates an unambiguous cache key from the runtime entity and key types.
     /// </summary>
     /// <typeparam name="TEntity">The entity type</typeparam>
     /// <typeparam name="TKey">The entity's primary key type</typeparam>
-    /// <returns>A unique, collision-resistant cache key</returns>
-    private static string CreateSecureRepositoryCacheKey<TEntity, TKey>()
+    /// <returns>A cache key containing the entity and key <see cref="Type"/> instances.</returns>
+    private static RepositoryCacheKey CreateSecureRepositoryCacheKey<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity, TKey>()
         where TEntity : BaseEntity<TKey>
         where TKey : IEquatable<TKey>
     {
-        var entityType = typeof(TEntity);
-        var keyType = typeof(TKey);
-
-        // Build a comprehensive key that includes assembly information to prevent collisions
-        var entityFullName = entityType.FullName ?? entityType.Name;
-        var keyFullName = keyType.FullName ?? keyType.Name;
-        var entityAssembly = entityType.Assembly.GetName().Name ?? "Unknown";
-        var keyAssembly = keyType.Assembly.GetName().Name ?? "Unknown";
-
-        // Create a collision-resistant key format
-        return $"Repository[{entityFullName}@{entityAssembly},{keyFullName}@{keyAssembly}]";
+        return new RepositoryCacheKey(typeof(TEntity), typeof(TKey), null);
     }
 
     /// <summary>
@@ -351,7 +464,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     /// <typeparam name="TKey">The entity's primary key type</typeparam>
     /// <param name="cacheKey">The cache key for the repository</param>
     /// <returns>A newly created and cached repository instance</returns>
-    private IRepository<TEntity, TKey> CreateAndCacheRepository<TEntity, TKey>(string cacheKey)
+    private IRepository<TEntity, TKey> CreateAndCacheRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity, TKey>(RepositoryCacheKey cacheKey)
         where TEntity : BaseEntity<TKey>
         where TKey : IEquatable<TKey>
     {
@@ -366,10 +479,10 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
             }
 
             // Create the repository with proper error handling
-            var repository = CreateRepositoryInstance<TEntity, TKey>();
+            var (repository, ownedByUnitOfWork) = CreateRepositoryInstance<TEntity, TKey>();
 
             // Cache the repository with metadata for lifecycle management
-            var cacheEntry = new RepositoryCacheEntry(repository, DateTime.UtcNow);
+            var cacheEntry = new RepositoryCacheEntry(repository, ownedByUnitOfWork);
             _repositoryCache.TryAdd(cacheKey, cacheEntry);
 
             return repository;
@@ -382,8 +495,11 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     /// </summary>
     /// <typeparam name="TEntity">The entity type</typeparam>
     /// <typeparam name="TKey">The entity's primary key type</typeparam>
-    /// <returns>A repository instance</returns>
-    private IRepository<TEntity, TKey> CreateRepositoryInstance<TEntity, TKey>()
+    /// <returns>
+    /// The repository, and whether this unit of work created (and so owns) it: a repository resolved from the container
+    /// belongs to the container.
+    /// </returns>
+    private (IRepository<TEntity, TKey> Repository, bool OwnedByUnitOfWork) CreateRepositoryInstance<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TEntity, TKey>()
         where TEntity : BaseEntity<TKey>
         where TKey : IEquatable<TKey>
     {
@@ -392,9 +508,10 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
             // Try to get specific repository implementation from the current scope
             // UnitOfWork is already scoped, so no need to create a new scope
             var specificRepository = serviceProvider.GetService<IRepository<TEntity, TKey>>();
-            return specificRepository ??
-                   // Fall back to generic repository
-                   new BaseRepository<TEntity, TKey>(context, _metrics);
+            return specificRepository != null
+                ? (specificRepository, false)
+                // Fall back to a generic repository created (and owned) by this unit of work
+                : (new BaseRepository<TEntity, TKey>(context, _metrics, _timeProvider, _tracingEnabled), true);
         }
         catch (Exception ex)
         {
@@ -420,7 +537,8 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     }
 
     /// <summary>
-    /// Safely disposes all cached repositories and clears the cache.
+    /// Disposes the cached repositories this unit of work created itself and clears the cache; repositories resolved
+    /// from dependency injection are only dropped from the cache.
     /// This method ensures proper cleanup to prevent memory leaks.
     /// </summary>
     private void DisposeCachedRepositories()
@@ -434,8 +552,9 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
         {
             try
             {
-                // If repository implements IDisposable, dispose it
-                if (entry.Repository is IDisposable disposableRepository)
+                // Only repositories this unit of work created; one resolved from DI is disposed by its container
+                // (scope), and other services of the scope may still use it
+                if (entry.OwnedByUnitOfWork && entry.Repository is IDisposable disposableRepository)
                 {
                     disposableRepository.Dispose();
                 }
@@ -443,7 +562,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
             catch (Exception ex)
             {
                 // Log disposal errors but don't throw (disposal should be safe)
-                System.Diagnostics.Debug.WriteLine($"Error disposing repository: {ex.Message}");
+                _logger.LogError(ex, "Error disposing repository {RepositoryType}", entry.Repository.GetType().Name);
             }
         }
 
@@ -452,21 +571,12 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     }
 
     /// <summary>
-    /// Creates a secure cache key for specific repository types.
-    /// This method ensures that custom repositories don't collide with generic repositories in cache.
-    /// Uses assembly information to prevent conflicts between repositories with same names from different assemblies.
+    /// Creates a cache key for a specific repository type, disjoint from entity/key repository keys.
     /// </summary>
     /// <param name="repositoryType">The repository type</param>
-    /// <returns>A unique cache key for the specific repository type</returns>
-    private static string CreateSpecificRepositoryCacheKey(Type repositoryType)
-    {
-        var typeName = repositoryType.FullName ?? repositoryType.Name;
-        var assemblyName = repositoryType.Assembly.GetName().Name ?? "Unknown";
-
-        // Use a different prefix to distinguish from generic entity repositories
-        // This prevents cache key collisions between different repository patterns
-        return $"SpecificRepo[{typeName}@{assemblyName}]";
-    }
+    /// <returns>A cache key containing the repository <see cref="Type"/>.</returns>
+    private static RepositoryCacheKey CreateSpecificRepositoryCacheKey(Type repositoryType) =>
+        new(null, null, repositoryType);
 
     /// <summary>
     /// Resolves and caches a specific repository with thread-safe creation and comprehensive error handling.
@@ -477,7 +587,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     /// <param name="repositoryType">The repository type for error reporting</param>
     /// <returns>The resolved repository instance</returns>
     /// <exception cref="InvalidOperationException">Thrown when repository cannot be resolved</exception>
-    private TRepository ResolveAndCacheSpecificRepository<TRepository>(string cacheKey, Type repositoryType)
+    private TRepository ResolveAndCacheSpecificRepository<[DynamicallyAccessedMembers(TrimAnnotations.Service)] TRepository>(RepositoryCacheKey cacheKey, Type repositoryType)
         where TRepository : class
     {
         // Thread-safe repository creation using the same lock as generic repositories
@@ -496,13 +606,18 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
             if (repository == null)
             {
                 // Provide comprehensive error information for debugging
-                var registeredServices = GetRegisteredRepositoryServices();
-                var errorMessage = CreateRepositoryNotFoundErrorMessage(repositoryType, registeredServices);
+                // The registered-repository listing scans every loaded assembly; it is only part of the message in
+                // DEBUG builds, so Release builds no longer pay for a scan whose result was discarded
+#if DEBUG
+                var errorMessage = CreateRepositoryNotFoundErrorMessage(repositoryType, GetRegisteredRepositoryServices());
+#else
+                var errorMessage = CreateRepositoryNotFoundErrorMessage(repositoryType, null);
+#endif
                 throw new InvalidOperationException(errorMessage);
             }
 
-            // Cache the successfully resolved repository
-            var cacheEntry = new RepositoryCacheEntry(repository, DateTime.UtcNow);
+            // Cache the successfully resolved repository (owned by the container, not by this unit of work)
+            var cacheEntry = new RepositoryCacheEntry(repository, ownedByUnitOfWork: false);
             _repositoryCache.TryAdd(cacheKey, cacheEntry);
 
             return repository;
@@ -515,9 +630,9 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     /// Includes information about registered services for better debugging experience.
     /// </summary>
     /// <param name="repositoryType">The repository type that failed to resolve</param>
-    /// <param name="registeredServices">List of registered repository services for reference</param>
+    /// <param name="registeredServices">Registered repository services to list (DEBUG builds only; <see langword="null"/> in Release)</param>
     /// <returns>A comprehensive error message with debugging guidance</returns>
-    private static string CreateRepositoryNotFoundErrorMessage(Type repositoryType, List<string> registeredServices)
+    private static string CreateRepositoryNotFoundErrorMessage(Type repositoryType, List<string>? registeredServices)
     {
         var errorMessage = $"Repository of type '{repositoryType.Name}' is not registered in the dependency injection container.\n\n";
 
@@ -528,7 +643,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
 
 #if DEBUG
         errorMessage += "\n";
-        if (registeredServices.Count != 0)
+        if (registeredServices is { Count: > 0 })
         {
             errorMessage += "Currently registered repository services:\n";
             errorMessage += string.Join("\n", registeredServices.Take(10));
@@ -547,6 +662,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
         return errorMessage;
     }
 
+#if DEBUG
     /// <summary>
     /// Gets a list of registered repository services for diagnostic purposes using generic reflection.
     /// This method discovers repositories dynamically without hardcoding specific domain types.
@@ -595,6 +711,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     /// This method uses reflection to find interfaces that follow repository naming conventions.
     /// </summary>
     /// <returns>Collection of repository interface types found in loaded assemblies</returns>
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "This only builds the text of a repository-not-found error in DEBUG builds; types that were trimmed are simply missing from the listing, and failures are caught.")]
     private IEnumerable<Type> DiscoverRepositoryTypes()
     {
         var repositoryTypes = new List<Type>();
@@ -637,6 +754,7 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
     /// </summary>
     /// <param name="type">The type to examine</param>
     /// <returns>True if the type appears to be a repository interface</returns>
+    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "This only builds the text of a repository-not-found error in DEBUG builds; types that were trimmed are simply missing from the listing, and failures are caught.")]
     private static bool IsRepositoryInterface(Type type)
     {
         // Pattern 1: Interface name ends with "Repository"
@@ -686,57 +804,142 @@ public class UnitOfWork(DbContext context, IServiceProvider serviceProvider)
         return typeName;
     }
 
+
+#endif
     /// <summary>
-    /// Enhanced disposal implementation with proper resource cleanup.
-    /// Ensures all cached repositories and transactions are properly disposed.
+    /// Releases what this unit of work owns: a transaction it began and still holds (rolled back, then disposed) and
+    /// the repositories it created itself (repositories resolved from dependency injection are only dropped from the
+    /// cache; their container disposes them). The <see cref="DbContext"/> is not disposed: the unit of work receives it from its
+    /// creator (the dependency injection scope, a context pool lease, or the code that called the constructor), and
+    /// that owner disposes it. Disposing it here broke every other service of the same scope that uses the context,
+    /// and returned a pooled lease to the pool before its scope ended.
     /// </summary>
-    /// <param name="disposing">True if disposing; otherwise, false</param>
+    /// <param name="disposing">True if called from <see cref="Dispose()"/>; false from a finalizer (nothing to do).</param>
     protected virtual void Dispose(bool disposing)
     {
         if (_disposed || !disposing) return;
+        _disposed = true;
+
+        // An open transaction is abandoned work: roll it back explicitly so the context (which lives on) is left
+        // without a transaction and without the uncommitted rows, whatever the provider does on dispose
+        var transaction = _currentTransaction;
+        _currentTransaction = null;
+        if (transaction != null)
+        {
+            Events.PostSaveDomainEvents.Take(context, new Events.PostSaveDomainEvents.TransactionKey(transaction.TransactionId, null));
+            try
+            {
+                transaction.Rollback();
+                _metrics?.RecordTransaction("rollback");
+            }
+            catch (Exception ex)
+            {
+                // Rollback can fail when the connection is already broken; disposal must not throw
+                _logger.LogError(ex, "Error rolling back the UnitOfWork transaction during disposal");
+            }
+            finally
+            {
+                transaction.Dispose();
+            }
+        }
 
         try
         {
-            // Dispose current transaction if exists
-            _currentTransaction?.Dispose();
-
-            // Dispose all cached repositories
             DisposeCachedRepositories();
-
-            // Dispose the context
-            context?.Dispose();
         }
         catch (Exception ex)
         {
             // Log disposal errors but don't throw from Dispose
-            System.Diagnostics.Debug.WriteLine($"Error during UnitOfWork disposal: {ex.Message}");
-        }
-        finally
-        {
-            _disposed = true;
+            _logger.LogError(ex, "Error during UnitOfWork disposal");
         }
     }
 
+    /// <summary>
+    /// Rolls back and disposes a transaction begun through this unit of work and not yet committed or rolled back,
+    /// disposes the repositories it created itself and clears its repository cache (repositories resolved from
+    /// dependency injection are not disposed: the container owns them). The wrapped <see cref="DbContext"/> is NOT disposed: it belongs to the
+    /// dependency injection scope (or pool lease, or whoever passed it to the constructor), which disposes it, so other
+    /// services of the same scope can keep using it. Further repository access through this unit of work throws
+    /// <see cref="ObjectDisposedException"/>. Safe to call more than once; an exception during cleanup is swallowed
+    /// and logged through the unit of work's <see cref="ILogger"/>.
+    /// </summary>
     public void Dispose()
     {
         Dispose(true);
         GC.SuppressFinalize(this);
     }
+
+    /// <summary>
+    /// Asynchronous <see cref="Dispose()"/>: an open transaction is rolled back and disposed asynchronously (no
+    /// synchronous I/O when the dependency injection scope is disposed with <c>DisposeAsync</c>, as in ASP.NET Core).
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        await DisposeAsyncCore().ConfigureAwait(false);
+        Dispose(false);
+        GC.SuppressFinalize(this);
+    }
+
+    /// <summary>
+    /// Releases what this unit of work owns asynchronously (see <see cref="Dispose(bool)"/>). Override together with
+    /// <see cref="Dispose(bool)"/>.
+    /// </summary>
+    /// <returns>A task that completes when the resources are released.</returns>
+    protected virtual async ValueTask DisposeAsyncCore()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        var transaction = _currentTransaction;
+        _currentTransaction = null;
+        if (transaction != null)
+        {
+            Events.PostSaveDomainEvents.Take(context, new Events.PostSaveDomainEvents.TransactionKey(transaction.TransactionId, null));
+            try
+            {
+                await transaction.RollbackAsync().ConfigureAwait(false);
+                _metrics?.RecordTransaction("rollback");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error rolling back the UnitOfWork transaction during disposal");
+            }
+            finally
+            {
+                await transaction.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        try
+        {
+            DisposeCachedRepositories();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error during UnitOfWork disposal");
+        }
+    }
 }
 
 /// <summary>
-/// Represents a cached repository entry with metadata for lifecycle management.
-/// This class helps track repository validity and creation time for cache maintenance.
+/// Key of a cached repository: the entity and key types of a generic repository, or the type of a specific repository.
+/// </summary>
+internal readonly record struct RepositoryCacheKey(Type? EntityType, Type? KeyType, Type? RepositoryType);
+
+/// <summary>
+/// Represents a cached repository with ownership metadata for disposal.
 /// </summary>
 internal class RepositoryCacheEntry
 {
     public object Repository { get; }
-    public DateTime CreatedAt { get; }
     public bool IsValid => Repository != null;
 
-    public RepositoryCacheEntry(object repository, DateTime createdAt)
+    /// <summary>True when the unit of work created the repository itself; false when it was resolved from DI.</summary>
+    public bool OwnedByUnitOfWork { get; }
+
+    public RepositoryCacheEntry(object repository, bool ownedByUnitOfWork)
     {
         Repository = repository ?? throw new ArgumentNullException(nameof(repository));
-        CreatedAt = createdAt;
+        OwnedByUnitOfWork = ownedByUnitOfWork;
     }
 }

@@ -1,0 +1,74 @@
+<Project>
+
+    <!-- Shared settings for every project in the repository.
+         Package-specific metadata (PackageId, Description, PackageTags, ...) stays in each src csproj. -->
+    <PropertyGroup>
+        <!-- Target framework: net11.0 only, no multi-targeting -->
+        <TargetFramework>net11.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <LangVersion>latest</LangVersion>
+
+        <!-- Single source of truth for the version of every package -->
+        <Version>11.0.0</Version>
+
+    </PropertyGroup>
+
+    <!-- Package settings: only for projects under src/. Test projects (tests/Directory.Build.props) opt out. -->
+    <PropertyGroup Condition="'$(IsPackable)' != 'false'">
+        <!-- Documentation: every public/protected member of a package must be documented.
+             CS1591 is no longer suppressed, so a missing comment fails CI (TreatWarningsAsErrors). Test projects do not generate it. -->
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+
+        <!-- Trimming/AOT analyzers run so reflection over user types is annotated honestly (DynamicallyAccessedMembers,
+             RequiresUnreferencedCode, RequiresDynamicCode). The packages are NOT declared trimmable or AOT compatible:
+             EF Core itself is only partly annotated. -->
+        <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+        <EnableAotAnalyzer>true</EnableAotAnalyzer>
+
+        <!-- Package information -->
+        <Authors>Furkan Sarıkaya</Authors>
+        <Company>Furkan Sarıkaya</Company>
+        <Copyright>Copyright © 2025-2026 Furkan Sarıkaya</Copyright>
+        <PackageProjectUrl>https://github.com/furkansarikaya/FS.EntityFramework.Library</PackageProjectUrl>
+        <RepositoryUrl>https://github.com/furkansarikaya/FS.EntityFramework.Library</RepositoryUrl>
+        <RepositoryType>git</RepositoryType>
+        <!-- Writes the repository URL and commit into the .nuspec (<repository type url commit>) -->
+        <PublishRepositoryUrl>true</PublishRepositoryUrl>
+        <PackageLicenseExpression>MIT</PackageLicenseExpression>
+        <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+        <PackageReadmeFile>README.md</PackageReadmeFile>
+        <PackageIcon>icon.png</PackageIcon>
+
+        <!-- Symbols: portable PDBs in a .snupkg; Source Link is built into the SDK (no package needed) -->
+        <Deterministic>true</Deterministic>
+        <DebugType>portable</DebugType>
+        <EmbedUntrackedSources>true</EmbedUntrackedSources>
+        <IncludeSymbols>true</IncludeSymbols>
+        <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+
+        <!-- Package validation: pack fails when the public API breaks compatibility with the baseline release.
+             TODO: after the first 11.0.0 release is published, set <PackageValidationBaselineVersion>11.0.0</PackageValidationBaselineVersion>
+             here (11.0.0 is not on nuget.org yet, so a baseline cannot be set now). Raise it with each release. -->
+        <EnablePackageValidation>true</EnablePackageValidation>
+    </PropertyGroup>
+
+    <!-- CI enforces zero warnings (NuGet audit warnings included) -->
+    <PropertyGroup>
+        <TreatWarningsAsErrors Condition="'$(GITHUB_ACTIONS)' == 'true'">true</TreatWarningsAsErrors>
+    </PropertyGroup>
+
+    <!-- Package contents shared by every package: the repository README (NuGet readme), the license text and the
+         package's own icon.png next to its csproj. -->
+    <ItemGroup Condition="'$(IsPackable)' != 'false'">
+        <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" Visible="false" />
+        <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="\" Visible="false" />
+        <None Include="$(MSBuildProjectDirectory)/icon.png" Pack="true" PackagePath="\" Visible="false" />
+    </ItemGroup>
+
+    <!-- Deterministic paths and Source Link metadata for packages built in CI -->
+    <PropertyGroup Condition="'$(CI)' == 'true' Or '$(GITHUB_ACTIONS)' == 'true'">
+        <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    </PropertyGroup>
+
+</Project>

@@ -1,10 +1,14 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using System.Runtime.CompilerServices;
+using FS.EntityFramework.Library.Common;
 using System.Reflection;
 using FS.EntityFramework.Library.Attributes;
 using FS.EntityFramework.Library.Events;
 using FS.EntityFramework.Library.Extensions;
 using FS.EntityFramework.Library.Interceptors;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 
 namespace FS.EntityFramework.Library.FluentConfiguration;
 
@@ -14,8 +18,7 @@ namespace FS.EntityFramework.Library.FluentConfiguration;
 /// </summary>
 internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuilder
 {
-    private bool _dispatcherConfigured = false;
-    private bool _explicitDispatcherChoice = false; // Track if user made explicit choice
+    private bool _dispatcherConfigured;
     
     /// <summary>
     /// Initializes a new instance of the DomainEventsConfigurationBuilder class
@@ -31,6 +34,18 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// </summary>
     public IFSEntityFrameworkBuilder Builder { get; }
 
+    /// <inheritdoc />
+    public IDomainEventsConfigurationBuilder WithDispatchOptions(Action<DomainEventDispatchOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        var options = new DomainEventDispatchOptions();
+        configure(options);
+        // Container-wide; the last configuration wins
+        Builder.Services.RemoveAll<DomainEventDispatchOptions>();
+        Builder.Services.AddSingleton(options);
+        return this;
+    }
+
     /// <summary>
     /// Uses the default domain event dispatcher with clear user notification
     /// </summary>
@@ -43,11 +58,10 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
         Builder.Services.AddScoped<DomainEventInterceptor>();
         
         _dispatcherConfigured = true;
-        _explicitDispatcherChoice = true; // User explicitly chose default
         
         // Add configuration metadata for logging and debugging
         Builder.Services.AddSingleton<IDomainEventsConfigurationInfo>(
-            new DomainEventsConfigurationInfo("DefaultDispatcher", true));
+            new DomainEventsConfigurationInfo("DefaultDispatcher", true, GetConfigurationTime()));
         
         return this;
     }
@@ -57,7 +71,7 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// </summary>
     /// <typeparam name="TDispatcher">The custom dispatcher implementation</typeparam>
     /// <returns>The domain events configuration builder for further configuration</returns>
-    public IDomainEventsConfigurationBuilder UsingCustomDispatcher<TDispatcher>()
+    public IDomainEventsConfigurationBuilder UsingCustomDispatcher<[DynamicallyAccessedMembers(TrimAnnotations.Service)] TDispatcher>()
         where TDispatcher : class, IDomainEventDispatcher
     {
         ThrowIfDispatcherAlreadyConfigured();
@@ -66,11 +80,10 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
         Builder.Services.AddScoped<DomainEventInterceptor>();
         
         _dispatcherConfigured = true;
-        _explicitDispatcherChoice = true; // User explicitly chose custom
         
         // Add configuration metadata
         Builder.Services.AddSingleton<IDomainEventsConfigurationInfo>(
-            new DomainEventsConfigurationInfo(typeof(TDispatcher).Name, true));
+            new DomainEventsConfigurationInfo(typeof(TDispatcher).Name, true, GetConfigurationTime()));
         
         return this;
     }
@@ -79,10 +92,15 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// Automatically registers domain event handlers from the calling assembly
     /// </summary>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     public IDomainEventsConfigurationBuilder WithAutoHandlerDiscovery()
     {
+        // The caller of this method is the application; AddDomainEventHandlersFromCallingAssembly() called from
+        // here would see this library as its caller and scan it instead.
+        var callingAssembly = Assembly.GetCallingAssembly();
         EnsureDispatcherConfiguredWithWarning();
-        Builder.Services.AddDomainEventHandlersFromCallingAssembly();
+        Builder.Services.AddDomainEventHandlersFromAssembly(callingAssembly);
         return this;
     }
 
@@ -91,6 +109,7 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// </summary>
     /// <param name="assembly">The assembly to scan for handlers</param>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     public IDomainEventsConfigurationBuilder WithAutoHandlerDiscovery(Assembly assembly)
     {
         EnsureDispatcherConfiguredWithWarning();
@@ -103,6 +122,7 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// </summary>
     /// <param name="assemblies">The assemblies to scan for handlers</param>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     public IDomainEventsConfigurationBuilder WithAutoHandlerDiscovery(params Assembly[] assemblies)
     {
         EnsureDispatcherConfiguredWithWarning();
@@ -115,6 +135,7 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// </summary>
     /// <param name="types">Types whose assemblies will be scanned</param>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     public IDomainEventsConfigurationBuilder WithAutoHandlerDiscoveryFromTypes(params Type[] types)
     {
         EnsureDispatcherConfiguredWithWarning();
@@ -127,6 +148,7 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// </summary>
     /// <param name="assembly">The assembly to scan for attributed handlers</param>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     public IDomainEventsConfigurationBuilder WithAttributeBasedDiscovery(Assembly assembly)
     {
         EnsureDispatcherConfiguredWithWarning();
@@ -141,6 +163,7 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// <param name="filter">Custom filter for handler types</param>
     /// <param name="serviceLifetime">Service lifetime for registered handlers</param>
     /// <returns>The domain events configuration builder for further configuration</returns>
+    [RequiresUnreferencedCode("Discovering domain event handlers requires the handler types to be preserved.")]
     public IDomainEventsConfigurationBuilder WithCustomHandlerDiscovery(
         Assembly assembly,
         Func<Type, bool>? filter = null,
@@ -157,12 +180,27 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
     /// <typeparam name="TEvent">The domain event type</typeparam>
     /// <typeparam name="THandler">The handler implementation</typeparam>
     /// <returns>The domain events configuration builder for further configuration</returns>
-    public IDomainEventsConfigurationBuilder WithHandler<TEvent, THandler>()
+    public IDomainEventsConfigurationBuilder WithHandler<TEvent, [DynamicallyAccessedMembers(TrimAnnotations.Service)] THandler>()
         where TEvent : class, FS.EntityFramework.Library.Common.IDomainEvent
         where THandler : class, IDomainEventHandler<TEvent>
     {
         EnsureDispatcherConfiguredWithWarning();
         Builder.Services.AddDomainEventHandler<TEvent, THandler>();
+        return this;
+    }
+
+    /// <summary>
+    /// Manually registers a post-save domain event handler (runs after the save is committed)
+    /// </summary>
+    /// <typeparam name="TEvent">The domain event type</typeparam>
+    /// <typeparam name="THandler">The handler implementation</typeparam>
+    /// <returns>The domain events configuration builder for further configuration</returns>
+    public IDomainEventsConfigurationBuilder WithPostSaveHandler<TEvent, [DynamicallyAccessedMembers(TrimAnnotations.Service)] THandler>()
+        where TEvent : class, FS.EntityFramework.Library.Common.IDomainEvent
+        where THandler : class, IDomainEventPostSaveHandler<TEvent>
+    {
+        EnsureDispatcherConfiguredWithWarning();
+        Builder.Services.AddDomainEventPostSaveHandler<TEvent, THandler>();
         return this;
     }
 
@@ -182,15 +220,8 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
                 "Example: .WithDomainEvents().UsingDefaultDispatcher().Complete()");
         }
 
-        // Provide helpful information about the configuration
-        var serviceProvider = Builder.Services.BuildServiceProvider();
-        var logger = serviceProvider.CreateScope().ServiceProvider.GetService<ILogger<DomainEventsConfigurationBuilder>>();
-
-        if (logger == null || !_explicitDispatcherChoice) return Builder;
-        var configInfo = serviceProvider.GetService<IDomainEventsConfigurationInfo>();
-        logger.LogInformation("Domain events configured with dispatcher: {DispatcherType}", 
-            configInfo?.DispatcherType ?? "Unknown");
-
+        // No log here: logging would need a service provider, and building one at configuration time creates a
+        // second container (duplicate singletons). The choice is available at runtime via IDomainEventsConfigurationInfo.
         return Builder;
     }
 
@@ -210,6 +241,13 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
         }
     }
     
+    /// <summary>
+    /// The configuration timestamp (UTC) from the <see cref="TimeProvider"/> registered so far,
+    /// or <see cref="TimeProvider.System"/>.
+    /// </summary>
+    private DateTime GetConfigurationTime() =>
+        Builder.Services.GetRegisteredTimeProviderOrSystem().GetUtcNow().UtcDateTime;
+
     /// <summary>
     /// Helper method to check for dispatcher conflicts
     /// </summary>
@@ -231,17 +269,29 @@ internal class DomainEventsConfigurationBuilder : IDomainEventsConfigurationBuil
 /// </summary>
 public interface IDomainEventsConfigurationInfo
 {
+    /// <summary>
+    /// Gets the name of the configured dispatcher type.
+    /// </summary>
     string DispatcherType { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether the dispatcher was chosen explicitly.
+    /// </summary>
     bool IsExplicitChoice { get; }
+
+    /// <summary>
+    /// Gets when (UTC) the dispatcher was configured, according to the <see cref="TimeProvider"/> registered as an
+    /// instance at that point (<see cref="TimeProvider.System"/> otherwise).
+    /// </summary>
     DateTime ConfiguredAt { get; }
 }
 
 /// <summary>
 /// Implementation of domain events configuration information
 /// </summary>
-internal class DomainEventsConfigurationInfo(string dispatcherType, bool isExplicitChoice) : IDomainEventsConfigurationInfo
+internal class DomainEventsConfigurationInfo(string dispatcherType, bool isExplicitChoice, DateTime configuredAt) : IDomainEventsConfigurationInfo
 {
     public string DispatcherType { get; } = dispatcherType;
     public bool IsExplicitChoice { get; } = isExplicitChoice;
-    public DateTime ConfiguredAt { get; } = DateTime.UtcNow;
+    public DateTime ConfiguredAt { get; } = configuredAt;
 }

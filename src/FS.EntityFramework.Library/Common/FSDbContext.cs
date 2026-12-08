@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.FluentConfiguration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -5,23 +6,53 @@ using Microsoft.Extensions.DependencyInjection;
 namespace FS.EntityFramework.Library.Common;
 
 /// <summary>
-/// Base DbContext that automatically applies FS.EntityFramework configurations
-/// Now with improved configuration application that actually works
+/// Base DbContext that applies the FS.EntityFramework configuration registered in DI: the soft delete query filter
+/// and the logging options. Derive from it and pass the injected <see cref="IServiceProvider"/> to the base constructor.
 /// </summary>
 public abstract class FSDbContext : DbContext
 {
     private readonly IServiceProvider? _serviceProvider;
 
+    /// <summary>
+    /// Creates a context without a service provider. The library's model configuration (the soft delete filter of
+    /// <c>WithSoftDelete()</c>) and the logging options are then NOT applied, because they are resolved from the
+    /// provider. Use <see cref="FSDbContext(DbContextOptions, IServiceProvider?)"/> to get them.
+    /// </summary>
+    /// <param name="options">The context options.</param>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     protected FSDbContext(DbContextOptions options) : base(options)
     {
         _serviceProvider = null;
     }
 
+    /// <summary>
+    /// Creates a context that applies the library configuration registered in <paramref name="serviceProvider"/>:
+    /// the soft delete query filter in <see cref="OnModelCreating"/> and the logging options in <c>OnConfiguring</c>.
+    /// </summary>
+    /// <param name="options">The context options.</param>
+    /// <param name="serviceProvider">
+    /// The provider that holds the library registrations, normally injected by DI. When <see langword="null"/>
+    /// the context behaves like a plain <see cref="DbContext"/>.
+    /// </param>
+    [RequiresUnreferencedCode("Reflects over user-defined types and builds expressions at run time; members that are only reached this way may be trimmed.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     protected FSDbContext(DbContextOptions options, IServiceProvider? serviceProvider) : base(options)
     {
         _serviceProvider = serviceProvider;
     }
 
+    /// <summary>
+    /// Builds the model, then applies the registered soft delete configuration (the named
+    /// <see cref="SoftDeleteQueryFilter.Name"/> filter) to every <c>ISoftDelete</c> root entity type. Derived contexts
+    /// that override this method must call <c>base.OnModelCreating</c>. Application filters on the same entity must
+    /// be named, because EF Core rejects an anonymous and a named filter on one entity.
+    /// </summary>
+    /// <param name="modelBuilder">The model builder.</param>
+    /// <exception cref="InvalidOperationException">
+    /// An <c>ISoftDelete</c> entity also has an anonymous query filter, or derives from a root type that is not
+    /// <c>ISoftDelete</c>.
+    /// </exception>
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -31,59 +62,25 @@ public abstract class FSDbContext : DbContext
     }
 
     /// <summary>
-    /// FIXED: Now properly applies configurations without creating meaningless dummy objects
+    /// Applies the library's model configuration (the soft delete query filter of <c>WithSoftDelete()</c>) once.
     /// </summary>
     /// <param name="modelBuilder">The model builder to configure</param>
     private void ApplyFSConfigurations(ModelBuilder modelBuilder)
     {
         if (_serviceProvider == null) return;
 
-        // Apply soft delete configuration if registered
-        var softDeleteConfig = _serviceProvider.GetService<ISoftDeleteConfiguration>();
-        softDeleteConfig?.Configure(modelBuilder);
-
-        // CRITICAL FIX: Don't create dummy objects that serve no purpose
-        // The original code created a dummy DbContextOptionsBuilder that was never used
-        // Instead, focus on what we CAN do in OnModelCreating: configure the model
-        
-        // Apply model-level configurations through the configuration applier
-        // Only apply configurations that make sense in OnModelCreating context
-        var configApplier = _serviceProvider.GetService<IFluentConfigurationApplier>();
-        if (configApplier != null)
-        {
-            // Create a meaningful options builder only if we have configurations that need it
-            // In practice, most configurations applied here are model-level, not options-level
-            ApplyModelConfigurations(modelBuilder, configApplier);
-        }
-    }
-    
-    /// <summary>
-    /// Applies configurations that are relevant to model building
-    /// This separates model-level configurations from DbContext-level configurations
-    /// </summary>
-    /// <param name="modelBuilder">The model builder</param>
-    /// <param name="configApplier">The configuration applier</param>
-    private void ApplyModelConfigurations(ModelBuilder modelBuilder, IFluentConfigurationApplier configApplier)
-    {
-        // Apply only model-building configurations
-        // DbContext options should be configured when the DbContext is registered, not here
-        
-        // Soft delete setup - this affects the model
-        var softDeleteSetup = _serviceProvider?.GetService<ISoftDeleteSetup>();
-        softDeleteSetup?.ApplyConfiguration(modelBuilder);
-        
-        // Note: We don't apply DbContextOptions here because:
-        // 1. OnModelCreating is not the right place for DbContextOptions
-        // 2. The DbContext is already created with its options at this point
-        // 3. Creating a "dummy" options builder that's not used is misleading
-        
-        // If we need to apply options-level configurations, they should be applied
-        // when the DbContext is registered in DI, not in OnModelCreating
+        // ISoftDeleteSetup wraps ISoftDeleteConfiguration, so only one of them is applied (both used to run, which built
+        // the soft delete filters twice)
+        var softDeleteSetup = _serviceProvider.GetService<ISoftDeleteSetup>();
+        if (softDeleteSetup != null)
+            softDeleteSetup.ApplyConfiguration(modelBuilder);
+        else
+            _serviceProvider.GetService<ISoftDeleteConfiguration>()?.Configure(modelBuilder);
     }
 
     /// <summary>
-    /// IMPROVED: Override OnConfiguring to apply options-level configurations
-    /// This is the appropriate place for DbContextOptions modifications
+    /// Applies the registered logging configuration (<c>WithDetailedLogging()</c>) to the options builder, when the
+    /// context was created with a service provider.
     /// </summary>
     /// <param name="optionsBuilder">The options builder</param>
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)

@@ -1,6 +1,9 @@
+using FS.EntityFramework.Library.Infrastructure;
+using System.Diagnostics.CodeAnalysis;
 using FS.EntityFramework.Library.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace FS.EntityFramework.Library.Extensions;
 
@@ -32,7 +35,7 @@ public static class DomainServicesExtensions
     /// <param name="services">The service collection</param>
     /// <param name="serviceLifetime">The service lifetime (default: Scoped)</param>
     /// <returns>The service collection for method chaining</returns>
-    public static IServiceCollection AddDomainRepository<TAggregate, TKey>(
+    public static IServiceCollection AddDomainRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TAggregate, TKey>(
         this IServiceCollection services,
         ServiceLifetime serviceLifetime = ServiceLifetime.Scoped)
         where TAggregate : AggregateRoot<TKey>
@@ -43,13 +46,20 @@ public static class DomainServicesExtensions
             serviceProvider =>
             {
                 var unitOfWork = serviceProvider.GetRequiredService<UnitOfWorks.IUnitOfWork>();
-                var context = serviceProvider.GetRequiredService<DbContext>();
-                return new Infrastructure.DomainRepository<TAggregate, TKey>(unitOfWork, context);
+                return new Infrastructure.DomainRepository<TAggregate, TKey>(unitOfWork, ContextOf(unitOfWork, serviceProvider));
             },
             serviceLifetime));
 
         return services;
     }
+
+    /// <summary>
+    /// The context of <paramref name="unitOfWork"/> (the library's <see cref="UnitOfWorks.UnitOfWork"/>), so a domain
+    /// repository always works on the context of its unit of work; the registered <see cref="DbContext"/> only for a
+    /// custom <see cref="UnitOfWorks.IUnitOfWork"/>.
+    /// </summary>
+    private static DbContext ContextOf(UnitOfWorks.IUnitOfWork unitOfWork, IServiceProvider serviceProvider) =>
+        unitOfWork is UnitOfWorks.UnitOfWork own ? own.Context : serviceProvider.GetRequiredService<DbContext>();
 
     /// <summary>
     /// Registers a custom domain repository implementation
@@ -60,7 +70,7 @@ public static class DomainServicesExtensions
     /// <param name="services">The service collection</param>
     /// <param name="serviceLifetime">The service lifetime (default: Scoped)</param>
     /// <returns>The service collection for method chaining</returns>
-    public static IServiceCollection AddCustomDomainRepository<TAggregate, TKey, TRepository>(
+    public static IServiceCollection AddCustomDomainRepository<[DynamicallyAccessedMembers(TrimAnnotations.Entity)] TAggregate, TKey, [DynamicallyAccessedMembers(TrimAnnotations.Service)] TRepository>(
         this IServiceCollection services,
         ServiceLifetime serviceLifetime = ServiceLifetime.Scoped)
         where TAggregate : AggregateRoot<TKey>
@@ -83,6 +93,8 @@ public static class DomainServicesExtensions
     /// <param name="assembly">The assembly to scan for aggregate roots</param>
     /// <param name="serviceLifetime">The service lifetime (default: Scoped)</param>
     /// <returns>The service collection for method chaining</returns>
+    [RequiresUnreferencedCode("Discovering domain repositories by scanning assemblies requires aggregate types to be preserved.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     public static IServiceCollection AddDomainRepositoriesFromAssembly(
         this IServiceCollection services,
         System.Reflection.Assembly assembly,
@@ -106,8 +118,7 @@ public static class DomainServicesExtensions
                 serviceProvider =>
                 {
                     var unitOfWork = serviceProvider.GetRequiredService<UnitOfWorks.IUnitOfWork>();
-                    var context = serviceProvider.GetRequiredService<DbContext>();
-                    return Activator.CreateInstance(repositoryImplementationType, unitOfWork, context)!;
+                    return Activator.CreateInstance(repositoryImplementationType, unitOfWork, ContextOf(unitOfWork, serviceProvider))!;
                 },
                 serviceLifetime));
         }
@@ -121,6 +132,9 @@ public static class DomainServicesExtensions
     /// <param name="services">The service collection</param>
     /// <param name="serviceLifetime">The service lifetime (default: Scoped)</param>
     /// <returns>The service collection for method chaining</returns>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    [RequiresUnreferencedCode("Discovering domain repositories by scanning assemblies requires aggregate types to be preserved.")]
+    [RequiresDynamicCode("Builds generic types, methods and expressions at run time; the code they need may not be available with native AOT.")]
     public static IServiceCollection AddDomainRepositoriesFromCallingAssembly(
         this IServiceCollection services,
         ServiceLifetime serviceLifetime = ServiceLifetime.Scoped)
@@ -130,14 +144,47 @@ public static class DomainServicesExtensions
     }
 
     /// <summary>
-    /// Adds enhanced domain validation services
+    /// Enables save-time domain validation, as <c>WithDomainDrivenDesign().WithDomainValidation()</c> does: every save
+    /// checks the Added and Modified entities that implement <see cref="Domain.IValidatableEntity"/> or have a registered
+    /// <see cref="Domain.IDomainValidator{TEntity}"/>, and throws <see cref="Domain.DomainValidationException"/> before
+    /// anything is written. Takes effect for contexts configured through <c>AddFSEntityFramework&lt;TContext&gt;()…Build()</c>
+    /// (the step runs in the library's save bridge); it may be called before or after <c>Build()</c>.
     /// </summary>
     /// <param name="services">The service collection</param>
     /// <returns>The service collection for method chaining</returns>
     public static IServiceCollection AddDomainValidation(this IServiceCollection services)
     {
-        // Domain validation services can be added here
-        // For example: custom validation services, rule engines, etc.
+        ArgumentNullException.ThrowIfNull(services);
+        services.TryAddSingleton<Domain.DomainValidationEnabled>();
+        return services;
+    }
+
+    /// <summary>
+    /// Registers every non-abstract, non-generic class of <paramref name="assembly"/> that implements
+    /// <see cref="Domain.IDomainValidator{TEntity}"/>, once for each entity type it validates. A validator already
+    /// registered for the same service type is not added again.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="assembly">The assembly to scan.</param>
+    /// <param name="serviceLifetime">The lifetime of the validators (default: Scoped, resolved from the context's scope).</param>
+    /// <returns>The service collection for method chaining.</returns>
+    [RequiresUnreferencedCode("Discovering domain validators by scanning an assembly requires the validator types to be preserved.")]
+    public static IServiceCollection AddDomainValidatorsFromAssembly(this IServiceCollection services,
+        System.Reflection.Assembly assembly, ServiceLifetime serviceLifetime = ServiceLifetime.Scoped)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(assembly);
+        foreach (var implementation in assembly.GetTypes())
+        {
+            if (!implementation.IsClass || implementation.IsAbstract || implementation.ContainsGenericParameters)
+                continue;
+            foreach (var contract in implementation.GetInterfaces())
+            {
+                if (contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(Domain.IDomainValidator<>))
+                    services.TryAddEnumerable(new ServiceDescriptor(contract, implementation, serviceLifetime));
+            }
+        }
+
         return services;
     }
 

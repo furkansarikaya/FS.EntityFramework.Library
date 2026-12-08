@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!-- TargetFramework (net11.0), Nullable, ImplicitUsings and IsPackable=false come from tests/Directory.Build.props
+         and the repository-root Directory.Build.props.
+         Runs against real PostgreSQL and SQL Server in Docker (Testcontainers). CI runs it in the separate "integration"
+         job; the main suite (FS.EntityFramework.Library.Tests, SQLite in-memory) does not depend on Docker. -->
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <IsTestProject>true</IsTestProject>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="xunit.v3" Version="4.0.4" />
+        <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" PrivateAssets="all" />
+        <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.0.1" />
+        <PackageReference Include="Testcontainers.PostgreSql" Version="4.17.0" />
+        <PackageReference Include="Testcontainers.MsSql" Version="4.17.0" />
+        <!-- Test-only database providers. Never referenced from src/ (the library stays provider agnostic). -->
+        <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="11.0.0" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\src\FS.EntityFramework.Library\FS.EntityFramework.Library.csproj" />
+        <ProjectReference Include="..\..\src\FS.EntityFramework.Library.UlidGenerator\FS.EntityFramework.Library.UlidGenerator.csproj" />
+        <ProjectReference Include="..\..\src\FS.EntityFramework.Library.AspNetCore\FS.EntityFramework.Library.AspNetCore.csproj" />
+    </ItemGroup>
+
+    <!-- Provider-independent helpers shared with the main suite (linked, not copied) -->
+    <ItemGroup>
+        <Compile Include="..\FS.EntityFramework.Library.Tests\Infrastructure\CommandCounter.cs" Link="Shared\CommandCounter.cs" />
+        <Compile Include="..\FS.EntityFramework.Library.Tests\Infrastructure\TestSpec.cs" Link="Shared\TestSpec.cs" />
+        <Compile Include="..\FS.EntityFramework.Library.Tests\Infrastructure\TestTokens.cs" Link="Shared\TestTokens.cs" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <Using Include="Xunit" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
+</Project>

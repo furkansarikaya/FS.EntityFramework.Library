@@ -1,0 +1,90 @@
+name: release
+
+# Publishes the packages to nuget.org when a GitHub release is published for a tag like v11.0.0.
+# Uses nuget.org Trusted Publishing: no stored API key. The nuget.org policy must name this repository,
+# the workflow file release.yml and the environment "nuget"; NuGet/login exchanges the job's OIDC token
+# for a short-lived API key.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write # OIDC token for nuget.org Trusted Publishing
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: nuget
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      # Version lives in Directory.Build.props and is shared by all packages; the core project is read as the reference.
+      - name: Check that the tag matches the package version
+        run: |
+          version=$(dotnet msbuild src/FS.EntityFramework.Library/FS.EntityFramework.Library.csproj -getProperty:Version)
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$version" != "$tag" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the package version $version"
+            exit 1
+          fi
+
+      - name: Build
+        run: dotnet build --configuration Release
+
+      # Main suite only; the Testcontainers suite runs in the build workflow's integration job.
+      - name: Test
+        # Non-UTC, non-whole-hour local time zone (see build.yml)
+        env:
+          TZ: Asia/Kathmandu
+        run: dotnet test --project tests/FS.EntityFramework.Library.Tests --configuration Release --no-build
+
+      - name: Pack
+        run: |
+          for project in src/*/*.csproj; do
+            dotnet pack "$project" --configuration Release --no-build --output artifacts
+          done
+
+      # Sibling packages must depend on the same major only ([11.0.0, 12.0.0)), never ">= 11.0.0"; EF Core likewise.
+      - name: Check dependency ranges in the packed .nuspec files
+        run: |
+          version=$(dotnet msbuild src/FS.EntityFramework.Library/FS.EntityFramework.Library.csproj -getProperty:Version)
+          major=${version%%.*}
+          sibling="[$version, $((major + 1)).0.0)"        # FS.EntityFramework.Library*
+          efcore="[$major.0.0, $((major + 1)).0.0)"        # Microsoft.EntityFrameworkCore
+          status=0
+          for package in artifacts/*.nupkg; do
+            case "$package" in *.snupkg) continue ;; esac
+            nuspec=$(unzip -p "$package" '*.nuspec')
+            while read -r id actual; do
+              [ -z "$id" ] && continue
+              expected=$sibling
+              [ "$id" = "Microsoft.EntityFrameworkCore" ] && expected=$efcore
+              if [ "$actual" != "$expected" ]; then
+                echo "::error::$(basename "$package"): $id is '$actual', expected '$expected'"
+                status=1
+              fi
+            done < <(echo "$nuspec" | sed -nE 's/.*<dependency id="(FS\.EntityFramework\.Library[^"]*|Microsoft\.EntityFrameworkCore)" version="([^"]*)".*/\1 \2/p')
+          done
+          exit $status
+
+      - name: Log in to nuget.org (Trusted Publishing)
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: furkannsarikaya
+
+      # The .snupkg symbol packages are pushed automatically alongside each .nupkg.
+      - name: Push to nuget.org
+        run: >-
+          dotnet nuget push "artifacts/*.nupkg" --source https://api.nuget.org/v3/index.json
+          --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" --skip-duplicate

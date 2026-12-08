@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Linq.Expressions;
 
 namespace FS.EntityFramework.Library.Models;
@@ -59,9 +60,19 @@ internal static class FilterExpressionHelper
     /// <summary>
     /// Converts multiple values to a comma-separated invariant string for In/NotIn operators.
     /// </summary>
-    internal static string ConvertToCommaSeparated(IEnumerable<object?> values)
+    internal static string ConvertToCommaSeparated(ReadOnlySpan<object?> values)
     {
-        return string.Join(",", values.Select(ConvertToFilterString).Where(v => v is not null));
+        var builder = new StringBuilder();
+        foreach (var value in values)
+        {
+            var text = ConvertToFilterString(value);
+            if (text is null)
+                continue;
+            if (builder.Length > 0)
+                builder.Append(',');
+            builder.Append(text);
+        }
+        return builder.ToString();
     }
 }
 
@@ -359,6 +370,12 @@ public class FilterGroupBuilder
 /// This is the recommended way to build filters in application code.
 /// String-based <see cref="FilterBuilder"/> remains available for JSON/API deserialization scenarios.
 /// </para>
+/// <para>
+/// <b>Nested paths:</b> a lambda through a navigation (<c>p =&gt; p.Category.Name</c>) produces the dotted field
+/// <c>"Category.Name"</c>. Nested paths are disabled by default (<see cref="FilterOptions.Default"/>): such a filter
+/// matches nothing and such a sort is skipped. Enable them with <c>WithNestedFilterPaths()</c> or pass a
+/// <see cref="FilterOptions"/> with <see cref="FilterOptions.AllowNestedPaths"/> to <c>ApplyFilter</c>/<c>ApplySort</c>.
+/// </para>
 /// <example>
 /// <code>
 /// var filter = FilterBuilder&lt;Product&gt;.Create()
@@ -492,10 +509,18 @@ public class FilterBuilder<T>
     /// </summary>
     /// <param name="field">The property to filter.</param>
     /// <param name="values">The values to include in the set.</param>
-    public FilterBuilder<T> WhereIn(Expression<Func<T, object?>> field, params object[] values)
+    public FilterBuilder<T> WhereIn(Expression<Func<T, object?>> field, params ReadOnlySpan<object?> values)
     {
         var csv = FilterExpressionHelper.ConvertToCommaSeparated(values);
         return Where(field, FilterOperator.In, csv);
+    }
+
+    /// <inheritdoc cref="WhereIn(Expression{Func{T, object}}, ReadOnlySpan{object})"/>
+    /// <remarks>Array overload kept for binary and expression-tree compatibility; a call with individual values binds to the span overload.</remarks>
+    public FilterBuilder<T> WhereIn(Expression<Func<T, object?>> field, params object?[] values)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        return WhereIn(field, (ReadOnlySpan<object?>)values);
     }
 
     /// <summary>
@@ -503,10 +528,18 @@ public class FilterBuilder<T>
     /// </summary>
     /// <param name="field">The property to filter.</param>
     /// <param name="values">The values to exclude from results.</param>
-    public FilterBuilder<T> WhereNotIn(Expression<Func<T, object?>> field, params object[] values)
+    public FilterBuilder<T> WhereNotIn(Expression<Func<T, object?>> field, params ReadOnlySpan<object?> values)
     {
         var csv = FilterExpressionHelper.ConvertToCommaSeparated(values);
         return Where(field, FilterOperator.NotIn, csv);
+    }
+
+    /// <inheritdoc cref="WhereNotIn(Expression{Func{T, object}}, ReadOnlySpan{object})"/>
+    /// <remarks>Array overload kept for binary and expression-tree compatibility; a call with individual values binds to the span overload.</remarks>
+    public FilterBuilder<T> WhereNotIn(Expression<Func<T, object?>> field, params object?[] values)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        return WhereNotIn(field, (ReadOnlySpan<object?>)values);
     }
 
     // ── Convenience: Between / DateRange ─────────────────────────────
@@ -690,17 +723,33 @@ public class FilterGroupBuilder<T>
         => Where(field, FilterOperator.IsNotEmpty);
 
     /// <summary>Adds a set membership filter (IN).</summary>
-    public FilterGroupBuilder<T> WhereIn(Expression<Func<T, object?>> field, params object[] values)
+    public FilterGroupBuilder<T> WhereIn(Expression<Func<T, object?>> field, params ReadOnlySpan<object?> values)
     {
         var csv = FilterExpressionHelper.ConvertToCommaSeparated(values);
         return Where(field, FilterOperator.In, csv);
     }
 
+    /// <inheritdoc cref="WhereIn(Expression{Func{T, object}}, ReadOnlySpan{object})"/>
+    /// <remarks>Array overload kept for binary and expression-tree compatibility; a call with individual values binds to the span overload.</remarks>
+    public FilterGroupBuilder<T> WhereIn(Expression<Func<T, object?>> field, params object?[] values)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        return WhereIn(field, (ReadOnlySpan<object?>)values);
+    }
+
     /// <summary>Adds a negated set membership filter (NOT IN).</summary>
-    public FilterGroupBuilder<T> WhereNotIn(Expression<Func<T, object?>> field, params object[] values)
+    public FilterGroupBuilder<T> WhereNotIn(Expression<Func<T, object?>> field, params ReadOnlySpan<object?> values)
     {
         var csv = FilterExpressionHelper.ConvertToCommaSeparated(values);
         return Where(field, FilterOperator.NotIn, csv);
+    }
+
+    /// <inheritdoc cref="WhereNotIn(Expression{Func{T, object}}, ReadOnlySpan{object})"/>
+    /// <remarks>Array overload kept for binary and expression-tree compatibility; a call with individual values binds to the span overload.</remarks>
+    public FilterGroupBuilder<T> WhereNotIn(Expression<Func<T, object?>> field, params object?[] values)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        return WhereNotIn(field, (ReadOnlySpan<object?>)values);
     }
 
     /// <summary>

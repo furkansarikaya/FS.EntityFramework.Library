@@ -5,9 +5,32 @@ namespace FS.EntityFramework.Library.UlidGenerator.Generators;
 /// <summary>
 /// ULID generator that implements both generic and non-generic interfaces.
 /// This design allows for both compile-time type safety and runtime flexibility.
+/// The timestamp part of each ULID comes from a <see cref="TimeProvider"/>.
 /// </summary>
 public class UlidGenerator : IIdGenerator<Ulid>
 {
+    private readonly TimeProvider _timeProvider;
+
+    /// <summary>
+    /// Initializes a new instance that uses <see cref="TimeProvider.System"/>.
+    /// </summary>
+    public UlidGenerator()
+        : this(TimeProvider.System)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance that takes the ULID timestamp from <paramref name="timeProvider"/>.
+    /// This is the constructor the dependency injection container uses when a <see cref="TimeProvider"/> is registered.
+    /// </summary>
+    /// <param name="timeProvider">The clock for the ULID timestamp.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="timeProvider"/> is <see langword="null"/>.</exception>
+    public UlidGenerator(TimeProvider timeProvider)
+    {
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        _timeProvider = timeProvider;
+    }
+
     /// <summary>
     /// Gets the type of key this generator produces (for runtime inspection)
     /// </summary>
@@ -19,7 +42,7 @@ public class UlidGenerator : IIdGenerator<Ulid>
     /// <returns>A new ULID instance</returns>
     public Ulid Generate()
     {
-        return Ulid.NewUlid();
+        return Ulid.NewUlid(_timeProvider.GetUtcNow());
     }
 
     /// <summary>

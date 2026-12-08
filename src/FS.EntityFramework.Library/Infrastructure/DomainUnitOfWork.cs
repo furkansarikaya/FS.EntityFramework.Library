@@ -7,7 +7,7 @@ namespace FS.EntityFramework.Library.Infrastructure;
 /// Domain unit of work implementation that wraps the existing EF unit of work
 /// Manages transaction boundaries and domain event publishing
 /// </summary>
-public class DomainUnitOfWork : IDomainUnitOfWork
+public class DomainUnitOfWork : IDomainUnitOfWork, IAsyncDisposable
 {
     private readonly UnitOfWorks.IUnitOfWork _efUnitOfWork;
     private readonly Events.IDomainEventDispatcher? _domainEventDispatcher;
@@ -47,14 +47,17 @@ public class DomainUnitOfWork : IDomainUnitOfWork
     public async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
         // 1. Collect domain events before saving
+        // 2. Save changes to database first
+        var result = await _efUnitOfWork.SaveChangesAsync(cancellationToken);
+
+        // Collected after the save: when the DomainEventInterceptor is configured it has already dispatched and
+        // cleared the events during the save, and dispatching the copies collected before it would run every
+        // handler twice. Only the events still pending are dispatched here.
         var allDomainEvents = new List<Common.IDomainEvent>();
         foreach (var aggregate in _aggregatesWithEvents)
         {
             allDomainEvents.AddRange(aggregate.DomainEvents);
         }
-
-        // 2. Save changes to database first
-        var result = await _efUnitOfWork.SaveChangesAsync(cancellationToken);
 
         // 3. Publish domain events after successful save
         if (allDomainEvents.Count != 0 && _domainEventDispatcher != null)
@@ -80,7 +83,7 @@ public class DomainUnitOfWork : IDomainUnitOfWork
     /// <returns>A task representing the asynchronous operation</returns>
     public async Task BeginTransactionAsync(CancellationToken cancellationToken = default)
     {
-        await _efUnitOfWork.BeginTransactionAsync();
+        await _efUnitOfWork.BeginTransactionAsync(cancellationToken);
     }
 
     /// <summary>
@@ -90,7 +93,7 @@ public class DomainUnitOfWork : IDomainUnitOfWork
     /// <returns>A task representing the asynchronous operation</returns>
     public async Task CommitTransactionAsync(CancellationToken cancellationToken = default)
     {
-        await _efUnitOfWork.CommitTransactionAsync();
+        await _efUnitOfWork.CommitTransactionAsync(cancellationToken);
     }
 
     /// <summary>
@@ -100,11 +103,13 @@ public class DomainUnitOfWork : IDomainUnitOfWork
     /// <returns>A task representing the asynchronous operation</returns>
     public async Task RollbackTransactionAsync(CancellationToken cancellationToken = default)
     {
-        await _efUnitOfWork.RollbackTransactionAsync();
+        await _efUnitOfWork.RollbackTransactionAsync(cancellationToken);
     }
 
     /// <summary>
-    /// Releases all resources used by the DomainUnitOfWork
+    /// Releases the aggregates registered with this domain unit of work. The wrapped <see cref="UnitOfWorks.IUnitOfWork"/>
+    /// (and its <c>DbContext</c>) is not disposed: it is injected, so its owner, normally the dependency injection scope,
+    /// disposes it; disposing it here broke every other service of the scope that uses it.
     /// </summary>
     public void Dispose()
     {
@@ -119,8 +124,18 @@ public class DomainUnitOfWork : IDomainUnitOfWork
     protected virtual void Dispose(bool disposing)
     {
         if (_disposed || !disposing) return;
-        _efUnitOfWork?.Dispose();
         _aggregatesWithEvents.Clear();
         _disposed = true;
+    }
+
+    /// <summary>
+    /// Asynchronous <see cref="Dispose()"/>. The domain unit of work owns no asynchronous resource (the wrapped unit
+    /// of work is disposed by its owner), so this releases the registered aggregates and completes synchronously.
+    /// </summary>
+    public ValueTask DisposeAsync()
+    {
+        Dispose(true);
+        GC.SuppressFinalize(this);
+        return ValueTask.CompletedTask;
     }
 }

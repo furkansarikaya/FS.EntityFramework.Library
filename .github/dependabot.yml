@@ -1,0 +1,27 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Keeps the test projects' packages current. The packages' own dependencies stay where they are on purpose, so
+  # consumers are not forced to upgrade: Microsoft.EntityFrameworkCore is the range [11.0.0, 12.0.0) and Ulid the lowest
+  # version the UlidGenerator package needs; raise them by hand with a release.
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "Ulid"
+      # Only src references it, as the range [11.0.0, 12.0.0); the lower bound stays 11.0.0 on purpose. Test projects
+      # pin the Microsoft.EntityFrameworkCore.* provider packages, which are updated as usual.
+      - dependency-name: "Microsoft.EntityFrameworkCore"
+    groups:
+      microsoft:
+        patterns: ["Microsoft.*", "Npgsql*", "Testcontainers*"]
+      test-packages:
+        patterns: ["*"]

@@ -4,7 +4,11 @@ namespace FS.EntityFramework.Library.Domain;
 /// Unit of work interface for domain operations
 /// Manages transaction boundaries and aggregate persistence
 /// </summary>
-public interface IDomainUnitOfWork : IDisposable
+/// <remarks>
+/// <see cref="IDisposable.Dispose"/> does not dispose the underlying unit of work or its <c>DbContext</c>; both belong
+/// to the dependency injection scope.
+/// </remarks>
+public interface IDomainUnitOfWork : IDisposable, IAsyncDisposable
 {
     /// <summary>
     /// Saves all pending changes to the database
