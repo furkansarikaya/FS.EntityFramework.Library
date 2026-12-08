@@ -67,6 +67,9 @@ CI (`.github/workflows/build.yml`): restore → build → main suite with covera
 (line ≥ 90%, branch ≥ 85%, on PRs ≥ 90% of changed lines) → vulnerable-package check → pack; the integration suite is
 a separate job. `release.yml` publishes on a GitHub release (tag must equal `Version`) via NuGet Trusted Publishing.
 Merge into `main` before tagging: README.md and the package release notes link to `blob/main/...`.
+Pack validates the public API against `PackageValidationBaselineVersion` (`Directory.Build.props`, the last release
+on nuget.org); raise it after each release. An intentional break in a new major needs the baseline removed for that
+release.
 
 ## Architecture
 
